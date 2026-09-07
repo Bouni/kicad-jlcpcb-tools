@@ -1036,6 +1036,38 @@ class Library:
                 )
             con.execute(table.delete, (rowid,))
 
+    def delete_all_corrections(
+        self,
+        db_path: Optional[DatabasePath] = None,  # noqa: UP045
+        *,
+        expected_records: Optional[Sequence[StoredCorrection]] = None,  # noqa: UP045
+    ) -> int:
+        """Empty every rule table, keeping the tables, and report the row count.
+
+        Pattern and part-number rules are listed together, so both go. The
+        correction table itself is what marks a board as carrying its own
+        corrections, so dropping it would silently move the board back onto the
+        global rules rather than leaving it with none. ``expected_records`` is
+        the set the caller showed: if the stored rules differ from it under the
+        write lock, nothing is deleted.
+        """
+        target = db_path if db_path is not None else self.correctionsdb_file
+        with self._correction_transaction(target) as con:
+            if expected_records is not None:
+                for kind, table in _RULE_TABLES.items():
+                    self._check_expected_corrections(
+                        sorted(
+                            con.execute(table.select_all).fetchall(),
+                            key=lambda row: row[0],
+                        ),
+                        [row for row in expected_records if row.kind == kind],
+                        target,
+                    )
+            return sum(
+                con.execute(f"DELETE FROM {table.name}").rowcount  # noqa: S608
+                for table in _RULE_TABLES.values()
+            )
+
     def update_correction_data(
         self, regex: object, rotation: object, offset: object
     ) -> None:
