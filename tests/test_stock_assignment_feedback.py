@@ -293,7 +293,7 @@ def test_automatic_empty_assignments_and_refresh_stay_quiet(
     _switch_to_missing(window, "selected_library", tmp_path)
     _watch_action(window, mainwindow)
     before = _state(window, window.store)
-    assert window._apply_lcsc_assignments({}, notify=False) == []
+    assert window._apply_lcsc_assignments({}) == []
     window._initialize_catalog_parts()
     window.recompute_stock_concerns()
     window.recompute_bom_estimate()
