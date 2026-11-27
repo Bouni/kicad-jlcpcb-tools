@@ -7,16 +7,23 @@ its editor would, and a way to make one footprint's writes fail.
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+import math
 from types import SimpleNamespace
 from typing import Any
+
+MM = 1_000_000  # KiCad's nanometres in a millimetre
 
 
 @dataclass(frozen=True)
 class PadSpec:
-    """A pad by number and kind."""
+    """A pad by number and kind, and where it sits in its footprint (mm, degrees)."""
 
     number: str
     kind: str = "smd"
+    at: tuple[float, float] = (0.0, 0.0)
+    size: tuple[float, float] = (1.0, 1.0)
+    angle: float = 0.0
+    pin_function: str = ""
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,36 @@ class Part:
     side: str = "top"
     pads: tuple[PadSpec, ...] = ()
     uuid_of: str = ""  # share the UUID of the first part with this reference
+    at: tuple[float, float] = (0.0, 0.0)  # the anchor on the board, mm
+    angle: float = 0.0  # degrees
+    courtyard: tuple[float, ...] = ()  # x0, y0, x1, y1 of a rectangle, footprint frame
+    courtyard_stroke: float = 0.05
+
+
+def board_point(part: Part, point: tuple[float, float]) -> tuple[int, int]:
+    """Return where KiCad puts a top-side footprint-frame point (mm) on the board (nm).
+
+    A footprint's angle turns it counter-clockwise on KiCad's Y-down canvas,
+    then its anchor moves it.
+    """
+    theta = math.radians(part.angle)
+    x, y = point
+    turned_x = x * math.cos(theta) + y * math.sin(theta)
+    turned_y = y * math.cos(theta) - x * math.sin(theta)
+    return round((part.at[0] + turned_x) * MM), round((part.at[1] + turned_y) * MM)
+
+
+def courtyard_box(part: Part) -> tuple[int, int, int, int]:
+    """Return a top-side part's courtyard rectangle on the board, stroke included (nm).
+
+    Two opposite corners span the box while the part is turned by quarter turns,
+    the only turns these tests make.
+    """
+    x0, y0, x1, y1 = part.courtyard
+    corners = [board_point(part, corner) for corner in ((x0, y0), (x1, y1))]
+    half = round(part.courtyard_stroke * MM / 2)
+    xs, ys = [x for x, _ in corners], [y for _, y in corners]
+    return min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half
 
 
 def uuid_owner(parts: Sequence[Part], index: int) -> int:
@@ -76,7 +113,7 @@ class Board:
 
 
 def fake_board(modules: SimpleNamespace, parts: Sequence[Part], _request: Any) -> Board:
-    """Hold the parts in memory."""
+    """Hold the parts in memory, placed as KiCad places a top-side footprint."""
     fake = modules.fake
     backend = fake.FakeBackend(
         fake.component(
@@ -90,7 +127,26 @@ def fake_board(modules: SimpleNamespace, parts: Sequence[Part], _request: Any) -
             exclude_from_bom=part.exclude_from_bom,
             exclude_from_pos=part.exclude_from_pos,
             side=part.side,
-            pads=[fake.pad(pad.kind) for pad in part.pads],
+            position_nm=board_point(part, (0.0, 0.0)),
+            orientation_deg=part.angle,
+            pads=[
+                fake.pad(
+                    pad.kind,
+                    number=pad.number,
+                    position_nm=board_point(part, pad.at),
+                    size_nm=(round(pad.size[0] * MM), round(pad.size[1] * MM)),
+                    orientation_deg=pad.angle + part.angle,
+                    pin_function=pad.pin_function,
+                )
+                for pad in part.pads
+            ],
+            courtyard=[
+                modules.records.CourtyardShape(
+                    courtyard_box(part), round(part.courtyard_stroke * MM)
+                )
+            ]
+            if part.courtyard
+            else [],
         )
         for index, part in enumerate(parts)
     )
