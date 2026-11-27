@@ -21,6 +21,8 @@ class KiCad7(Dialect):
     keeps_repeated_fields = False
     shows_fields = False
     sorts_fields = True
+    # A footprint's drawings are FP_SHAPE objects, whose class name is MGRAPHIC.
+    footprint_shape_class = "MGRAPHIC"
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read Reference and Value, then the property map, which is never shown."""

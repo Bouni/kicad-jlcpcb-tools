@@ -25,6 +25,8 @@ class Dialect:
       be shown; where one can, KiCad shows a field it adds.
     - ``sorts_fields``: whether a footprint holds the fields after its
       built-in ones sorted by name, rather than in the order they were added.
+    - ``footprint_shape_class``: the class name (``GetClass``) a line, arc,
+      circle, rectangle or polygon drawn in a footprint reports.
     """
 
     major: int
@@ -33,6 +35,7 @@ class Dialect:
     keeps_repeated_fields: bool
     shows_fields: bool
     sorts_fields: bool
+    footprint_shape_class: str
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read every field of a footprint in KiCad's order, with its visibility.

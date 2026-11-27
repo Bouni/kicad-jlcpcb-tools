@@ -14,6 +14,7 @@ class KiCad10(Dialect):
     keeps_repeated_fields = True
     shows_fields = True
     sorts_fields = False
+    footprint_shape_class = "PCB_SHAPE"
 
     def group_board_item(self, pcbnew: Any, group: Any) -> Any:
         """Reach the BOARD_ITEM behind the EDA_GROUP that GetParentGroup() gives.

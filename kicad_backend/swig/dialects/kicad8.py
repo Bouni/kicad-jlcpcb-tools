@@ -12,3 +12,4 @@ class KiCad8(Dialect):
     keeps_repeated_fields = True
     shows_fields = True
     sorts_fields = False
+    footprint_shape_class = "PCB_SHAPE"
