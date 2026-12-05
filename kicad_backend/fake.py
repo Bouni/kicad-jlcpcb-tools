@@ -16,7 +16,7 @@ from . import (
     EditRejected,
     StaleTarget,
 )
-from .edits import check_batch, edited_state
+from .edits import check_batch, copies, edited_state
 from .records import (
     BoardInfo,
     BoardSnapshot,
@@ -103,6 +103,16 @@ def component(
         tuple(pads),
         {"": state},
     )
+
+
+def _reference(state: ComponentState, current: str) -> str:
+    """Return the reference a footprint holds in this state.
+
+    KiCad's GetReference() reads the first Reference field, so an edit that
+    sets it renames the footprint.
+    """
+    held = copies(state).get("Reference")
+    return held[0][0] if held else current
 
 
 class FakeBackend:
@@ -204,7 +214,14 @@ class FakeBackend:
                 if state.revision == component.default.revision:
                     continue
                 written.append((key, place, component))
-                self._put(place, replace(component, states={"": state}))
+                self._put(
+                    place,
+                    replace(
+                        component,
+                        reference=_reference(state, component.reference),
+                        states={"": state},
+                    ),
+                )
                 if key in self.fail_writes:
                     raise RuntimeError(f"Writing {component.reference} failed")
         except RuntimeError as error:

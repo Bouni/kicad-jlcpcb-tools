@@ -91,9 +91,11 @@ class Dialect:
                 with suppress(Exception):
                     footprint.SetField(name, occurrences[0][0])
         # Enumerate only once the text is back: a field the batch added goes.
-        # Fields of a repeated name are put back one by one, in order.
+        # Fields of a repeated name are put back one by one, in order, their
+        # text and visibility each attempted whatever the other does.
         seen: dict[str, int] = {}
         for field in list(footprint.GetFields()):
+            restore = None
             with suppress(Exception):
                 name = str(field.GetName())
                 index = seen[name] = seen.get(name, -1) + 1
@@ -101,7 +103,12 @@ class Dialect:
                 if index >= len(occurrences):
                     footprint.Remove(field)
                 else:
-                    text, visible = occurrences[index]
-                    if len(occurrences) > 1:
-                        field.SetText(text)
-                    field.SetVisible(visible)
+                    restore = (*occurrences[index], len(occurrences) > 1)
+            if restore is None:
+                continue
+            text, visible, repeated = restore
+            if repeated:
+                with suppress(Exception):
+                    field.SetText(text)
+            with suppress(Exception):
+                field.SetVisible(visible)

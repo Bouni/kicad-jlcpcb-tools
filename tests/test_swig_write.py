@@ -595,6 +595,40 @@ def test_a_failed_write_puts_back_each_field_of_a_repeated_name(
     assert second.fields["LCSC"].text == "C200"
 
 
+def test_a_repeated_fields_visibility_is_put_back_when_its_text_setter_fails(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text and visibility are put back independently, so the failed write is undone."""
+    first = RepeatedFootprint("R1", {"LCSC": "C100"}, {"LCSC": "C101"})
+    second = Footprint("R2", {"LCSC": "C200"})
+    second.fail_after = "LCSC"
+    backend = make(swig, first, second)
+    later = first.repeated[0]
+    set_text = later.SetText
+
+    def restore_then_fail(text: str) -> None:
+        set_text(text)
+        if text == "C101":
+            raise RuntimeError("SetText put the text back and then failed")
+
+    monkeypatch.setattr(later, "SetText", restore_then_fail)
+    batch = [
+        edit(
+            swig,
+            backend,
+            "R1",
+            set_fields=(("LCSC", "C999"),),
+            field_visibility=(("LCSC", False),),
+        ),
+        edit(swig, backend, "R2", set_fields=(("LCSC", "C999"),)),
+    ]
+
+    with pytest.raises(swig.api.EditRejected, match="native setter changed"):
+        backend.apply("assign", batch)
+    assert every_field(first, "LCSC") == [("C100", True), ("C101", True)]
+    backend.apply("assign", batch[1:])
+
+
 def test_a_repeated_field_that_does_not_keep_its_write_is_caught(
     swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -738,6 +772,24 @@ def test_kicad7_writes_and_undoes_whole_property_maps(swig: SimpleNamespace) -> 
         "JLCPCB": "C999",
         "JLCPCB Rotation": "90",
     }
+
+
+@pytest.mark.parametrize("name", ["Reference", "Value"])
+def test_kicad7_puts_back_a_property_named_like_reference_or_value(
+    swig: SimpleNamespace, name: str
+) -> None:
+    """The property is read after the text item of its name, and undoing keeps it."""
+    fp = LegacyFootprint("R1", {"LCSC": "C100", name: "from the schematic"})
+    fp.fail_properties = True
+    backend = make(swig, fp, version="7.0.11")
+    before = fp.GetProperties()
+    batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
+
+    with pytest.raises(swig.api.EditRejected, match="legacy native write failed"):
+        backend.apply("assign", batch)
+    assert fp.GetProperties() == before
+    backend.apply("assign", batch)
+    assert fp.GetProperties() == {"LCSC": "C999", name: "from the schematic"}
 
 
 @pytest.mark.parametrize(

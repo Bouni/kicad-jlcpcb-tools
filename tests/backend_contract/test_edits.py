@@ -87,6 +87,32 @@ def test_field_edits_read_back(
     assert after == backend.snapshot()
 
 
+def test_setting_reference_renames_the_footprint(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """The footprint is found by its new reference, and no longer by its old one.
+
+    KiCad 7 keeps Reference apart from its fields and refuses the edit.
+    """
+    api = backend_modules.api
+    made = board([Part("R1", fields=(("LCSC", "C1"),)), Part("R2")])
+    backend = made.backend
+    before = backend.snapshot()
+    (r1,) = before.by_reference("R1")
+    rename = [_edit(api, r1, set_fields=(("Reference", "R9"),))]
+
+    if made.edits_reference:
+        after = backend.apply("rename", rename)
+        assert [c.key for c in after.by_reference("R9")] == [r1.key]
+        assert after.by_reference("R1") == ()
+        assert after.get(r1.key).default.fields["Reference"].text == "R9"
+        assert after == backend.snapshot()
+    else:
+        with pytest.raises(api.EditRejected):
+            backend.apply("rename", rename)
+        assert backend.snapshot() == before
+
+
 def test_a_field_is_shown_only_where_kicad_can_show_one(
     board: MakeBoard, backend_modules: SimpleNamespace
 ) -> None:

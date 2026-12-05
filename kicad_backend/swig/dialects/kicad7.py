@@ -61,11 +61,14 @@ class KiCad7(Dialect):
     def restore_fields(
         self, footprint: Any, held: dict[str, list[tuple[str, bool]]]
     ) -> None:
-        """Put the property map back whole; a property the batch added goes."""
-        footprint.SetProperties(
-            {
-                name: occurrences[0][0]
-                for name, occurrences in held.items()
-                if name not in self.builtin_fields
-            }
-        )
+        """Put the property map back whole; a property the batch added goes.
+
+        Reference and Value are read before the map, so a property with one
+        of their names is the occurrence after the text item; it is put back.
+        """
+        properties = {}
+        for name, occurrences in held.items():
+            kept = occurrences[1:] if name in self.builtin_fields else occurrences
+            if kept:
+                properties[name] = kept[0][0]
+        footprint.SetProperties(properties)

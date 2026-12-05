@@ -55,9 +55,9 @@ class Board:
     The rest says what the backend's KiCad holds: the fields every footprint
     has, in order, whether a footprint has a DNP flag, whether it keeps two
     fields with one name, whether a field other than Reference and Value
-    can be shown, and whether the fields after the built-in ones are sorted
-    by name. The SWIG builder takes them from its KiCad's dialect; the
-    defaults, KiCad 9's and 10's, are the fake's.
+    can be shown, whether the fields after the built-in ones are sorted by
+    name, and whether an edit may set Reference. The SWIG builder takes them
+    from its KiCad's dialect; the defaults, KiCad 9's and 10's, are the fake's.
     """
 
     backend: Any
@@ -68,6 +68,7 @@ class Board:
     keeps_repeated_fields: bool = True
     shows_fields: bool = True
     sorts_fields: bool = False
+    edits_reference: bool = True
 
 
 def fake_board(modules: SimpleNamespace, parts: Sequence[Part], _request: Any) -> Board:

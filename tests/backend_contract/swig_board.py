@@ -194,6 +194,17 @@ def kicad_editor(
     return _Editor(pcbnew, _Board(board, {}))
 
 
+def _edits_reference(modules: SimpleNamespace, dialect: Any) -> bool:
+    """Return whether the dialect lets an edit set Reference; KiCad 7's refuses."""
+    try:
+        dialect.check_writable(
+            modules.api.ComponentEdit("", "", set_fields=(("Reference", "R"),))
+        )
+    except modules.api.EditRejected:
+        return False
+    return True
+
+
 def swig_board(
     modules: SimpleNamespace, parts: Sequence[Part], request: pytest.FixtureRequest
 ) -> Board:
@@ -225,4 +236,5 @@ def swig_board(
         keeps_repeated_fields=dialect.keeps_repeated_fields,
         shows_fields=dialect.shows_fields,
         sorts_fields=dialect.sorts_fields,
+        edits_reference=_edits_reference(modules, dialect),
     )
