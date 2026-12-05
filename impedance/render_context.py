@@ -47,8 +47,9 @@ def item_is_context(
     return layer_is_context(str(canonical(getter())), copper_names)
 
 
-def _iter_swig_container(container: Any) -> tuple[Any, ...]:
+def swig_container_items(container: Any) -> tuple[Any, ...]:
     """Iterate a pcbnew container, falling back to indexing when SWIG 4.5 lacks next()."""
+    # Keep in step with footprint_helpers.iter_board_items (duplicated so impedance imports standalone).
     try:
         return tuple(container)
     except AttributeError:
@@ -74,5 +75,5 @@ def board_collection_items(board: Any, method: str) -> tuple[Any, ...]:
     if raw_name:
         raw_getter = getattr(board, raw_name, None)
         if callable(raw_getter):
-            return _iter_swig_container(raw_getter())
-    return _iter_swig_container(getattr(board, method)())
+            return swig_container_items(raw_getter())
+    return swig_container_items(getattr(board, method)())

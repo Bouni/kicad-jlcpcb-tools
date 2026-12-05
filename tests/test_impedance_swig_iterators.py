@@ -5,10 +5,15 @@ from typing import Any
 
 from impedance.board_copy import copy_for_render
 from impedance.pcbnew_adapter import snapshot_board
-from impedance.render_context import board_collection_items, has_board_collection
+from impedance.render_context import (
+    board_collection_items,
+    has_board_collection,
+    swig_container_items,
+)
 from impedance.source_evidence import acquire_source_evidence
 from impedance.text_context import resolve_text_context
 from tests.test_impedance_board_copy import Board, module
+from tests.test_impedance_text_context import Footprint, NativeText
 
 
 class _Swig45Container:
@@ -36,6 +41,16 @@ class _CastWrapper:
     def Cast(self) -> Any:
         """Return the concrete BOARD_ITEM subclass instance."""
         return self._concrete
+
+
+class _Swig45Footprint(Footprint):
+    """Footprint whose GraphicalItems() returns a SWIG 4.5 DRAWINGS container."""
+
+    serialized = '(footprint "Package_R:R_0402" (layer "F.Cu") (at 0 0))'
+
+    def GraphicalItems(self) -> _Swig45Container:
+        """Return a raw DRAWINGS container that fails iteration but supports indexing."""
+        return _Swig45Container([_CastWrapper(item) for item in self.graphics])
 
 
 class _Swig45Board(Board):
@@ -67,36 +82,46 @@ class _Swig45Board(Board):
 
 
 def test_board_collection_items_uses_indexed_cast_fallback_on_swig45() -> None:
-    """board_collection_items reads Tracks() and Drawings() without calling it.next()."""
+    """board_collection_items and swig_container_items avoid calling it.next()."""
     track = SimpleNamespace(kind="track")
     drawing = SimpleNamespace(kind="drawing")
+    graphic = SimpleNamespace(kind="graphic")
     board = _Swig45Board()
     board.items["GetTracks"] = [track]
     board.items["GetDrawings"] = [drawing]
+    footprint = _Swig45Footprint((), (graphic,))
 
     assert has_board_collection(board, "GetTracks")
     assert has_board_collection(board, "GetDrawings")
     assert board_collection_items(board, "GetTracks") == (track,)
     assert board_collection_items(board, "GetDrawings") == (drawing,)
+    assert swig_container_items(footprint.GraphicalItems()) == (graphic,)
 
 
 def test_impedance_board_copy_and_text_context_handle_swig45_containers() -> None:
-    """copy_for_render and resolve_text_context work when GetTracks/GetDrawings fail."""
+    """copy_for_render and resolve_text_context work with SWIG 4.5 footprints too."""
     source = _Swig45Board()
+    source.items["GetFootprints"] = [
+        _Swig45Footprint((NativeText("f", "R1"),), (NativeText("g", "${VERSION}"),))
+    ]
     source.items["GetTracks"] = [
         SimpleNamespace(serialized='(segment (start 0 0) (end 1 0) (net "SIG"))')
     ]
     source.items["GetDrawings"] = [
-        SimpleNamespace(
-            serialized='(gr_line (start 0 0) (end 1 0) (layer "F.SilkS"))'
-        )
+        SimpleNamespace(serialized='(gr_line (start 0 0) (end 1 0) (layer "F.SilkS"))')
     ]
     pcbnew_module = module(source)
 
-    assert resolve_text_context(source, pcbnew_module) == ()
+    resolved = resolve_text_context(source, pcbnew_module)
+    assert {entry.item_id: entry.shown_text for entry in resolved} == {
+        "f": "R1",
+        "g": "revision B",
+    }
     with copy_for_render(source, pcbnew_module) as detached:
         assert len(board_collection_items(detached, "GetTracks")) == 1
         assert len(board_collection_items(detached, "GetDrawings")) == 1
+        detached_fp = board_collection_items(detached, "GetFootprints")[0]
+        assert len(swig_container_items(detached_fp.GraphicalItems())) == 1
 
 
 def test_snapshot_board_and_source_evidence_handle_swig45_containers() -> None:

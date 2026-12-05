@@ -350,7 +350,9 @@ def _copper_features(
 ) -> tuple[CopperFeature, ...]:
     """Collect fresh flashes, sharing item-wide values only inside this call."""
     features: list[CopperFeature] = []
-    for item in board_collection_items(board, "GetTracks") if tracks is None else tracks:
+    for item in (
+        board_collection_items(board, "GetTracks") if tracks is None else tracks
+    ):
         if not _is_via(item, pcbnew_module):
             continue
         net = str(item.GetNetname()) if hasattr(item, "GetNetname") else ""

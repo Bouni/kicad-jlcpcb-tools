@@ -18,6 +18,7 @@ from .render_context import (
     board_collection_items,
     has_board_collection,
     item_is_context,
+    swig_container_items,
 )
 
 _TEXT_KINDS = {
@@ -143,7 +144,10 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
         kind = _kind(item)
         if kind == "FOOTPRINT":
             item = _typed(item, "GetFields")
-            for child in (*item.GetFields(), *item.GraphicalItems()):
+            for child in (
+                *item.GetFields(),
+                *swig_container_items(item.GraphicalItems()),
+            ):
                 visit(child)
             return
         if kind == "PCB_TABLE":
