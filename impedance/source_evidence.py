@@ -17,7 +17,11 @@ from . import pcbnew_adapter as adapter
 from .model import BoardSnapshot, CopperFeature, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
-from .render_context import CONTEXT_POLICY_VERSION
+from .render_context import (
+    CONTEXT_POLICY_VERSION,
+    board_collection_items,
+    has_board_collection,
+)
 from .text_context import TextContextError, text_context_records
 
 _EVIDENCE_VERSION = 1
@@ -409,8 +413,10 @@ def acquire_source_evidence(
     ):
         if tuple(item.name for item in fields(model)) != expected:
             raise SourceEvidenceUnavailable("unsupported immutable snapshot schema")
-    required = ("GetTracks", "GetFootprints", "GetDrawings", "GetEnabledLayers")
-    if not all(callable(getattr(board, name, None)) for name in required):
+    if not all(
+        has_board_collection(board, name)
+        for name in ("GetTracks", "GetFootprints", "GetDrawings")
+    ) or not callable(getattr(board, "GetEnabledLayers", None)):
         raise SourceEvidenceUnavailable(
             "source board lacks complete evidence capabilities"
         )
@@ -425,7 +431,7 @@ def acquire_source_evidence(
         raise SourceEvidenceUnavailable("native item serialization is unavailable")
     writer = _EvidenceWriter()
     layers = adapter.copper_layers(board, pcbnew_module)
-    tracks = tuple(board.GetTracks())
+    tracks = board_collection_items(board, "GetTracks")
     writer.add(
         (
             _EVIDENCE_VERSION,
@@ -474,8 +480,14 @@ def acquire_source_evidence(
     arc_features: Optional[tuple[CopperFeature, ...]] = None
     names_by_id = {value: name for name, value in layers.items()}
     for name in ("GetFootprints", "GetDrawings", "Zones", "Groups", "Generators"):
-        getter = getattr(board, name, None)
-        collections.append((name, tuple(getter()) if callable(getter) else ()))
+        collections.append(
+            (
+                name,
+                board_collection_items(board, name)
+                if has_board_collection(board, name)
+                else (),
+            )
+        )
     for name, items in collections:
         writer.add((name, len(items)))
         for item in items:
