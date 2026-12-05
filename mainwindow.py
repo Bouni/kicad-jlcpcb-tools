@@ -3592,7 +3592,13 @@ class JLCPCBTools(wx.Frame):
                         "Checking controlled impedance remains disabled before publication",
                     ):
                         return
-                    if impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
+                    if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
+                        # The final choice must also change the already-staged ZIP.
+                        self.run_generation_step(
+                            "Rebuilding Gerber archive without impedance reports",
+                            self.fabrication.zip_gerber_excellon,
+                        )
+                    else:
                         self.run_generation_step(
                             "Validating controlled-impedance captures before publication",
                             impedance_controls.verify_report_captures,
@@ -3600,6 +3606,11 @@ class JLCPCBTools(wx.Frame):
                             reports,
                             report_board,
                         )
+                if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
+                    self.run_generation_step(
+                        "Validating PCB identity after report omission",
+                        impedance_controls.verify_omission,
+                    )
                 self._current_generation_step = "Publishing fabrication files"
                 self.report_generation_step(self._current_generation_step)
                 with (
