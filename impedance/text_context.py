@@ -14,7 +14,12 @@ import json
 import re
 from typing import Any, Optional
 
-from .render_context import item_is_context
+from .render_context import (
+    board_collection_items,
+    has_board_collection,
+    item_is_context,
+    swig_container_items,
+)
 
 _TEXT_KINDS = {
     "PCB_TEXT",
@@ -139,7 +144,10 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
         kind = _kind(item)
         if kind == "FOOTPRINT":
             item = _typed(item, "GetFields")
-            for child in (*item.GetFields(), *item.GraphicalItems()):
+            for child in (
+                *item.GetFields(),
+                *swig_container_items(item.GraphicalItems()),
+            ):
                 visit(child)
             return
         if kind == "PCB_TABLE":
@@ -171,12 +179,11 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
         result[identifier] = item
 
     for method in ("GetDrawings", "GetFootprints"):
-        getter = getattr(board, method, None)
-        if not callable(getter):
+        if not has_board_collection(board, method):
             raise TextContextError(
                 f"KiCad cannot read the {method} collection for rendered text."
             )
-        for item in getter():
+        for item in board_collection_items(board, method):
             visit(item)
     return result
 

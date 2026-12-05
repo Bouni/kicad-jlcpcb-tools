@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Any, Optional
 
+from .render_context import board_collection_items
 from .text_context import apply_text_context, resolve_text_context
 
 _MINIMAL_BOARD = """(kicad_pcb (version 20240108) (generator "pcbnew")
@@ -226,7 +227,8 @@ def copy_for_render(
     """
     try:
         collections = {
-            method: tuple(getattr(board, method)()) for method in _ITEM_COLLECTIONS
+            method: board_collection_items(board, method)
+            for method in _ITEM_COLLECTIONS
         }
         if not allow_unfilled_zones:
             _check_fills(collections)
@@ -252,7 +254,7 @@ def copy_for_render(
         try:
             detached = owner.board
             for method, items in collections.items():
-                if len(tuple(getattr(detached, method)())) != len(items):
+                if len(board_collection_items(detached, method)) != len(items):
                     raise BoardCopyError(
                         "KiCad dropped geometry while parsing the board snapshot."
                     )
