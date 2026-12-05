@@ -11,6 +11,22 @@ import requests  # pylint: disable=import-error
 JLC_FILE_URL = "https://jlcpcb.com/api/file/downloadByFileSystemAccessId/{}"
 
 
+def _is_bitmap(content: bytes) -> bool:
+    """Report whether response bytes start with a supported raster image header."""
+    return content.startswith(
+        (
+            b"\x89PNG\r\n\x1a\n",
+            b"\xff\xd8\xff",
+            b"GIF87a",
+            b"GIF89a",
+            b"BM",
+            b"II*\x00",
+            b"MM\x00*",
+            b"\x00\x00\x01\x00",
+        )
+    ) or (len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP")
+
+
 class LCSC_API:
     """Unofficial LCSC API."""
 
@@ -37,9 +53,19 @@ class LCSC_API:
         return {"success": True, "data": data}
 
     def download_bitmap(self, url: str) -> Union[io.BytesIO, None]:
-        """Download a picture of the part from the API."""
-        content = requests.get(url, headers=self.headers, timeout=10).content
-        return io.BytesIO(content)
+        """Download a picture of the part and return it only if it is an image.
+
+        LCSC's CDN and JLCPCB's file service can answer missing or gated assets
+        with an HTML page or JSON error payload (including with a 200 status), so
+        network errors, non-OK responses and non-image bodies return None.
+        """
+        try:
+            r = requests.get(url, headers=self.headers, timeout=10)
+        except requests.RequestException:
+            return None
+        if r.status_code != requests.codes.ok or not _is_bitmap(r.content):  # pylint: disable=no-member
+            return None
+        return io.BytesIO(r.content)
 
     def download_datasheet(self, url: str, path: Path):
         """Download a datasheet and save it only if it is a PDF.

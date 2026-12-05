@@ -332,26 +332,36 @@ class PartDetailsDialog(wx.Dialog):
             result = {"success": False, "msg": str(exc)}
         image_bytes = None
         if result.get("success"):
-            url = self._picture_url(result)
-            if url:
+            urls = self._picture_urls(result)
+            for url in urls:
                 try:
                     image_bytes = self.lcsc_api.download_bitmap(url)
                 except Exception as exc:
                     self.logger.warning("Part image fetch failed: %s", exc)
+                    continue
+                if image_bytes is not None:
+                    break
+            if urls and image_bytes is None:
+                self.logger.warning("No usable part image returned for %s", self.part)
         wx.CallAfter(self._apply_part_data, result, image_bytes)
 
     @staticmethod
-    def _picture_url(result):
-        """Extract the part picture URL from the API response, if any."""
-        data = result["data"].get("data", {})
-        picture = data.get("minImage")
+    def _picture_urls(result: dict[str, Any]) -> list[str]:
+        """Return candidate part picture URLs in priority order."""
+        data = result["data"].get("data") or {}
+        urls: list[str] = []
+        picture = _web_link(data.get("minImage"))
         if picture:
-            # Substitute the full resolution image for the thumbnail.
-            return picture.replace("96x96", "900x900")
+            # Substitute the full-resolution image for the thumbnail first.
+            urls.append(picture.replace("96x96", "900x900"))
         image_id = data.get("productBigImageAccessId")
+        if isinstance(image_id, str):
+            image_id = image_id.strip()
         if image_id:
-            return JLC_FILE_URL.format(image_id)
-        return None
+            urls.append(JLC_FILE_URL.format(image_id))
+        if picture:
+            urls.append(picture)
+        return list(dict.fromkeys(urls))
 
     def _apply_part_data(self, result, image_bytes):
         """Populate the dialog from fetched data. Runs on the UI thread.
@@ -435,10 +445,14 @@ class PartDetailsDialog(wx.Dialog):
             )
 
         if image_bytes is not None:
-            image = wx.Image(image_bytes)
-            size = int(200 * self.scale_factor)
-            image = image.Scale(size, size, wx.IMAGE_QUALITY_HIGH)
-            self.image.SetBitmap(wx.Bitmap(image))
+            with wx.LogNull():
+                image = wx.Image(image_bytes)
+            if image.IsOk() and image.GetWidth() > 0 and image.GetHeight() > 0:
+                size = max(1, int(200 * self.scale_factor))
+                image = image.Scale(size, size, wx.IMAGE_QUALITY_HIGH)
+                self.image.SetBitmap(wx.Bitmap(image))
+            else:
+                self.logger.warning("Part image for %s could not be decoded", self.part)
 
     def report_part_data_fetch_error(self, reason):
         """Spawn a message box with an error message if the fetch fails."""
