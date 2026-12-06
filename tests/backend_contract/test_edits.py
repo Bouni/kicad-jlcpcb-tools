@@ -336,6 +336,70 @@ def test_the_second_of_two_footprints_sharing_a_uuid_is_edited_by_its_key(
     assert after.get(second.key).reference == second.reference
 
 
+@pytest.mark.parametrize("package", ["Lib:R_1206", "Lib:R_0603"])
+def test_an_edit_is_stale_once_a_footprint_sharing_its_uuid_is_deleted(
+    board: MakeBoard, backend_modules: SimpleNamespace, package: str
+) -> None:
+    """Deleting the first of two footprints sharing a UUID gives its key to the second.
+
+    An edit made for either before then writes nothing, whether the two
+    have one package or two; one made after reading the board again works.
+    """
+    api = backend_modules.api
+    made = board(
+        [
+            Part("R1", footprint="Lib:R_0603", fields=(("LCSC", "C1"),)),
+            Part("R1", footprint=package, fields=(("LCSC", "C1"),), uuid_of="R1"),
+        ]
+    )
+    backend = made.backend
+    first, second = backend.snapshot().components
+    edits = [_edit(api, c, set_fields=(("LCSC", "C9"),)) for c in (first, second)]
+    made.delete(first.key)
+    before = backend.snapshot()
+
+    for edit in edits:
+        with pytest.raises(api.StaleTarget):
+            backend.apply("assign", [edit])
+    assert backend.snapshot() == before
+    (survivor,) = before.components
+    after = backend.apply(
+        "assign", [_edit(api, survivor, set_fields=edits[0].set_fields)]
+    )
+    assert after.get(survivor.key).default.fields["LCSC"].text == "C9"
+
+
+def test_an_edit_is_stale_once_footprints_sharing_its_uuid_change_places(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """Putting the second of two footprints sharing a UUID first swaps their keys.
+
+    An edit made for either before then writes nothing: its key now names
+    the other footprint, which has another package.
+    """
+    api = backend_modules.api
+    made = board(
+        [
+            Part("R1", footprint="Lib:R_0603", fields=(("LCSC", "C1"),)),
+            Part("R1", footprint="Lib:R_1206", fields=(("LCSC", "C1"),), uuid_of="R1"),
+        ]
+    )
+    backend = made.backend
+    first, second = backend.snapshot().components
+    edits = [_edit(api, c, set_fields=(("LCSC", "C9"),)) for c in (first, second)]
+    made.move_first(second.key)
+    before = backend.snapshot()
+    assert [c.footprint_lib_id for c in before.components] == [
+        second.footprint_lib_id,
+        first.footprint_lib_id,
+    ]
+
+    for edit in edits:
+        with pytest.raises(api.StaleTarget):
+            backend.apply("assign", [edit])
+    assert backend.snapshot() == before
+
+
 def test_a_repeated_field_is_written_in_every_copy(
     board: MakeBoard, backend_modules: SimpleNamespace
 ) -> None:

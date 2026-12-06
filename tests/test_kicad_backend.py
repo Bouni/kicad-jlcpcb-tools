@@ -1,6 +1,7 @@
 """The board records and the in-memory backend."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -180,6 +181,31 @@ def test_a_revision_covers_field_names(backend: SimpleNamespace) -> None:
     assert renamed.revision != base.revision
 
 
+def test_a_footprints_revision_tells_it_from_another_that_takes_its_key(
+    backend: SimpleNamespace,
+) -> None:
+    """An edit quotes its footprint's UUID, the UUID's count, package, symbol, side and state."""
+    fake = backend.fake
+    options: dict[str, str] = {
+        "uuid": "u",
+        "footprint": "Lib:R_0603",
+        "schematic_path": "/s",
+    }
+    base = fake.component("R1", **options)
+    others = [
+        replace(base, uuid="v"),
+        replace(base, uuid_count=2),
+        replace(base, footprint_lib_id="Lib:R_1206"),
+        replace(base, schematic_path="/t"),
+        replace(base, side="bottom"),
+        fake.component("R1", fields={"LCSC": "C1"}, **options),
+    ]
+
+    assert fake.component("R1", **options).revision == base.revision
+    revisions = {base.revision, *(other.revision for other in others)}
+    assert len(revisions) == 1 + len(others)
+
+
 def test_a_state_keys_fields_by_name(backend: SimpleNamespace) -> None:
     """A state built without component_state cannot mislabel a field."""
     records = backend.records
@@ -297,7 +323,8 @@ def test_footprints_sharing_a_uuid_keep_it_and_are_keyed_apart(
     """Each keeps its UUID; the second with one is keyed "#2", in board order.
 
     KiCad gives every footprint its own UUID, but a board file can hold two
-    with one, and KiCad keeps both when it opens the file.
+    with one, and KiCad keeps both when it opens the file. Each counts the
+    footprints with its UUID; a footprint that needs no change is kept.
     """
     fake = backend.fake
     first, other, second = (
@@ -307,12 +334,14 @@ def test_footprints_sharing_a_uuid_keep_it_and_are_keyed_apart(
     )
     snapshot = fake.FakeBackend([first, other, second]).snapshot()
 
-    assert [(c.reference, c.uuid, c.key) for c in snapshot.components] == [
-        ("R1", "same", "same"),
-        ("C1", "c1", "c1"),
-        ("R2", "same", "same#2"),
+    assert [
+        (c.reference, c.uuid, c.key, c.uuid_count) for c in snapshot.components
+    ] == [
+        ("R1", "same", "same", 2),
+        ("C1", "c1", "c1", 1),
+        ("R2", "same", "same#2", 2),
     ]
-    assert snapshot.get("same") is first
+    assert snapshot.get("c1") is other
     assert snapshot.get("same#2").reference == "R2"
     assert snapshot.by_reference("R2") == (snapshot.get("same#2"),)
 
@@ -371,7 +400,7 @@ def test_a_default_edit_names_the_footprints_key_and_quotes_its_revision(
 
     assert (edit.key, edit.based_on, edit.flags) == (
         "shared#2",
-        second.default.revision,
+        second.revision,
         (("exclude_from_pos", True),),
     )
 

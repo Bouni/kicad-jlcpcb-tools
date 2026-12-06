@@ -27,7 +27,7 @@ from .records import (
     PadRecord,
     VariantDefinition,
     component_state,
-    footprint_keys,
+    keyed_components,
 )
 
 
@@ -168,8 +168,8 @@ class FakeBackend:
         if self.unreliable:
             raise EditRecoveryFailed(EDIT_RECOVERY_FAILED)
         self.info()
-        keys = footprint_keys(component.uuid for component in self.components)
-        places = {key: place for place, key in enumerate(keys)}
+        components = keyed_components(self.components)
+        places = {component.key: place for place, component in enumerate(components)}
         prepared = []
         for edit in batch:
             place = places.get(edit.key)
@@ -177,11 +177,11 @@ class FakeBackend:
                 raise StaleTarget(
                     "A footprint to edit is no longer on the board; nothing was written."
                 )
-            component = self.components[place]
-            if component.default.revision != edit.based_on:
+            component = components[place]
+            if component.revision != edit.based_on:
                 raise StaleTarget(
-                    f"Footprint {component.reference} changed since it was read; "
-                    "nothing was written."
+                    f"Footprint {component.reference} changed since it was read, "
+                    "or another took its key; nothing was written."
                 )
             prepared.append((edit.key, place, edited_state(component.default, edit)))
         return prepared

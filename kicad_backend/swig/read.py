@@ -6,6 +6,7 @@ read through the caller's dialect. Code outside the backend still makes its
 own SWIG reads for what the records do not hold yet.
 """
 
+from collections import Counter
 from collections.abc import Iterable
 from contextlib import suppress
 import hashlib
@@ -22,6 +23,7 @@ from ..records import (
     VariantDefinition,
     component_state,
     footprint_keys,
+    footprint_revision,
 )
 from .dialects import Dialect
 
@@ -88,25 +90,56 @@ def footprints_by_key(board: Any, keys: Iterable[str]) -> dict[str, Any]:
     Footprints are keyed as a snapshot keys them (``footprint_keys``), in
     board order.
     """
+    return {key: footprint for key, (footprint, _count) in targets(board, keys).items()}
+
+
+def targets(board: Any, keys: Iterable[str]) -> dict[str, tuple[Any, int]]:
+    """Return the board's footprints with these keys, by key, as edits find them.
+
+    Each comes with how many of the board's footprints share its UUID.
+    """
     wanted = set(keys)
     footprints = list(board.GetFootprints())
-    uuids = (str(footprint.m_Uuid.AsString()) for footprint in footprints)
+    uuids = [str(footprint.m_Uuid.AsString()) for footprint in footprints]
+    counts = Counter(uuids)
     return {
-        key: footprint
-        for key, footprint in zip(footprint_keys(uuids), footprints)
+        key: (footprint, counts[uuid])
+        for key, footprint, uuid in zip(footprint_keys(uuids), footprints, uuids)
         if key in wanted
     }
+
+
+def _identity(footprint: Any) -> tuple[str, str, str, str]:
+    """Read a footprint's UUID, package, schematic symbol and side."""
+    return (
+        str(footprint.m_Uuid.AsString()),
+        str(footprint.GetFPIDAsString()),
+        str(footprint.GetPath().AsString()),
+        "bottom" if footprint.IsFlipped() else "top",
+    )
+
+
+def live_revision(footprint: Any, uuid_count: int, state: ComponentState) -> str:
+    """Return ``ComponentRecord.revision`` for a footprint read in this state.
+
+    ``uuid_count`` is how many of the board's footprints share its UUID.
+    """
+    uuid, footprint_lib_id, schematic_path, side = _identity(footprint)
+    return footprint_revision(
+        uuid, uuid_count, footprint_lib_id, schematic_path, side, state
+    )
 
 
 def _component(footprint: Any, dialect: Dialect) -> ComponentRecord:
     """Read one footprint with its Default state."""
     state = read_state(footprint, dialect)
+    uuid, footprint_lib_id, schematic_path, side = _identity(footprint)
     return ComponentRecord(
-        str(footprint.m_Uuid.AsString()),
+        uuid,
         str(footprint.GetReference()),
-        str(footprint.GetFPIDAsString()),
-        str(footprint.GetPath().AsString()),
-        "bottom" if footprint.IsFlipped() else "top",
+        footprint_lib_id,
+        schematic_path,
+        side,
         tuple(_pad(pad) for pad in footprint.Pads()),
         {"": state},
     )

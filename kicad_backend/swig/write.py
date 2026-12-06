@@ -1,10 +1,11 @@
 """Write component edits to the board open in KiCad, as one recoverable batch.
 
 Every target is read and checked before anything is written: a footprint
-that changed since its edit was made, or an edit the shared rules refuse,
-stops the whole batch. Each write is read back, and if any write fails,
-every footprint the batch touched is put back as it was. How fields are
-written and put back differs between KiCad majors, so the dialect does it.
+that changed since its edit was made, one that took another's key, or an
+edit the shared rules refuse, stops the whole batch. Each write is read
+back, and if any write fails, every footprint the batch touched is put back
+as it was. How fields are written and put back differs between KiCad
+majors, so the dialect does it.
 
 KiCad's footprint dialog can give a footprint two fields with one name. It
 saves both and keeps one, the later, when the board is reopened. A field
@@ -29,7 +30,13 @@ from .. import (
 from ..edits import check_batch, copies, edited_state, same_state
 from ..records import ComponentEdit, ComponentState
 from .dialects import Dialect
-from .read import _EXCLUDE_FROM_BOM, _EXCLUDE_FROM_POS, footprints_by_key, read_state
+from .read import (
+    _EXCLUDE_FROM_BOM,
+    _EXCLUDE_FROM_POS,
+    live_revision,
+    read_state,
+    targets,
+)
 
 # The attribute bit of each exclusion an edit can set, as the reader reads them.
 _FLAG_BITS = {
@@ -104,20 +111,20 @@ def _prepare(
     leads to.
     """
     batch = check_batch(edits)
-    footprints = footprints_by_key(board, (edit.key for edit in batch))
+    found = targets(board, (edit.key for edit in batch))
     prepared = []
     try:
         for edit in batch:
-            footprint = footprints.get(edit.key)
-            if footprint is None:
+            if edit.key not in found:
                 raise StaleTarget(
                     "A footprint to edit is no longer on the board; nothing was written."
                 )
+            footprint, uuid_count = found[edit.key]
             before = _capture(footprint, dialect)
-            if before.state.revision != edit.based_on:
+            if live_revision(footprint, uuid_count, before.state) != edit.based_on:
                 raise StaleTarget(
-                    f"Footprint {footprint.GetReference()} changed since it was read; "
-                    "nothing was written."
+                    f"Footprint {footprint.GetReference()} changed since it was read, "
+                    "or another took its key; nothing was written."
                 )
             dialect.check_writable(edit)
             state = edited_state(

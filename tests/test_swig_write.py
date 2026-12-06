@@ -324,6 +324,31 @@ def test_the_second_footprint_sharing_a_uuid_is_written_by_its_key(
     assert (first.modified_count, second.modified_count) == (0, 1)
 
 
+@pytest.mark.parametrize("change", ["the first deleted", "the second put first"])
+def test_an_edit_whose_key_another_footprint_took_writes_nothing(
+    swig: SimpleNamespace, change: str
+) -> None:
+    """Two R1s share a UUID and fields in two packages; then the board changes.
+
+    The edit made for each finds another footprint under its key, or none.
+    """
+    first, second = Footprint("R1", {"LCSC": "C100"}), Footprint("R1", {"LCSC": "C100"})
+    second.uuid, second.footprint = first.uuid, "Lib:R_1206"
+    board = swig_doubles.Board([first, second])
+    backend = swig.SwigBackend(swig_doubles.editor(board))
+    batch = [
+        swig.api.default_edit(component, set_fields=(("LCSC", "C999"),))
+        for component in backend.snapshot().components
+    ]
+    board.footprints = [second] if change == "the first deleted" else [second, first]
+
+    for one in batch:
+        with pytest.raises(swig.api.StaleTarget):
+            backend.apply("assign", [one])
+    assert (first.fields["LCSC"].text, second.fields["LCSC"].text) == ("C100", "C100")
+    assert (first.modified_count, second.modified_count) == (0, 0)
+
+
 def test_a_footprint_changed_since_it_was_read_writes_nothing(
     swig: SimpleNamespace,
 ) -> None:

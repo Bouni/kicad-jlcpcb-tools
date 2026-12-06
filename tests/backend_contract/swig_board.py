@@ -227,10 +227,25 @@ def swig_board(
         )
         board.footprints[place] = _FailingFootprint(footprint, restore)
 
+    def footprint(key: str) -> Any:
+        footprints = list(board.GetFootprints())
+        uuids = (str(fp.m_Uuid.AsString()) for fp in footprints)
+        return footprints[modules.api.footprint_keys(uuids).index(key)]
+
+    def delete(key: str) -> None:
+        board.Remove(footprint(key))
+
+    def move_first(key: str) -> None:
+        moved = footprint(key)
+        board.Remove(moved)
+        board.Add(moved)
+
     return Board(
         modules.swig.SwigBackend(editor),
         close,
         fail_writes,
+        delete,
+        move_first,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,
         keeps_repeated_fields=dialect.keeps_repeated_fields,

@@ -50,7 +50,9 @@ class Board:
 
     ``fail_writes(reference, restore)`` makes writes to that footprint change
     it and then fail, as a KiCad setter can; with ``restore=False`` putting
-    it back fails too.
+    it back fails too. ``delete(key)`` deletes the footprint with that key,
+    and ``move_first(key)`` puts it first on the board, as KiCad's
+    ``BOARD.Add`` adds a footprint.
 
     The rest says what the backend's KiCad holds: the fields every footprint
     has, in order, whether a footprint has a DNP flag, whether it keeps two
@@ -63,6 +65,8 @@ class Board:
     backend: Any
     close: Callable[[], None]
     fail_writes: Callable[..., None]
+    delete: Callable[[str], None]
+    move_first: Callable[[str], None]
     builtin_fields: tuple[str, ...] = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp: bool = True
     keeps_repeated_fields: bool = True
@@ -102,4 +106,18 @@ def fake_board(modules: SimpleNamespace, parts: Sequence[Part], _request: Any) -
         if not restore:
             backend.fail_restores.add(key)
 
-    return Board(backend, close, fail_writes)
+    def place(key: str) -> int:
+        keys = modules.api.footprint_keys(c.uuid for c in backend.components)
+        return keys.index(key)
+
+    def delete(key: str) -> None:
+        components = list(backend.components)
+        del components[place(key)]
+        backend.components = tuple(components)
+
+    def move_first(key: str) -> None:
+        components = list(backend.components)
+        components.insert(0, components.pop(place(key)))
+        backend.components = tuple(components)
+
+    return Board(backend, close, fail_writes, delete, move_first)
