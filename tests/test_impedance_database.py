@@ -7,6 +7,7 @@ import importlib.util
 from pathlib import Path
 import sqlite3
 import sys
+import threading
 from time import perf_counter
 from types import ModuleType
 from typing import Any
@@ -135,7 +136,7 @@ def _storage_operation(
 def test_locked_storage_fails_promptly_and_recovers_without_partial_writes(
     tmp_path: Path, database_module: ModuleType, lock: str, operation: str
 ) -> None:
-    """Neither authoritative storage nor optional cache access waits for a lock."""
+    """Neither authoritative storage nor optional cache access waits long for a lock."""
     board_path = _board(tmp_path)
     database = database_module.ImpedanceDatabase(tmp_path / "jlcpcb" / "project.db")
     board_id = database.resolve_board(board_path)
@@ -182,6 +183,30 @@ def test_busy_commit_rolls_back_and_preserves_revision_conflicts(
     assert database.save_config(board_id, {"changed": True}, False, 1) == 2
     with pytest.raises(database_module.ConfigConflictError):
         database.save_config(board_id, {}, False, 1)
+
+
+def test_momentary_lock_delays_a_save_instead_of_failing_it(
+    tmp_path: Path, database_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that lets go within the busy timeout cannot fail a concurrent save."""
+    monkeypatch.setattr(database_module, "BUSY_TIMEOUT_S", 5.0)
+    database = database_module.ImpedanceDatabase(tmp_path / "project.db")
+    board_id = database.resolve_board(_board(tmp_path))
+    database.save_config(board_id, {"keep": True}, False, 0)
+    with contextlib.closing(
+        sqlite3.connect(database.path, check_same_thread=False)
+    ) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM board_feature_config").fetchall()
+        release = threading.Timer(0.1, reader.rollback)
+        release.start()
+        try:
+            revision = database.save_config(board_id, {"changed": True}, False, 1)
+        finally:
+            release.join()
+
+    assert revision == 2
+    assert database.load_config(board_id)["payload"] == {"changed": True}
 
 
 def test_replaced_database_cannot_reuse_an_established_board_identity(
