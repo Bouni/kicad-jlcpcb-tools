@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from .support import Board, Part
+from .support import Board, PadSpec, Part
 from .swig_board import kicad_editor
 
 MakeBoard = Callable[[Sequence[Part]], Board]
@@ -302,38 +302,38 @@ def test_a_footprint_gone_from_the_board_is_stale(
     assert backend.snapshot() == before
 
 
-def test_the_second_of_two_footprints_sharing_a_uuid_is_edited_by_its_key(
+def test_no_edit_is_written_to_footprints_sharing_a_uuid(
     board: MakeBoard, backend_modules: SimpleNamespace
 ) -> None:
-    """Footprints sharing a UUID are told apart by key; each edit reaches its own."""
+    """Footprints sharing a UUID are read apart by key, but neither is edited.
+
+    Their keys follow their places on the board, so nothing tells an edit's
+    target from the other for certain. A batch with an edit to either
+    writes nothing, not even its other edits.
+    """
     api = backend_modules.api
     backend = board(
         [
             Part("R1", fields=(("LCSC", "C1"),)),
             Part("R2", fields=(("LCSC", "C2"),), uuid_of="R1"),
+            Part("R3"),
         ]
     ).backend
-    # KiCad opens the file in its own order, so either may come second.
-    first, second = backend.snapshot().components
-    assert second.uuid == first.uuid and second.key == f"{first.uuid}#2"
-    texts = {c.reference: c.default.fields["LCSC"].text for c in (first, second)}
+    before = backend.snapshot()
+    shared = [c for c in before.components if c.reference != "R3"]
+    (other,) = before.by_reference("R3")
+    assert [c.key for c in shared] == [shared[0].uuid, f"{shared[0].uuid}#2"]
 
-    after = backend.apply("assign", [_edit(api, second, set_fields=(("LCSC", "C9"),))])
-
-    assert {c.reference: c.default.fields["LCSC"].text for c in after.components} == {
-        first.reference: texts[first.reference],
-        second.reference: "C9",
-    }
-    first, second = after.components
-    after = backend.apply(
-        "assign",
-        [
-            _edit(api, first, set_fields=(("LCSC", "C7"),)),
-            _edit(api, second, set_fields=(("LCSC", "C8"),)),
-        ],
-    )
-    assert [c.default.fields["LCSC"].text for c in after.components] == ["C7", "C8"]
-    assert after.get(second.key).reference == second.reference
+    for component in shared:
+        batch = [
+            _edit(api, other, set_fields=(("LCSC", "C3"),)),
+            _edit(api, component, set_fields=(("LCSC", "C9"),)),
+        ]
+        with pytest.raises(api.EditRejected):
+            backend.edits_needed(batch)
+        with pytest.raises(api.EditRejected):
+            backend.apply("assign", batch)
+    assert backend.snapshot() == before
 
 
 @pytest.mark.parametrize("package", ["Lib:R_1206", "Lib:R_0603"])
@@ -369,19 +369,33 @@ def test_an_edit_is_stale_once_a_footprint_sharing_its_uuid_is_deleted(
     assert after.get(survivor.key).default.fields["LCSC"].text == "C9"
 
 
-def test_an_edit_is_stale_once_footprints_sharing_its_uuid_change_places(
-    board: MakeBoard, backend_modules: SimpleNamespace
+@pytest.mark.parametrize("difference", ["package", "pads", "nothing"])
+def test_no_edit_is_written_once_footprints_sharing_a_uuid_change_places(
+    board: MakeBoard, backend_modules: SimpleNamespace, difference: str
 ) -> None:
     """Putting the second of two footprints sharing a UUID first swaps their keys.
 
-    An edit made for either before then writes nothing: its key now names
-    the other footprint, which has another package.
+    An edit made for either before then writes nothing, whether the two
+    differ in package, in pads, or in nothing a backend reads.
     """
     api = backend_modules.api
+    smd = (PadSpec("1", "smd"), PadSpec("2", "smd"))
+    pth = (PadSpec("1", "pth"), PadSpec("2", "pth"))
+    package, pads = {
+        "package": ("Lib:R_1206", smd),
+        "pads": ("Lib:R_0603", pth),
+        "nothing": ("Lib:R_0603", smd),
+    }[difference]
     made = board(
         [
-            Part("R1", footprint="Lib:R_0603", fields=(("LCSC", "C1"),)),
-            Part("R1", footprint="Lib:R_1206", fields=(("LCSC", "C1"),), uuid_of="R1"),
+            Part("R1", footprint="Lib:R_0603", fields=(("LCSC", "C1"),), pads=smd),
+            Part(
+                "R1",
+                footprint=package,
+                fields=(("LCSC", "C1"),),
+                pads=pads,
+                uuid_of="R1",
+            ),
         ]
     )
     backend = made.backend
@@ -389,13 +403,13 @@ def test_an_edit_is_stale_once_footprints_sharing_its_uuid_change_places(
     edits = [_edit(api, c, set_fields=(("LCSC", "C9"),)) for c in (first, second)]
     made.move_first(second.key)
     before = backend.snapshot()
-    assert [c.footprint_lib_id for c in before.components] == [
-        second.footprint_lib_id,
-        first.footprint_lib_id,
+    assert [(c.footprint_lib_id, c.pads) for c in before.components] == [
+        (second.footprint_lib_id, second.pads),
+        (first.footprint_lib_id, first.pads),
     ]
 
     for edit in edits:
-        with pytest.raises(api.StaleTarget):
+        with pytest.raises(api.EditRejected):
             backend.apply("assign", [edit])
     assert backend.snapshot() == before
 

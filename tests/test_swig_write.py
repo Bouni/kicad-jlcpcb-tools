@@ -309,28 +309,35 @@ def test_a_batch_the_board_refuses_or_that_changes_nothing_opens_no_undo_step(
     assert (first.modified_count, second.modified_count) == (0, 0)
 
 
-def test_the_second_footprint_sharing_a_uuid_is_written_by_its_key(
+def test_no_edit_is_written_to_a_footprint_sharing_its_uuid(
     swig: SimpleNamespace,
 ) -> None:
-    """Two footprints with one UUID are found by their own keys, in board order."""
+    """Two footprints with one UUID are read by their own keys, but not edited."""
     first = Footprint("R1", {"LCSC": "C100"})
     second = Footprint("R2", {"LCSC": "C200"})
     second.uuid = first.uuid
     backend = make(swig, first, second)
 
-    backend.apply("assign", [edit(swig, backend, "R2", set_fields=(("LCSC", "C999"),))])
+    for reference in ("R1", "R2"):
+        one = edit(swig, backend, reference, set_fields=(("LCSC", "C999"),))
+        with pytest.raises(swig.api.EditRejected, match=f"{reference} shares its UUID"):
+            backend.apply("assign", [one])
 
-    assert (first.fields["LCSC"].text, second.fields["LCSC"].text) == ("C100", "C999")
-    assert (first.modified_count, second.modified_count) == (0, 1)
+    assert (first.fields["LCSC"].text, second.fields["LCSC"].text) == ("C100", "C200")
+    assert (first.modified_count, second.modified_count) == (0, 0)
 
 
-@pytest.mark.parametrize("change", ["the first deleted", "the second put first"])
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [("the first deleted", "StaleTarget"), ("the second put first", "EditRejected")],
+)
 def test_an_edit_whose_key_another_footprint_took_writes_nothing(
-    swig: SimpleNamespace, change: str
+    swig: SimpleNamespace, change: str, error: str
 ) -> None:
     """Two R1s share a UUID and fields in two packages; then the board changes.
 
-    The edit made for each finds another footprint under its key, or none.
+    The edit made for each finds another footprint under its key, or none:
+    stale once one is deleted, refused while the two still share the UUID.
     """
     first, second = Footprint("R1", {"LCSC": "C100"}), Footprint("R1", {"LCSC": "C100"})
     second.uuid, second.footprint = first.uuid, "Lib:R_1206"
@@ -343,7 +350,7 @@ def test_an_edit_whose_key_another_footprint_took_writes_nothing(
     board.footprints = [second] if change == "the first deleted" else [second, first]
 
     for one in batch:
-        with pytest.raises(swig.api.StaleTarget):
+        with pytest.raises(getattr(swig.api, error)):
             backend.apply("assign", [one])
     assert (first.fields["LCSC"].text, second.fields["LCSC"].text) == ("C100", "C100")
     assert (first.modified_count, second.modified_count) == (0, 0)

@@ -53,6 +53,20 @@ def check_batch(edits: Sequence[ComponentEdit]) -> tuple[ComponentEdit, ...]:
     return batch
 
 
+def check_unshared(reference: str, uuid_count: int) -> None:
+    """Refuse an edit to a footprint whose UUID another on the board shares.
+
+    KiCad tells footprints apart by UUID. Two that share one are keyed by
+    their places on the board, which deleting or reordering footprints
+    changes, so nothing tells an edit's target from the other for certain.
+    """
+    if uuid_count > 1:
+        raise EditRejected(
+            f"Footprint {reference} shares its UUID with another footprint, "
+            "so it can't be told apart from it for certain; nothing was written."
+        )
+
+
 def copies(state: ComponentState) -> dict[str, list[tuple[str, bool]]]:
     """Return (text, visible) of every field of each name, in the footprint's order.
 

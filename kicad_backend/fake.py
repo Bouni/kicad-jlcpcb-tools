@@ -16,7 +16,7 @@ from . import (
     EditRejected,
     StaleTarget,
 )
-from .edits import check_batch, copies, edited_state
+from .edits import check_batch, check_unshared, copies, edited_state
 from .records import (
     BoardInfo,
     BoardSnapshot,
@@ -178,6 +178,7 @@ class FakeBackend:
                     "A footprint to edit is no longer on the board; nothing was written."
                 )
             component = components[place]
+            check_unshared(component.reference, component.uuid_count)
             if component.revision != edit.based_on:
                 raise StaleTarget(
                     f"Footprint {component.reference} changed since it was read, "

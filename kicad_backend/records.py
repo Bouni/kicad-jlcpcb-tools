@@ -177,13 +177,12 @@ def footprint_revision(
 ) -> str:
     """Digest a footprint as an edit of it is made from, and checked against.
 
-    It covers the footprint's Default state (``ComponentState.revision``)
-    and what tells it from another footprint that comes to hold its key:
-    its UUID, how many footprints share that UUID, its package, its
-    schematic symbol and its side. A board file can give two footprints one
-    UUID; deleting the first, or putting the second before it, hands the
-    first's key to the second. Two that match in all of these differ in
-    nothing a backend reads.
+    It covers the footprint's Default state (``ComponentState.revision``),
+    its package, schematic symbol and side, its UUID and how many
+    footprints share that UUID. A board file can give two footprints one
+    UUID. No edit is written to either while they share it
+    (``edits.check_unshared``); the count makes an edit made while they
+    did stale once one is deleted, whichever the survivor is.
     """
     content = [uuid, uuid_count, footprint_lib_id, schematic_path, side, state.revision]
     encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
@@ -226,7 +225,7 @@ class ComponentEdit:
     ``key`` is the footprint's key in the snapshot the edit was made from
     (see ``footprint_keys``), and ``based_on`` that footprint's
     ``ComponentRecord.revision``. A backend writes nothing once the
-    footprint has changed since, or another holds its key.
+    footprint has changed since, nor to a footprint that shares its UUID.
     Names are KiCad's field and flag names. Which field holds an assignment,
     and whether it is shown, is decided by the caller; the backend only
     performs the operations it is given.

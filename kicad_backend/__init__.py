@@ -41,9 +41,10 @@ class StaleTarget(BackendError):
 class EditRejected(BackendError):
     """An edit batch was not applied, and the board holds what it held before.
 
-    Either the batch asks for something no backend may write, or KiCad
-    refused or did not keep a write and every footprint the batch had
-    touched was restored.
+    Either the batch asks for something no backend may write, such as an
+    edit to a footprint that shares its UUID with another, or KiCad refused
+    or did not keep a write and every footprint the batch had touched was
+    restored.
     """
 
 

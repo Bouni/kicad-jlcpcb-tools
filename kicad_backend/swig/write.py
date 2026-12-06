@@ -1,8 +1,8 @@
 """Write component edits to the board open in KiCad, as one recoverable batch.
 
 Every target is read and checked before anything is written: a footprint
-that changed since its edit was made, one that took another's key, or an
-edit the shared rules refuse, stops the whole batch. Each write is read
+that changed since its edit was made, one that shares its UUID with
+another, or an edit the shared rules refuse, stops the whole batch. Each write is read
 back, and if any write fails, every footprint the batch touched is put back
 as it was. How fields are written and put back differs between KiCad
 majors, so the dialect does it.
@@ -27,7 +27,7 @@ from .. import (
     EditRejected,
     StaleTarget,
 )
-from ..edits import check_batch, copies, edited_state, same_state
+from ..edits import check_batch, check_unshared, copies, edited_state, same_state
 from ..records import ComponentEdit, ComponentState
 from .dialects import Dialect
 from .read import (
@@ -120,6 +120,7 @@ def _prepare(
                     "A footprint to edit is no longer on the board; nothing was written."
                 )
             footprint, uuid_count = found[edit.key]
+            check_unshared(footprint.GetReference(), uuid_count)
             before = _capture(footprint, dialect)
             if live_revision(footprint, uuid_count, before.state) != edit.based_on:
                 raise StaleTarget(
