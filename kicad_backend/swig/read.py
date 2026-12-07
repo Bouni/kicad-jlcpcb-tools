@@ -19,6 +19,7 @@ from ..records import (
     BoardSnapshot,
     ComponentRecord,
     ComponentState,
+    CourtyardShape,
     PadRecord,
     VariantDefinition,
     component_state,
@@ -33,6 +34,20 @@ _EXCLUDE_FROM_POS = 0x04
 _EXCLUDE_FROM_BOM = 0x08
 # PAD_ATTRIB values: PTH=0, SMD=1, CONN=2, NPTH=3.
 _PAD_KINDS = ("pth", "smd", "conn", "npth")
+# PAD_SHAPE values, the same in KiCad 7 to 10; any other reads as "".
+_PAD_SHAPES = (
+    "circle",
+    "rect",
+    "oval",
+    "trapezoid",
+    "roundrect",
+    "chamfered_rect",
+    "custom",
+)
+# KiCad's own names for the courtyard layers, the same in KiCad 7 to 10. Their
+# IDs changed in KiCad 9 (47 and 46 before, 31 and 29 after), so the layers are
+# found by name, never by number.
+_COURTYARD_NAMES = frozenset({"F.Courtyard", "B.Courtyard"})
 
 
 def board_identity(board: Any) -> str:
@@ -68,9 +83,90 @@ def read_info(board: Any) -> BoardInfo:
     return BoardInfo(board_identity(board), str(board.GetFileName()))
 
 
+def _pad_shape(value: int) -> str:
+    """Return a PAD_SHAPE value's name, or "" for a value this reader does not know."""
+    return _PAD_SHAPES[value] if 0 <= value < len(_PAD_SHAPES) else ""
+
+
+def _xy(point: Any) -> tuple[int, int]:
+    """Return a KiCad point's coordinates."""
+    return int(point.x), int(point.y)
+
+
 def _pad(pad: Any) -> PadRecord:
-    """Read one pad: its kind and whether it has a hole."""
-    return PadRecord(_PAD_KINDS[int(pad.GetAttribute())], bool(pad.HasHole()))
+    """Read one pad as KiCad has it on the board."""
+    return PadRecord(
+        _PAD_KINDS[int(pad.GetAttribute())],
+        bool(pad.HasHole()),
+        str(pad.GetNumber()),
+        _xy(pad.GetPosition()),
+        _xy(pad.GetSize()),
+        float(pad.GetOrientation().AsDegrees()),
+        _pad_shape(int(pad.GetShape())),
+        str(pad.GetPinFunction()),
+        bool(pad.IsOnCopperLayer()),
+    )
+
+
+class _CourtyardLayers:
+    """Tell a board's courtyard layers by KiCad's own name for each layer.
+
+    ``GetStandardLayerName`` gives KiCad's name, which a user's layer names
+    never replace, and is asked once per layer.
+    """
+
+    def __init__(self, board: Any) -> None:
+        self._board = board
+        self._known: dict[int, bool] = {}
+
+    def __contains__(self, layer: int) -> bool:
+        """Return whether ``layer`` is a courtyard layer."""
+        if layer not in self._known:
+            name = str(self._board.GetStandardLayerName(layer))
+            self._known[layer] = name in _COURTYARD_NAMES
+        return self._known[layer]
+
+
+def _courtyard(
+    footprint: Any, layers: _CourtyardLayers, shape_class: str
+) -> tuple[CourtyardShape, ...]:
+    """Read the shapes on the footprint's courtyard layers, in KiCad's order.
+
+    The graphic items are read by index, as base items, and only those on a
+    courtyard layer are cast to their own class. Most of a footprint's graphics
+    are silkscreen and fabrication drawing, and on a detailed board casting
+    every one costs more than the rest of the snapshot. Indexing also works
+    where iterating does not: KiCad's ``__iter__`` for its drawings containers
+    calls the ``next()`` that SWIG 4.5 removed, so a KiCad older than 10.0.7
+    built with SWIG 4.5 raises on iterating them.
+
+    Only drawn shapes count, the items whose class is ``shape_class``: a
+    footprint's graphic items also hold texts, text boxes, dimensions, tables
+    and barcodes, and a text on a courtyard layer bounds nothing and has no
+    stroke width.
+    """
+    graphics = footprint.GraphicalItems()
+    shapes = []
+    for index in range(len(graphics)):
+        base = graphics[index]
+        if int(base.GetLayer()) not in layers:
+            continue
+        item = base.Cast()
+        if str(item.GetClass()) != shape_class:
+            continue
+        box = item.GetBoundingBox()
+        shapes.append(
+            CourtyardShape(
+                (
+                    int(box.GetLeft()),
+                    int(box.GetTop()),
+                    int(box.GetRight()),
+                    int(box.GetBottom()),
+                ),
+                int(item.GetWidth()),
+            )
+        )
+    return tuple(shapes)
 
 
 def read_state(footprint: Any, dialect: Dialect) -> ComponentState:
@@ -130,7 +226,9 @@ def live_revision(footprint: Any, uuid_count: int, state: ComponentState) -> str
     )
 
 
-def _component(footprint: Any, dialect: Dialect) -> ComponentRecord:
+def _component(
+    footprint: Any, dialect: Dialect, courtyard_layers: _CourtyardLayers
+) -> ComponentRecord:
     """Read one footprint with its Default state."""
     state = read_state(footprint, dialect)
     uuid, footprint_lib_id, schematic_path, side = _identity(footprint)
@@ -140,7 +238,10 @@ def _component(footprint: Any, dialect: Dialect) -> ComponentRecord:
         footprint_lib_id,
         schematic_path,
         side,
+        _xy(footprint.GetPosition()),
+        float(footprint.GetOrientation().AsDegrees()),
         tuple(_pad(pad) for pad in footprint.Pads()),
+        _courtyard(footprint, courtyard_layers, dialect.footprint_shape_class),
         {"": state},
     )
 
@@ -154,7 +255,8 @@ def read_snapshot(board: Any, dialect: Dialect) -> BoardSnapshot:
     names = getattr(board, "GetVariantNamesForUI", None)
     # KiCad 10 lists its translated label for Default first.
     label = str(tuple(names())[0]) if callable(names) else "Default"
+    layers = _CourtyardLayers(board)
     components = tuple(
-        _component(footprint, dialect) for footprint in board.GetFootprints()
+        _component(footprint, dialect, layers) for footprint in board.GetFootprints()
     )
     return BoardSnapshot(info, (VariantDefinition("", label),), components)

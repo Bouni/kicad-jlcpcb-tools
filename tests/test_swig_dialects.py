@@ -111,6 +111,10 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
     else:
         added = [str(name) for name in order.GetProperties()]
 
+    # KiCad 7 draws a footprint's shapes as FP_SHAPE, later KiCads as PCB_SHAPE.
+    drawn = getattr(pcbnew, "FP_SHAPE", None) or pcbnew.PCB_SHAPE
+    shape_class = str(drawn(pcbnew.FOOTPRINT(pcbnew.BOARD())).GetClass())
+
     return {
         "major": int(str(pcbnew.Version()).split(".", 1)[0]),
         "builtin_fields": builtin,
@@ -118,6 +122,7 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         "keeps_repeated_fields": held == ["first", "second"],
         "shows_fields": shows_fields,
         "sorts_fields": added == ["Alpha", "Zeta"],
+        "footprint_shape_class": shape_class,
     }
 
 
