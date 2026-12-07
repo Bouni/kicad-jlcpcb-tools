@@ -1,13 +1,17 @@
 """Immutable facts about the open board, the same whichever backend read them.
 
 Records hold KiCad's raw facts only, and only the facts the plugin reads:
-field text, the assembly flags, the side and the pads' kinds. Interpreting
+field text and visibility, the assembly flags, the side and the pads' kinds. Interpreting
 them (assignment aliases, LCSC numbers) is the job of shared code.
 """
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+import hashlib
+import json
 from types import MappingProxyType
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,7 @@ class FieldRecord:
 
     name: str
     text: str
+    visible: bool
 
 
 @dataclass(frozen=True)
@@ -41,9 +46,9 @@ class ComponentState:
     A footprint can hold two fields with one name: KiCad's footprint dialog
     accepts a second, and the footprint keeps both until the board is
     reopened. Reopening keeps one field of each name, in the first one's
-    place, with the last one's text. ``fields`` holds the fields as reopening
-    leaves them; ``replaced_fields`` holds the ones it replaces, in the order
-    it replaces them.
+    place, with the last one's text and visibility. ``fields`` holds the
+    fields as reopening leaves them; ``replaced_fields`` holds the ones it
+    replaces, in the order it replaces them.
 
     Build states with ``component_state``.
     """
@@ -53,6 +58,7 @@ class ComponentState:
     exclude_from_bom: bool
     exclude_from_pos: bool
     replaced_fields: tuple[FieldRecord, ...] = ()
+    _revision: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Freeze the fields."""
@@ -64,6 +70,29 @@ class ComponentState:
             raise ValueError("A replaced field needs a later field of its name")
         object.__setattr__(self, "fields", MappingProxyType(fields))
         object.__setattr__(self, "replaced_fields", replaced)
+
+    @property
+    def revision(self) -> str:
+        """Return the digest of this state; an edit quotes the one it was made from.
+
+        It covers every field's name, text and visibility, the three flags
+        and the replaced fields. A read that never quotes it never pays for
+        it: it is computed when first asked for.
+        """
+        if not self._revision:
+            content = (
+                [[r.name, r.text, r.visible] for r in self.fields.values()],
+                [
+                    bool(self.dnp),
+                    bool(self.exclude_from_bom),
+                    bool(self.exclude_from_pos),
+                ],
+                [[r.name, r.text, r.visible] for r in self.replaced_fields],
+            )
+            encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+            digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+            object.__setattr__(self, "_revision", digest)
+        return self._revision
 
     @property
     def duplicate_names(self) -> tuple[str, ...]:
@@ -111,6 +140,7 @@ class ComponentRecord:
     pads: tuple[PadRecord, ...]
     states: Mapping[str, ComponentState]  # "" is Default; one entry per variant
     key: str = ""  # unique in its snapshot; see footprint_keys
+    uuid_count: int = 1  # footprints in its snapshot with its UUID, itself included
 
     def __post_init__(self) -> None:
         """Freeze the pads and states; a footprint's key is its UUID by default."""
@@ -123,6 +153,40 @@ class ComponentRecord:
     def default(self) -> ComponentState:
         """Return the footprint's own state, which every variant starts from."""
         return self.states[""]
+
+    @property
+    def revision(self) -> str:
+        """Return the digest an edit of it quotes; see ``footprint_revision``."""
+        return footprint_revision(
+            self.uuid,
+            self.uuid_count,
+            self.footprint_lib_id,
+            self.schematic_path,
+            self.side,
+            self.default,
+        )
+
+
+def footprint_revision(
+    uuid: str,
+    uuid_count: int,
+    footprint_lib_id: str,
+    schematic_path: str,
+    side: str,
+    state: ComponentState,
+) -> str:
+    """Digest a footprint as an edit of it is made from, and checked against.
+
+    It covers the footprint's Default state (``ComponentState.revision``),
+    its package, schematic symbol and side, its UUID and how many
+    footprints share that UUID. A board file can give two footprints one
+    UUID. No edit is written to either while they share it
+    (``edits.check_unshared``); the count makes an edit made while they
+    did stale once one is deleted, whichever the survivor is.
+    """
+    content = [uuid, uuid_count, footprint_lib_id, schematic_path, side, state.revision]
+    encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def footprint_keys(uuids: Iterable[str]) -> list[str]:
@@ -141,6 +205,51 @@ def footprint_keys(uuids: Iterable[str]) -> list[str]:
     return keys
 
 
+def keyed_components(components: Iterable[ComponentRecord]) -> list[ComponentRecord]:
+    """Give footprints in board order their keys and their UUIDs' counts."""
+    components = list(components)
+    uuids = [component.uuid for component in components]
+    counts = Counter(uuids)
+    return [
+        component
+        if (component.key, component.uuid_count) == (key, counts[component.uuid])
+        else replace(component, key=key, uuid_count=counts[component.uuid])
+        for key, component in zip(footprint_keys(uuids), components)
+    ]
+
+
+@dataclass(frozen=True)
+class ComponentEdit:
+    """Changes to one footprint, made from the footprint as the caller read it.
+
+    ``key`` is the footprint's key in the snapshot the edit was made from
+    (see ``footprint_keys``), and ``based_on`` that footprint's
+    ``ComponentRecord.revision``. A backend writes nothing once the
+    footprint has changed since, nor to a footprint that shares its UUID.
+    Names are KiCad's field and flag names. Which field holds an assignment,
+    and whether it is shown, is decided by the caller; the backend only
+    performs the operations it is given.
+    """
+
+    key: str
+    based_on: str
+    set_fields: tuple[tuple[str, str], ...] = ()
+    field_visibility: tuple[tuple[str, bool], ...] = ()
+    flags: tuple[tuple[str, bool], ...] = ()  # exclude_from_bom, exclude_from_pos
+
+    def __post_init__(self) -> None:
+        """Hold every operation as a tuple, so an edit cannot change once made."""
+        for name in ("set_fields", "field_visibility", "flags"):
+            object.__setattr__(
+                self, name, tuple(tuple(pair) for pair in getattr(self, name))
+            )
+
+
+def default_edit(component: ComponentRecord, **operations: Any) -> ComponentEdit:
+    """Edit a footprint's own fields and flags, from the footprint as it was read."""
+    return ComponentEdit(component.key, component.revision, **operations)
+
+
 @dataclass(frozen=True)
 class VariantDefinition:
     """Native canonical name plus its independent presentation strings."""
@@ -156,7 +265,8 @@ class BoardSnapshot:
 
     Components keep the order the backend reports them in. For KiCad that is
     the board's own footprint order, the order its reference lookups search.
-    Each is keyed as ``footprint_keys`` keys it in that order.
+    Each is keyed as ``footprint_keys`` keys it in that order, and counts
+    the footprints sharing its UUID (``keyed_components``).
     """
 
     info: BoardInfo
@@ -179,17 +289,14 @@ class BoardSnapshot:
             raise ValueError("A snapshot lists Default first and each variant once")
         by_key: dict[str, ComponentRecord] = {}
         by_reference: dict[str, list[ComponentRecord]] = {}
-        keys = footprint_keys(component.uuid for component in components)
-        for key, component in zip(keys, components):
+        for component in keyed_components(components):
             if not component.uuid:
                 raise ValueError("A snapshot requires a UUID for every footprint")
             if set(component.states) != set(names):
                 raise ValueError(
                     f"Footprint {component.uuid} needs one state per variant"
                 )
-            if component.key != key:
-                component = replace(component, key=key)
-            by_key[key] = component
+            by_key[component.key] = component
             by_reference.setdefault(component.reference, []).append(component)
         object.__setattr__(self, "variants", variants)
         object.__setattr__(self, "components", tuple(by_key.values()))
