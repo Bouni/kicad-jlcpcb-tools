@@ -741,3 +741,43 @@ def test_ambiguous_native_inventory_is_rejected_before_editing(
         )
     assert not any(part.variants for part in board.parts)
     assert not board.modified
+
+
+def test_variant_fields_are_each_variants_overrides_over_the_default(
+    native: Any,
+) -> None:
+    """An override, even an empty one, wins; other Default fields show through."""
+    board, adapter = native
+    fp = board.parts[0]
+    fp.fields.update({"MPN": "LM358DR", "PART NUMBER": "ACME-0042"})
+    overrides = fp.AddVariant("A")
+    overrides.SetFieldValue("MPN", "LM358DT")
+    overrides.SetFieldValue("PART NUMBER", "")
+    overrides.SetFieldValue("Manufacturer Part", "LM358DT")
+    snapshot = adapter.snapshot()
+    targets = [snapshot.target("component-1", name) for name in ("", "A", "B")]
+
+    default, named, inherited = (
+        dict(fields) for fields in adapter.variant_fields(targets)
+    )
+
+    assert default == inherited == fp.fields
+    assert named == {
+        **fp.fields,
+        "MPN": "LM358DT",
+        "PART NUMBER": "",
+        "Manufacturer Part": "LM358DT",
+    }
+    for name, text in named.items():
+        assert fp.GetFieldValueForVariant("A", name) == text
+    assert not board.modified
+
+
+def test_variant_fields_reject_a_component_the_board_lost(native: Any) -> None:
+    """A target captured before its footprint was deleted cannot be read."""
+    board, adapter = native
+    target = adapter.snapshot().target("component-1", "A")
+    board.parts.clear()
+
+    with pytest.raises(StaleVariantTarget, match="no longer exists"):
+        adapter.variant_fields([target])

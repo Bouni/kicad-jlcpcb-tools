@@ -20,7 +20,7 @@ from ..corrections import CorrectionManagerDialog
 from ..derive_params import params_for_part
 from ..enrichment.worker import AssemblyMetadataLookup
 from ..partselector import PartSelectorDialog
-from ..search_prefill import prefill_search
+from ..search_prefill import field_prefills, prefill_search, shared_prefills
 from .matrix_model import EDITABLE_FIELDS, CatalogMetadata, CorrectionState, MatrixModel
 from .matrix_view import MatrixTarget, VariantMatrixView, coordinates_for
 from .native import BoardVariantSnapshot, VariantEdit, VariantNativeAdapter
@@ -510,6 +510,16 @@ class VariantMainController:
         """Open or explicitly retarget a selector with immutable native destinations."""
         try:
             targets = self._targets()
+            self.session.require_editable()
+            # The fields are read from the live board, which can have lost a
+            # target since the last refresh; read them before replacing the
+            # open selector's assignment, so a failed read leaves it working.
+            prefill = shared_prefills(
+                [
+                    field_prefills(fields)
+                    for fields in self.session.adapter.variant_fields(targets)
+                ]
+            )
             context = self.session.begin_assignment(targets)
             parts = [
                 self.session.snapshot.get(target.component_id, target.variant_name)
@@ -529,12 +539,16 @@ class VariantMainController:
                     selection,
                     assignment_context=context,
                     assignment_label=label,
+                    prefill=prefill,
                 )
                 self.dialog._part_selector = selector
                 selector.Show()
             else:
                 selector.update_for(
-                    selection, assignment_context=context, assignment_label=label
+                    selection,
+                    assignment_context=context,
+                    assignment_label=label,
+                    prefill=prefill,
                 )
             selector.Raise()
         except Exception as error:
