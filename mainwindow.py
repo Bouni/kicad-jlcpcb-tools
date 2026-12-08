@@ -140,7 +140,7 @@ from .schematic_safety import (
     backup_schematics,
 )
 from .schematicexport import SchematicExport
-from .search_prefill import prefill_search
+from .search_prefill import field_prefills, prefill_search, shared_prefills
 from .settings import SettingsDialog
 from .store import Store
 from .stock_concern import stock_concern_references
@@ -3104,6 +3104,11 @@ class JLCPCBTools(wx.Frame):
         """Select a part from the library and assign it to the selected footprint(s)."""
         if controller := getattr(self, "_variant_controller", None):
             return controller.select_part()
+        try:
+            board = self._held_board()
+        except BoardChanged as error:
+            self._set_project_storage_error(error)
+            return
         selection = {}
         for item in self.footprint_list.GetSelections():
             ref = self.partlist_data_model.get_reference(item)
@@ -3112,15 +3117,29 @@ class JLCPCBTools(wx.Frame):
                 self.partlist_data_model.get_value(item),
                 self.partlist_data_model.get_footprint(item),
             )
+        # A part the board no longer has offers no field search, so a
+        # selection including it shares none.
+        components = find_components(board, selection)
+        prefill = shared_prefills(
+            [
+                field_prefills(
+                    (field.name, field.text)
+                    for field in components[ref].default.fields.values()
+                )
+                if ref in components
+                else ()
+                for ref in selection
+            ]
+        )
         if self._part_selector is not None:
             # Already open — re-target it at the new selection rather than
             # spawning a second window.
-            self._part_selector.update_for(selection)
+            self._part_selector.update_for(selection, prefill=prefill)
             self._part_selector.Raise()
             return
         # The selector clears self._part_selector itself from its EVT_CLOSE
         # handler before it destroys — no need for a destroy hook here.
-        self._part_selector = PartSelectorDialog(self, selection)
+        self._part_selector = PartSelectorDialog(self, selection, prefill=prefill)
         self._part_selector.Show()
         self._part_selector.Raise()
 

@@ -63,6 +63,18 @@ def apply_side_cell_style(side: str, attr: wx.dataview.DataViewItemAttr) -> bool
     return True
 
 
+def warning_colour() -> wx.Colour:
+    """Return the amber that marks a warning in text, chosen for the theme.
+
+    A light amber reads on a dark window background and a dark one on a
+    light background.
+    """
+    background = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
+    if background.GetLuminance() < 0.5:
+        return wx.Colour(255, 211, 102)
+    return wx.Colour(128, 52, 0)
+
+
 def loadBitmapScaled(filename, scale=1.0, static=False):
     """Load a scaled bitmap, handle differences between Kicad versions."""
     if filename:

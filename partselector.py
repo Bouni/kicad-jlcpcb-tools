@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Sequence
 import logging
 import sqlite3
 import time
@@ -16,7 +16,7 @@ from .datamodel import PartSelectorDataModel
 from .dataview_highlight import HighlightedTextRenderer
 from .derive_params import params_for_part  # pylint: disable=import-error
 from .events import AssignPartsEvent, UpdateSetting
-from .helpers import HighResWxSize, loadBitmapScaled
+from .helpers import HighResWxSize, loadBitmapScaled, warning_colour
 from .lcsc import is_lcsc_part, normalize_lcsc
 from .partdetails import PartDetailsDialog
 from .partselector_columns import (
@@ -31,6 +31,7 @@ from .window_layout import get_column_widths, restore_column_widths, to_dip
 
 if TYPE_CHECKING:
     from .mainwindow import JLCPCBTools
+    from .search_prefill import FieldPrefill
 
 HIGHLIGHTED_COLUMN_KEYS = {
     "lcsc",
@@ -43,6 +44,7 @@ HIGHLIGHTED_COLUMN_KEYS = {
 
 
 _LCSC_FIELD = DB_FIELDS.index("LCSC Part")
+_MPN_FIELD = DB_FIELDS.index("MFR.Part")
 
 
 def _format_duration(seconds: float) -> str:
@@ -77,6 +79,45 @@ def typed_lcsc_offer(
     return lcsc, f"{lcsc} isn't in the JLC library. Assign it anyway", {}
 
 
+def names_part(text: str, mpns: Iterable[str]) -> bool:
+    """Whether a field's text is one of these catalog MPNs or begins one.
+
+    Case is ignored.  The search finds a word anywhere in a part, its LCSC
+    number included, so a company's own number such as 100423 finds parts
+    that have nothing to do with it; only a part whose MPN starts with the
+    text is the part the field names.  A start that ends inside a number
+    names a different part: LM35 is not LM358, nor 100423 the 1004239.  A
+    text under three characters, such as X or NC, names only a whole MPN:
+    the search looks for so short a word in descriptions alone, so an MPN
+    among its results starts with it by chance.
+    """
+    wanted = text.casefold()
+    by_start = len(wanted) >= 3
+    ends_in_digit = wanted[-1:].isdigit()
+    for mpn in mpns:
+        folded = " ".join(mpn.split()).casefold()
+        if folded == wanted or (
+            by_start
+            and folded.startswith(wanted)
+            and not (ends_in_digit and folded[len(wanted)].isdigit())
+        ):
+            return True
+    return False
+
+
+def prefill_note(missed: Sequence[FieldPrefill]) -> str:
+    """Name the field searches that found no part they name, or return "" for none.
+
+    A search can find parts without naming one, so the note says what was
+    judged rather than that nothing was found.  Each value is quoted, so a
+    value with spaces reads as one.
+    """
+    if not missed:
+        return ""
+    names = " or ".join(f'{prefill.source} "{prefill.text}"' for prefill in missed)
+    return f"No part is named by {names}."
+
+
 class PartSelectorDialog(wx.Dialog):
     """The part selector window."""
 
@@ -87,6 +128,7 @@ class PartSelectorDialog(wx.Dialog):
         *,
         assignment_context: object = None,
         assignment_label: Optional[str] = None,
+        prefill: Sequence[FieldPrefill] = (),
     ) -> None:
         self.logger = logging.getLogger(__name__)
         self.parent = parent
@@ -103,11 +145,16 @@ class PartSelectorDialog(wx.Dialog):
         )
 
         self.parts = dict(parts)
+        self.prefill = tuple(prefill)
         self.assignment_context = assignment_context
         self.assignment_label = assignment_label
         self._typed_lcsc_offer: Optional[tuple[str, str, dict[str, Any]]] = None
         # The part selected when a header sort started its search.
         self._reselect_lcsc: Optional[str] = None
+        self._prefill_note_text = ""
+        self._prefill_waiting = False
+        # Set while the opening searches run, whose note the searches keep.
+        self._opening = False
         lcsc_selection = self.get_existing_selection(self.parts)
 
         self.search_timer = wx.Timer(self)
@@ -520,6 +567,10 @@ class PartSelectorDialog(wx.Dialog):
             self, wx.ID_ANY, "0 Results", wx.DefaultPosition, wx.DefaultSize
         )
 
+        # Names the field searches that found nothing; see _search_prefills.
+        self.prefill_note = wx.StaticText(self, wx.ID_ANY, "")
+        self.prefill_note.Hide()
+
         # Offers a searched number the results do not show; see typed_lcsc_offer.
         self.typed_lcsc_button = wx.Button(self, wx.ID_ANY, "")
         self.typed_lcsc_button.Bind(wx.EVT_BUTTON, self.assign_typed_lcsc)
@@ -527,6 +578,7 @@ class PartSelectorDialog(wx.Dialog):
 
         result_sizer = wx.BoxSizer(wx.HORIZONTAL)
         result_sizer.Add(self.result_count, 0, wx.LEFT | wx.TOP, 5)
+        result_sizer.Add(self.prefill_note, 0, wx.LEFT | wx.TOP, 5)
         result_sizer.Add(self.typed_lcsc_button, 0, wx.LEFT, 10)
 
         # ---------------------------------------------------------------------
@@ -663,7 +715,7 @@ class PartSelectorDialog(wx.Dialog):
         self.Bind(wx.EVT_MAXIMIZE, self._on_maximize)
 
         # initiate the initial search now that the window has been constructed
-        self.search(None)
+        self._search_prefills()
 
     def _init_context(self, parent: Any) -> None:
         """Initialize display and context attributes from parent window."""
@@ -787,6 +839,7 @@ class PartSelectorDialog(wx.Dialog):
         *,
         assignment_context: object = None,
         assignment_label: Optional[str] = None,
+        prefill: Sequence[FieldPrefill] = (),
     ) -> None:
         """Re-target this open selector at a new set of footprints.
 
@@ -795,20 +848,81 @@ class PartSelectorDialog(wx.Dialog):
         the initial search keyword, and re-run the search so the visible list
         reflects what the user just clicked.
         """
-        # Searches run synchronously. Clear the old result selection before
-        # replacing its target, including when the following search fails.
+        # Searches run synchronously. Clear the old result selection, and the
+        # note about the old parts, before replacing its target, including when
+        # the following search fails.
         self.search_timer.Stop()
         self._reselect_lcsc = None
         self.part_list.UnselectAll()
         self.clear_results()
+        self._show_prefill_note(())
         self.parts = dict(parts)
+        self.prefill = tuple(prefill)
         self.assignment_context = assignment_context
         if assignment_label is not None or self.assignment_label is not None:
             self.SetTitle(assignment_label or "JLCPCB Library")
         self.assignment_label = assignment_label
-        self.keyword.ChangeValue(self.get_existing_selection(self.parts))
-        self.keyword.SetInsertionPointEnd()
-        self.search(None)
+        self._search_prefills()
+
+    def _search_prefills(self) -> None:
+        """Open on the first field search that finds its part, else the parts' own.
+
+        Each field search runs once, in order, and the first whose results
+        include a part it names (``names_part``) is kept with them.  The parts'
+        own search text comes last and is kept whatever it finds, and the note
+        names each field search that found no such part.  The results shown
+        are always the box's own search, so that text is searched again unless
+        it was the last search made.  Without a catalog nothing can be tried,
+        so the parts' own text is shown and the field searches wait for the
+        catalog to arrive.
+        """
+        self._opening = True
+        try:
+            own = self.get_existing_selection(self.parts)
+            available = self.parent.is_catalog_available()
+            self._prefill_waiting = bool(self.prefill) and not available
+            missed: list[FieldPrefill] = []
+            tried: set[str] = set()
+            last: Optional[str] = None
+            for prefill in self.prefill if available else ():
+                if prefill.text in tried:
+                    continue
+                tried.add(prefill.text)
+                self.keyword.ChangeValue(prefill.text)
+                last = prefill.text
+                rows = self.search()
+                if names_part(prefill.text, (str(row[_MPN_FIELD]) for row in rows)):
+                    self.keyword.SetInsertionPointEnd()
+                    self._show_prefill_note(missed)
+                    return
+                missed.append(prefill)
+            self.keyword.ChangeValue(own)
+            self.keyword.SetInsertionPointEnd()
+            self._show_prefill_note(missed)
+            if last != own:
+                self.search()
+        except Exception:
+            # A field search the selector moved on from has filled the list; a
+            # failed search must not leave those parts to pick under new text.
+            self.clear_results()
+            raise
+        finally:
+            self._opening = False
+
+    def _show_prefill_note(self, missed: Sequence[FieldPrefill]) -> None:
+        """Show beside the result count which field searches named no part."""
+        text = prefill_note(missed)
+        if text == self._prefill_note_text:
+            return
+        self._prefill_note_text = text
+        # The values are the user's own text: an & in one is not a mnemonic.
+        self.prefill_note.SetLabelText(text)
+        if text:
+            # Chosen as it shows, so the theme of the moment decides; a hidden
+            # note keeps its last colour unseen.
+            self.prefill_note.SetForegroundColour(warning_colour())
+        self.prefill_note.Show(bool(text))
+        self.Layout()
 
     def OnSortPartList(self, e: dv.DataViewEvent) -> None:
         """Search again when a catalog column's sort changes.
@@ -929,6 +1043,7 @@ class PartSelectorDialog(wx.Dialog):
                     "Parts catalog unavailable; download it to search."
                 )
                 self._show_typed_lcsc_offer(None)
+                self._show_prefill_note(())
                 return
             categories = self.parent.library.categories
             self.category.AppendItems(categories)
@@ -938,10 +1053,25 @@ class PartSelectorDialog(wx.Dialog):
                 self.subcategory.AppendItems(
                     self.parent.library.get_subcategories(category)
                 )
-        self.search()
+        waiting, self._prefill_waiting = self._prefill_waiting, False
+        if waiting and self.keyword.GetValue() == self.get_existing_selection(
+            self.parts
+        ):
+            # The field searches were waiting for a catalog and nobody has
+            # typed over the box since.
+            self._search_prefills()
+        else:
+            self.search()
 
-    def search(self, *_: object) -> None:
-        """Search the library for parts that meet the search criteria."""
+    def search(self, *_: object) -> list[Any]:
+        """Search the library for parts that meet the search criteria.
+
+        Returns the parts found, none when there is no catalog.  Any search
+        but the selector's opening ones takes down the note about those: it no
+        longer describes what is shown.
+        """
+        if not self._opening:
+            self._show_prefill_note(())
         reselect, self._reselect_lcsc = self._reselect_lcsc, None
         if not self.parent.is_catalog_available():
             self.clear_results()
@@ -949,7 +1079,7 @@ class PartSelectorDialog(wx.Dialog):
                 "Parts catalog unavailable; download it to search."
             )
             self._show_typed_lcsc_offer(None)
-            return
+            return []
         parameters = {
             "keyword": self.keyword.GetValue(),
             "manufacturer": self.manufacturer.GetValue(),
@@ -981,6 +1111,7 @@ class PartSelectorDialog(wx.Dialog):
         if reselect is not None:
             self._select_lcsc(reselect)
         self.update_typed_lcsc_offer(result)
+        return result
 
     def update_typed_lcsc_offer(self, parts: Any) -> None:
         """Offer the searched number when the results do not show it."""
@@ -1006,11 +1137,11 @@ class PartSelectorDialog(wx.Dialog):
     ) -> None:
         """Show, relabel or hide the offer, keeping it clear of the result count."""
         previous, self._typed_lcsc_offer = self._typed_lcsc_offer, offer
-        if offer is None and previous is None:
+        if offer is None and previous is None and not self._prefill_note_text:
             return
         # The result count's text changes width with every search, and a label
-        # resizing itself never moves its neighbours, so a visible offer is laid
-        # out again even when its own label is unchanged.
+        # resizing itself never moves its neighbours, so a visible note or offer
+        # is laid out again even when its own label is unchanged.
         self.typed_lcsc_button.SetLabel(offer[1] if offer else "")
         self.typed_lcsc_button.Show(offer is not None)
         self.Layout()

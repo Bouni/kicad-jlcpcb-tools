@@ -272,6 +272,28 @@ class VariantNativeAdapter:
             result.append(VariantDefinition(name, name, desc))
         return tuple(result)
 
+    def variant_fields(
+        self, targets: Sequence[VariantTarget]
+    ) -> tuple[tuple[tuple[str, str], ...], ...]:
+        """Read each target's ``(name, text)`` fields as its variant sees them.
+
+        A named variant's own value for a field, even an empty one, replaces the
+        Default's; every other Default field shows through.  That is how KiCad
+        resolves a field for a variant.
+        """
+        footprints = self._footprints()
+        result = []
+        for target in targets:
+            fp = footprints.get(target.component_id)
+            if fp is None:
+                raise StaleVariantTarget("The target component no longer exists")
+            fields = _fields(fp)
+            record = _record(fp, target.variant_name) if target.variant_name else None
+            if record is not None:
+                fields.update(record.fields)
+            result.append(tuple(fields.items()))
+        return tuple(result)
+
     def _footprints(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for fp in _required(self.board, "GetFootprints"):

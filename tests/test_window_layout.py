@@ -385,6 +385,7 @@ _helper_symbols = {
     "HighResWxSize": _helpers.HighResWxSize,
     "getVersion": lambda: "test",
     "loadBitmapScaled": lambda *_args: None,
+    "warning_colour": _helpers.warning_colour,
 }
 _stubs = mainwindow_stubs(
     _PACKAGE,
