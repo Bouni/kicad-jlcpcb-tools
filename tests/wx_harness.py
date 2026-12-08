@@ -319,6 +319,7 @@ def mainwindow_stubs(
             "HighResWxSize": lambda _window, size: size,
             "getVersion": lambda: "test",
             "loadBitmapScaled": lambda *_args: None,
+            "warning_colour": lambda: None,
         },
         "kicad_drc": {"DRCViolationCounter": object},
         "lcsc_entry_dialog": {"LcscEntryDialog": object},

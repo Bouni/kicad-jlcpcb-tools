@@ -6,6 +6,7 @@ those tests re-compose the call in the test body, so they would still pass if
 This exercises the glue itself.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -37,9 +38,12 @@ def _window(rows):
     """Build a bare main window whose selection is ``rows`` of (ref, value, footprint).
 
     ``_part_selector`` is pre-set so ``select_part`` re-targets the open dialog
-    instead of constructing one, which is the branch that needs no GUI.
+    instead of constructing one, which is the branch that needs no GUI.  The
+    board has none of the footprints, so no field of theirs adds a search.
     """
     window = JLCPCBTools.__new__(JLCPCBTools)
+    board = SimpleNamespace(by_reference=lambda _reference: ())
+    window._held_board = lambda: board
     items = list(range(len(rows)))
     window.footprint_list = MagicMock()
     window.footprint_list.GetSelections.return_value = items
