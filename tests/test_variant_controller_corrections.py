@@ -119,8 +119,9 @@ def test_output_corrections_follow_part_assignment_and_edit_the_selected_rule(
             assert correction.final_angle == angle
             assert ui.controller.session.output_variant == variant
             assert ui.controller.view.output_variant == variant
-            assert ui.controller.output_choice.GetSelection() == (
-                {"": 0, "A": 1, "B": 2}[variant]
+            assert (
+                ui.controller.output_choice.GetSelection()
+                == ({"": 0, "A": 1, "B": 2}[variant])
             )
             model = ui.controller.model
             details = model.cell_details(

@@ -13,9 +13,7 @@ from tests.wx_harness import load_siblings
 @pytest.fixture
 def data() -> Iterator[ModuleType]:
     """Import the production matcher with its relative LCSC helper isolated."""
-    with load_siblings(
-        "shared_correction_tests", ("correction_data",), {}
-    ) as loaded:
+    with load_siblings("shared_correction_tests", ("correction_data",), {}) as loaded:
         yield loaded["correction_data"]
 
 
