@@ -11,15 +11,11 @@ from threading import Lock
 from typing import Any, Optional
 
 from .board_copy import BoardCopyError, _record_tokens, empty_board
+from .board_items import collection_items, has_collection
 from .model import BoardSnapshot, Bounds, CopperFeature, CopperPolygon, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
-from .render_context import (
-    CONTEXT_POLICY_VERSION,
-    board_collection_items,
-    has_board_collection,
-    layer_is_context,
-)
+from .render_context import CONTEXT_POLICY_VERSION, layer_is_context
 from .text_context import TextContextError, text_context_records
 
 Point = tuple[int, int]
@@ -350,9 +346,7 @@ def _copper_features(
 ) -> tuple[CopperFeature, ...]:
     """Collect fresh flashes, sharing item-wide values only inside this call."""
     features: list[CopperFeature] = []
-    for item in (
-        board_collection_items(board, "GetTracks") if tracks is None else tracks
-    ):
+    for item in collection_items(board, "GetTracks") if tracks is None else tracks:
         if not _is_via(item, pcbnew_module):
             continue
         net = str(item.GetNetname()) if hasattr(item, "GetNetname") else ""
@@ -797,10 +791,8 @@ def _context_digest(
     """Hash rendered context, including fills, without changing the live board."""
     items = [(item, "") for item in vias]
     for method in ("GetFootprints", "GetDrawings", "Zones", "Groups", "Generators"):
-        if has_board_collection(board, method):
-            items.extend(
-                (item, method) for item in board_collection_items(board, method)
-            )
+        if has_collection(board, method):
+            items.extend((item, method) for item in collection_items(board, method))
     records = [f"render-context:version:{CONTEXT_POLICY_VERSION}"]
     records.extend(_board_settings_records(board, pcbnew_module))
     try:
@@ -893,7 +885,7 @@ def snapshot_board(
     """
     layers = copper_layers(board, pcbnew_module)
     names_by_id = {value: name for name, value in layers.items()}
-    track_items = board_collection_items(board, "GetTracks")
+    track_items = collection_items(board, "GetTracks")
     features = _copper_features(board, pcbnew_module, layers, tracks=track_items)
     traces = []
     vias = []

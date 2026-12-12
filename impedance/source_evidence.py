@@ -14,14 +14,11 @@ import struct
 from typing import Any, Optional
 
 from . import pcbnew_adapter as adapter
+from .board_items import collection_items, has_collection
 from .model import BoardSnapshot, CopperFeature, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
-from .render_context import (
-    CONTEXT_POLICY_VERSION,
-    board_collection_items,
-    has_board_collection,
-)
+from .render_context import CONTEXT_POLICY_VERSION
 from .text_context import TextContextError, text_context_records
 
 _EVIDENCE_VERSION = 1
@@ -414,7 +411,7 @@ def acquire_source_evidence(
         if tuple(item.name for item in fields(model)) != expected:
             raise SourceEvidenceUnavailable("unsupported immutable snapshot schema")
     if not all(
-        has_board_collection(board, name)
+        has_collection(board, name)
         for name in ("GetTracks", "GetFootprints", "GetDrawings")
     ) or not callable(getattr(board, "GetEnabledLayers", None)):
         raise SourceEvidenceUnavailable(
@@ -431,7 +428,7 @@ def acquire_source_evidence(
         raise SourceEvidenceUnavailable("native item serialization is unavailable")
     writer = _EvidenceWriter()
     layers = adapter.copper_layers(board, pcbnew_module)
-    tracks = board_collection_items(board, "GetTracks")
+    tracks = collection_items(board, "GetTracks")
     writer.add(
         (
             _EVIDENCE_VERSION,
@@ -483,9 +480,7 @@ def acquire_source_evidence(
         collections.append(
             (
                 name,
-                board_collection_items(board, name)
-                if has_board_collection(board, name)
-                else (),
+                collection_items(board, name) if has_collection(board, name) else (),
             )
         )
     for name, items in collections:

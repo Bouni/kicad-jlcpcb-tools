@@ -1,6 +1,5 @@
 """Helpers for reading and mutating KiCad footprint and board state."""
 
-from collections.abc import Iterator
 from typing import Any
 
 from .lcsc import normalize_lcsc
@@ -39,19 +38,6 @@ def set_lcsc_value(fp: Any, lcsc: str) -> None:
                 if field.GetName() == "LCSC":
                     field.SetVisible(False)
                     break
-
-
-def iter_board_items(container: Any) -> Iterator[Any]:
-    """Yield the concrete board items held by a pcbnew container."""
-    try:
-        items = list(container)
-    except AttributeError:
-        items = []
-        for index in range(len(container)):
-            item = container[index]
-            cast = getattr(item, "Cast", None)
-            items.append(cast() if callable(cast) else item)
-    return iter(items)
 
 
 def get_bit(value, bit):

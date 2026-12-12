@@ -47,7 +47,16 @@ Repository = "https://github.com/bouni/kicad-jlcpcb-tools.git"
 Issues = "https://github.com/bouni/kicad-jlcpcb-tools/issues"
 
 [tool.setuptools]
-packages = ["db_build", "common", "grid_helpers", "impedance", "impedance._vendor"]
+packages = [
+    "db_build",
+    "common",
+    "grid_helpers",
+    "impedance",
+    "impedance._vendor",
+    "kicad_backend",
+    "kicad_backend.swig",
+    "kicad_backend.swig.dialects",
+]
 
 [tool.setuptools.package-data]
 impedance = ["resources/*.xlsx", "resources/*.svg", "resources/*-LICENSE.txt"]

@@ -5,13 +5,13 @@ from typing import Any
 
 from impedance.board_copy import copy_for_render
 from impedance.pcbnew_adapter import snapshot_board
-from impedance.render_context import (
-    board_collection_items,
-    has_board_collection,
-    swig_container_items,
-)
 from impedance.source_evidence import acquire_source_evidence
 from impedance.text_context import resolve_text_context
+from kicad_backend.swig.board_items import (
+    collection_items,
+    container_items,
+    has_collection,
+)
 from tests.test_impedance_board_copy import Board, module
 from tests.test_impedance_text_context import Footprint, NativeText
 
@@ -81,8 +81,8 @@ class _Swig45Board(Board):
         return list(self.Drawings())
 
 
-def test_board_collection_items_uses_indexed_cast_fallback_on_swig45() -> None:
-    """board_collection_items and swig_container_items avoid calling it.next()."""
+def test_collection_items_uses_indexed_cast_fallback_on_swig45() -> None:
+    """collection_items and container_items avoid calling it.next()."""
     track = SimpleNamespace(kind="track")
     drawing = SimpleNamespace(kind="drawing")
     graphic = SimpleNamespace(kind="graphic")
@@ -91,11 +91,11 @@ def test_board_collection_items_uses_indexed_cast_fallback_on_swig45() -> None:
     board.items["GetDrawings"] = [drawing]
     footprint = _Swig45Footprint((), (graphic,))
 
-    assert has_board_collection(board, "GetTracks")
-    assert has_board_collection(board, "GetDrawings")
-    assert board_collection_items(board, "GetTracks") == (track,)
-    assert board_collection_items(board, "GetDrawings") == (drawing,)
-    assert swig_container_items(footprint.GraphicalItems()) == (graphic,)
+    assert has_collection(board, "GetTracks")
+    assert has_collection(board, "GetDrawings")
+    assert collection_items(board, "GetTracks") == (track,)
+    assert collection_items(board, "GetDrawings") == (drawing,)
+    assert container_items(footprint.GraphicalItems()) == (graphic,)
 
 
 def test_impedance_board_copy_and_text_context_handle_swig45_containers() -> None:
@@ -118,10 +118,10 @@ def test_impedance_board_copy_and_text_context_handle_swig45_containers() -> Non
         "g": "revision B",
     }
     with copy_for_render(source, pcbnew_module) as detached:
-        assert len(board_collection_items(detached, "GetTracks")) == 1
-        assert len(board_collection_items(detached, "GetDrawings")) == 1
-        detached_fp = board_collection_items(detached, "GetFootprints")[0]
-        assert len(swig_container_items(detached_fp.GraphicalItems())) == 1
+        assert len(collection_items(detached, "GetTracks")) == 1
+        assert len(collection_items(detached, "GetDrawings")) == 1
+        detached_fp = collection_items(detached, "GetFootprints")[0]
+        assert len(container_items(detached_fp.GraphicalItems())) == 1
 
 
 def test_snapshot_board_and_source_evidence_handle_swig45_containers() -> None:
