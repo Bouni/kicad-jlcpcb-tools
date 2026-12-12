@@ -11,7 +11,7 @@ from threading import Lock
 from typing import Any, Optional
 
 from .board_copy import BoardCopyError, _record_tokens, empty_board
-from .board_items import collection_items, has_collection
+from .board_items import collection_items, generator_items, has_collection
 from .model import BoardSnapshot, Bounds, CopperFeature, CopperPolygon, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
@@ -790,10 +790,16 @@ def _context_digest(
 ) -> str:
     """Hash rendered context, including fills, without changing the live board."""
     items = [(item, "") for item in vias]
-    for method in ("GetFootprints", "GetDrawings", "Zones", "Groups", "Generators"):
+    for method in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
         if has_collection(board, method):
             items.extend((item, method) for item in collection_items(board, method))
+    generators = generator_items(board, pcbnew_module)
+    items.extend((item, "Generators") for item in generators.items)
     records = [f"render-context:version:{CONTEXT_POLICY_VERSION}"]
+    if generators.unreached:
+        # A generator no track or drawing belongs to cannot be formatted, but
+        # its count still changes when one is added or removed.
+        records.append(f"render-context:unreached-generators:{generators.unreached}")
     records.extend(_board_settings_records(board, pcbnew_module))
     try:
         records.extend(

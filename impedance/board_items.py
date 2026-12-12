@@ -9,6 +9,7 @@ if "." in __package__:
     from ..kicad_backend.swig.board_items import (
         collection_items,
         container_items,
+        generator_items,
         has_collection,
     )
 else:
@@ -16,7 +17,8 @@ else:
     from kicad_backend.swig.board_items import (
         collection_items,
         container_items,
+        generator_items,
         has_collection,
     )
 
-__all__ = ["collection_items", "container_items", "has_collection"]
+__all__ = ["collection_items", "container_items", "generator_items", "has_collection"]

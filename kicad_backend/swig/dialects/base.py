@@ -53,6 +53,13 @@ class Dialect:
         """Read the footprint's DNP flag."""
         return bool(footprint.IsDNP())
 
+    def group_board_item(self, pcbnew: Any, group: Any) -> Any:
+        """Return the group an item's GetParentGroup() gave as a BOARD_ITEM.
+
+        KiCad 7 to 9 give a PCB_GROUP, which already is one.
+        """
+        return group
+
     def check_writable(self, edit: ComponentEdit) -> None:
         """Refuse what this KiCad cannot store, before anything is written."""
 

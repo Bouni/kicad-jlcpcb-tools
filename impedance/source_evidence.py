@@ -14,7 +14,7 @@ import struct
 from typing import Any, Optional
 
 from . import pcbnew_adapter as adapter
-from .board_items import collection_items, has_collection
+from .board_items import collection_items, generator_items, has_collection
 from .model import BoardSnapshot, CopperFeature, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
@@ -476,13 +476,19 @@ def acquire_source_evidence(
     collections = [("GetTracks", tracks)]
     arc_features: Optional[tuple[CopperFeature, ...]] = None
     names_by_id = {value: name for name, value in layers.items()}
-    for name in ("GetFootprints", "GetDrawings", "Zones", "Groups", "Generators"):
+    for name in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
         collections.append(
             (
                 name,
                 collection_items(board, name) if has_collection(board, name) else (),
             )
         )
+    generators = generator_items(board, pcbnew_module)
+    collections.append(("Generators", generators.items))
+    if generators.unreached:
+        # A generator no track or drawing belongs to cannot be formatted, but
+        # its count still changes when one is added or removed.
+        writer.add(("unreached Generators", generators.unreached))
     for name, items in collections:
         writer.add((name, len(items)))
         for item in items:

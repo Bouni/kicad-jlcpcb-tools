@@ -47,7 +47,8 @@ class _ContextBoard:
                 board.outputs += 1
                 return self.output
 
-        self.module = SimpleNamespace(PCB_IO_KICAD_SEXPR=Formatter)
+        # Every item here formats, as a wrapped BOARD_ITEM would.
+        self.module = SimpleNamespace(PCB_IO_KICAD_SEXPR=Formatter, BOARD_ITEM=object)
 
     def _items(self, collection: str) -> tuple[Any, ...]:
         """Keep collection enumeration independent of pure-record memoization."""

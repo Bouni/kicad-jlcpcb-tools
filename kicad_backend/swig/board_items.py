@@ -6,7 +6,10 @@ how KiCad's bindings hand those collections out, so the IPC backend replaces
 these readers in one place.
 """
 
+from dataclasses import dataclass
 from typing import Any
+
+from .dialects import select
 
 # BOARD.GetTracks() and GetDrawings() list() their raw container, whose
 # iterator fails on SWIG 4.5; reading the raw container avoids that.
@@ -42,10 +45,66 @@ def has_collection(board: Any, method: str) -> bool:
 
 
 def collection_items(board: Any, method: str) -> tuple[Any, ...]:
-    """Read the collection ``method`` names, such as GetTracks or Zones."""
+    """Read the collection ``method`` names, such as GetTracks or Zones.
+
+    Generators are read with generator_items: the list KiCad hands out holds
+    pointers no other call accepts.
+    """
+    if method == "Generators":
+        raise ValueError("Read the board's generators with generator_items")
     raw_name = _RAW_COLLECTION.get(method)
     if raw_name:
         raw_getter = getattr(board, raw_name, None)
         if callable(raw_getter):
             return container_items(raw_getter())
     return container_items(getattr(board, method)())
+
+
+@dataclass(frozen=True)
+class GeneratorItems:
+    """The board's generators as BOARD_ITEMs, and how many could not be reached.
+
+    ``items`` are ordered by UUID. A generator none of the board's tracks or
+    drawings belongs to cannot be reached; ``unreached`` counts those.
+    """
+
+    items: tuple[Any, ...]
+    unreached: int
+
+
+def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
+    """Read the board's generators, such as tuning patterns, as BOARD_ITEMs.
+
+    KiCad's bindings have no class for PCB_GENERATOR (KiCad 8 to 10), so
+    BOARD.Generators() hands out bare pointers, which every call that takes a
+    BOARD_ITEM refuses. Each item in a generator names it as its parent group,
+    so the generators are reached through their members, in the form the
+    dialect knows. KiCad 7 has no generators. Where the listed items already
+    are BOARD_ITEMs, as bindings that wrap PCB_GENERATOR would give, they are
+    used as listed.
+    """
+    if not has_collection(board, "Generators"):
+        return GeneratorItems((), 0)
+    listed = container_items(board.Generators())
+    if all(isinstance(item, pcbnew.BOARD_ITEM) for item in listed):
+        return GeneratorItems(listed, 0)
+    dialect = select(pcbnew)
+    generator_type = int(pcbnew.PCB_GENERATOR_T)
+    # Read lazily: the scan stops once every listed generator is reached.
+    members = (
+        member
+        for method in ("GetTracks", "GetDrawings")
+        for member in collection_items(board, method)
+    )
+    reached: dict[str, Any] = {}
+    for member in members:
+        group = member.GetParentGroup()
+        if group is None:
+            continue
+        item = dialect.group_board_item(pcbnew, group)
+        if int(item.Type()) == generator_type:
+            reached.setdefault(str(item.m_Uuid.AsString()), item)
+            if len(reached) == len(listed):
+                break
+    items = tuple(reached[uuid] for uuid in sorted(reached))
+    return GeneratorItems(items, max(len(listed) - len(items), 0))
