@@ -23,6 +23,12 @@ It covers Configure, stackup/width selection, spacing approvals, Save/reopen,
 reports, fabrication ZIPs, cancellation and publication failures. Catalog and
 solver responses are deterministic test data; live provider checks are separate.
 
+The KiCad 10 tuning-pattern regressions (#930) load a board with a tuning pattern
+and drive both snapshot readers and the real checkbox/Configure controls. They
+cover cancel and reopen, stored drafts, unsaved name, lock and membership edits,
+empty and multiple patterns, a failed generator read after a warm cache, and
+native save and reload.
+
 ## Direct smoke run
 
 Use the Python environment and packages from the test workflow:

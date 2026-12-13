@@ -130,3 +130,33 @@ def test_the_chosen_dialect_matches_the_running_kicad(
     dialect = swig.dialects.select(native_bindings.pcbnew)
 
     assert {name: getattr(dialect, name) for name in found} == found
+
+
+@pytest.mark.native_kicad
+def test_the_dialect_reaches_a_parent_group_as_a_board_item(
+    native_bindings: SimpleNamespace, swig: SimpleNamespace
+) -> None:
+    """KiCad 10 hands a member's group back as an EDA_GROUP; Format() needs the item.
+
+    KiCad 7 to 9 return a PCB_GROUP, already a BOARD_ITEM. Generators are
+    reached the same way, but SWIG cannot make one, so a plain group stands in.
+    """
+    pcbnew = native_bindings.pcbnew
+    board = pcbnew.BOARD()
+    track = pcbnew.PCB_TRACK(board)
+    board.Add(track)
+    group = pcbnew.PCB_GROUP(board)
+    board.Add(group)
+    group.AddItem(track)
+    dialect = swig.dialects.select(pcbnew)
+
+    item = dialect.group_board_item(pcbnew, track.GetParentGroup())
+
+    assert isinstance(item, pcbnew.BOARD_ITEM)
+    assert int(item.Type()) == int(pcbnew.PCB_GROUP_T)
+    assert item.m_Uuid.AsString() == group.m_Uuid.AsString()
+    # KiCad 7 names the S-expression writer PCB_PLUGIN.
+    formatter = getattr(pcbnew, "PCB_IO_KICAD_SEXPR", None) or pcbnew.PCB_PLUGIN
+    formatter = formatter()
+    formatter.Format(item)
+    assert str(formatter.GetStringOutput(True)).lstrip().startswith("(group")

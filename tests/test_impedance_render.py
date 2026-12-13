@@ -555,6 +555,8 @@ def pcbnew() -> Any:
         In1_Cu=4,
         B_Cu=2,
         PCB_IO_KICAD_SEXPR=FakeSerializer,
+        # Every item here formats, as a wrapped BOARD_ITEM would.
+        BOARD_ITEM=object,
         LayerName=names.__getitem__,
     )
 

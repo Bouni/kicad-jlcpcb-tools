@@ -101,7 +101,6 @@ from .events import (
 )
 from .fabrication import Fabrication
 from .fabrication_archive import ArchiveEntry
-from .footprint_helpers import iter_board_items
 from .generate_hooks import format_hook_error, run_configured_hook
 from .generation_review import (
     Finding,
@@ -126,6 +125,7 @@ from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
 from .kicad_backend import BoardChanged, BoardSnapshot
 from .kicad_backend.swig import SwigBackend
+from .kicad_backend.swig.board_items import collection_items
 from .kicad_backend.swig.read import board_identity, footprints_by_key
 from .kicad_drc import DRCViolationCounter
 from .lcsc import Lcsc, LcscDict, extract_lcsc
@@ -3127,7 +3127,7 @@ class JLCPCBTools(wx.Frame):
     def count_order_number_placeholders(self):
         """Count the JLC order/serial number placeholders."""
         count = 0
-        for drawing in iter_board_items(self._legacy_board().Drawings()):
+        for drawing in collection_items(self._legacy_board(), "GetDrawings"):
             if drawing.IsOnLayer(kicad_pcbnew.F_SilkS) or drawing.IsOnLayer(
                 kicad_pcbnew.B_SilkS
             ):

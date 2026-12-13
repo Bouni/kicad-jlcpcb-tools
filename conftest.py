@@ -17,6 +17,8 @@ _NATIVE_RUNTIME = pytest.StashKey[str]()
 _CAPABILITY_SKIP = pytest.StashKey[bool]()
 # KiCad 10 added design variants; a KiCad 9 board has none.
 _VARIANT_API = ("GetVariantNamesForUI", "AddVariant")
+# KiCad 8 added generators, such as tuning patterns; a KiCad 7 board has none.
+_GENERATOR_API = ("Generators",)
 # The KiCad majors whose golden fabrication outputs are recorded.
 _GOLDEN_BUILDS = Path(__file__).parent / "tests" / "golden" / "kicad_builds.json"
 
@@ -129,7 +131,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Reject a green run in which none of the promised native tests would run."""
-    _skip_variant_tests_without_the_api(session.items)
+    _skip_tests_without_board_api(
+        session.items, "kicad_variants", _VARIANT_API, "design variants"
+    )
+    _skip_tests_without_board_api(
+        session.items, "kicad_generators", _GENERATOR_API, "generators"
+    )
     _skip_standalone_drc_where_it_crashes(session.items)
     _skip_golden_tests_without_recorded_outputs(session.items)
     mode = session.config.getoption("require_native")
@@ -173,24 +180,25 @@ def pytest_runtest_makereport(
         report.longrepr = f"Required native test skipped: {report.longrepr}"
 
 
-def _skip_variant_tests_without_the_api(items: list[pytest.Item]) -> None:
-    """Skip tests of KiCad design variants where the running KiCad has none.
+def _skip_tests_without_board_api(
+    items: list[pytest.Item], marker: str, api: tuple[str, ...], what: str
+) -> None:
+    """Skip tests marked ``marker`` where the running KiCad's BOARD lacks ``api``.
 
-    The skip follows the API a test needs, not a version number. A required
-    native KiCad lane accepts it and the two skips below, no other.
+    The skip follows the API a test needs, not a version number: KiCad 10
+    added design variants, and KiCad 8 generators. A required native KiCad
+    lane accepts these skips and the two below, no other.
     """
-    marked = [item for item in items if item.get_closest_marker("kicad_variants")]
+    marked = [item for item in items if item.get_closest_marker(marker)]
     if not marked:
         return
     try:
         pcbnew = importlib.import_module("pcbnew")
     except ImportError:
         return  # The tests' own fixtures report a missing KiCad.
-    missing = [
-        name for name in _VARIANT_API if not callable(getattr(pcbnew.BOARD, name, None))
-    ]
+    missing = [name for name in api if not callable(getattr(pcbnew.BOARD, name, None))]
     if missing:
-        reason = f"KiCad has no design variants (BOARD.{missing[0]} is unavailable)"
+        reason = f"KiCad has no {what} (BOARD.{missing[0]} is unavailable)"
         for item in marked:
             item.stash[_CAPABILITY_SKIP] = True
             item.add_marker(pytest.mark.skip(reason=reason))

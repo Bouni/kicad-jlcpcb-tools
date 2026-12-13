@@ -47,7 +47,16 @@ Repository = "https://github.com/bouni/kicad-jlcpcb-tools.git"
 Issues = "https://github.com/bouni/kicad-jlcpcb-tools/issues"
 
 [tool.setuptools]
-packages = ["db_build", "common", "grid_helpers", "impedance", "impedance._vendor"]
+packages = [
+    "db_build",
+    "common",
+    "grid_helpers",
+    "impedance",
+    "impedance._vendor",
+    "kicad_backend",
+    "kicad_backend.swig",
+    "kicad_backend.swig.dialects",
+]
 
 [tool.setuptools.package-data]
 impedance = ["resources/*.xlsx", "resources/*.svg", "resources/*-LICENSE.txt"]
@@ -165,6 +174,7 @@ markers = [
     "native_kicad: real KiCad bindings and disposable boards",
     "kicad10_impedance: generated/saved impedance fixtures and CLI capture/DRC integration required in the KiCad 10 lane",
     "kicad_variants: needs KiCad's design-variant API; skipped on a KiCad without it",
+    "kicad_generators: needs KiCad's generators (tuning patterns); skipped on a KiCad without them",
     "kicad_standalone_drc: runs KiCad's DRC outside KiCad; skipped on KiCad 10, where that crashes",
     "kicad_golden: compares outputs with tests/golden; skipped on a KiCad with none recorded",
     "os_input: real mouse/keyboard input; requires an isolated desktop",

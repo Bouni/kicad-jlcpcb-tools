@@ -41,7 +41,8 @@ def run_lane(
     """Run the real pytest hooks with isolated, deliberately limited bindings.
 
     ``broken="variants"`` gives a KiCad without the design-variant API, as
-    KiCad 9 is; ``kicad_major`` is the lane's ``--kicad-major``, and
+    KiCad 8 and 9 are, and ``broken="generators"`` one without generators
+    either, as KiCad 7 is; ``kicad_major`` is the lane's ``--kicad-major``, and
     ``golden_update`` its ``KICAD_JLCPCB_GOLDEN_UPDATE``, which the child
     otherwise runs without.
     """
@@ -49,7 +50,8 @@ def run_lane(
     shutil.copyfile(hooks, tmp_path / "conftest.py")
     (tmp_path / "pytest.ini").write_text(
         "[pytest]\nmarkers =\n    native_wx\n    native_kicad\n    os_input\n"
-        "    kicad_variants\n    kicad_standalone_drc\n    kicad_golden\n"
+        "    kicad_variants\n    kicad_generators\n    kicad_standalone_drc\n"
+        "    kicad_golden\n"
     )
     if not real_wx:
         (tmp_path / "wx").mkdir()
@@ -65,9 +67,14 @@ def run_lane(
         else "class BOARD:\n"
         + (
             "    pass\n"
-            if broken == "variants"
-            else "    def GetVariantNamesForUI(self): return ['', 'A']\n"
-            "    def AddVariant(self, name): pass\n"
+            if broken == "generators"
+            else "    def Generators(self): return []\n"
+            + (
+                ""
+                if broken == "variants"
+                else "    def GetVariantNamesForUI(self): return ['', 'A']\n"
+                "    def AddVariant(self, name): pass\n"
+            )
         )
         + f"def GetBuildVersion(): return {version!r}\n"
     )
@@ -266,6 +273,47 @@ def test_a_lane_without_variants_skips_only_the_variant_tests(
         "KiCad has no design variants (BOARD.GetVariantNamesForUI is unavailable)"
         in result.stdout
     )
+
+
+def test_a_kicad7_lane_skips_only_the_generator_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad 7 has no generators: a generator test skips with its reason; others run."""
+    result = run_lane(
+        tmp_path,
+        monkeypatch,
+        "kicad",
+        "@pytest.mark.native_kicad\n@pytest.mark.kicad_generators\n"
+        "def test_generators(): raise AssertionError('generator test ran')\n"
+        "@pytest.mark.native_kicad\n"
+        "def test_board(): pass\n",
+        "generators",
+        version="7.0.11+dfsg-1build4",
+        kicad_major="7",
+    )
+    assert result.returncode == pytest.ExitCode.OK, result.stdout + result.stderr
+    assert "1 passed, 1 skipped" in result.stdout
+    assert "KiCad has no generators (BOARD.Generators is unavailable)" in result.stdout
+
+
+def test_a_kicad8_lane_runs_the_generator_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad 8 has generators but no design variants; only the variant test skips."""
+    result = run_lane(
+        tmp_path,
+        monkeypatch,
+        "kicad",
+        "@pytest.mark.native_kicad\n@pytest.mark.kicad_generators\n"
+        "def test_generators(): pass\n"
+        "@pytest.mark.native_kicad\n@pytest.mark.kicad_variants\n"
+        "def test_variants(): raise AssertionError('variant test ran')\n",
+        "variants",
+        version="8.0.9-8.0.9-0~ubuntu24.04.1",
+        kicad_major="8",
+    )
+    assert result.returncode == pytest.ExitCode.OK, result.stdout + result.stderr
+    assert "1 passed, 1 skipped" in result.stdout
 
 
 def test_a_kicad9_lane_of_only_variant_tests_runs_nothing_and_fails(

@@ -29,6 +29,13 @@ def test_setuptools_includes_impedance_package_and_vendor_resource() -> None:
     assert "impedance" in _toml_array("tool.setuptools", "packages")
     assert "impedance._vendor" in _toml_array("tool.setuptools", "packages")
     assert "grid_helpers" in _toml_array("tool.setuptools", "packages")
+    # Impedance reads live board collections through kicad_backend.swig.board_items.
+    for package in (
+        "kicad_backend",
+        "kicad_backend.swig",
+        "kicad_backend.swig.dialects",
+    ):
+        assert package in _toml_array("tool.setuptools", "packages")
     patterns = _toml_array("tool.setuptools.package-data", "impedance")
     package_root = _ROOT / "impedance"
     declared_resources = {
