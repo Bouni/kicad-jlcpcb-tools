@@ -770,6 +770,9 @@ def _storage_window(runtime: Any, tmp_path: Path) -> SimpleNamespace:
     window._set_project_storage_error = MethodType(
         runtime.JLCPCBTools._set_project_storage_error, window
     )
+    window.update_selection_count = MethodType(
+        runtime.JLCPCBTools.update_selection_count, window
+    )
     return window
 
 
