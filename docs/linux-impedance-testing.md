@@ -92,7 +92,9 @@ slower ones, so a fixed 250 ms failed on runner speed alone. Each benchmark
 board also has a limit on primitive distance evaluations, which does not depend
 on the runner and so still catches added geometry work in CI. The other
 Python-only budgets in `test_impedance_performance_budget.py` measure under
-60 ms of work and stay at 250 ms under either profile.
+60 ms of work and stay at 250 ms under either profile. That module freezes the
+heap earlier tests left behind (`gc.freeze()`), so a full garbage collection
+during a sample scans only the objects its own tests create.
 
 ## Retained evidence
 
