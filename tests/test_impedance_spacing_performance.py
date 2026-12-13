@@ -10,12 +10,16 @@ import subprocess
 import sys
 from time import perf_counter
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
 from impedance import model, service, spacing_checks
 from impedance.matching import analyze
+from tests.impedance_native_metrics import (
+    native_budget_multiplier,
+    native_budget_profile,
+)
 from tests.impedance_performance_fixtures import (
     CLASS_COUNT,
     NETS_PER_CLASS,
@@ -31,6 +35,16 @@ _WORKER_CASES = {
     "terminal-match": REPEATED_SAMPLES,
     "terminal-deviation": REPEATED_SAMPLES,
     "work-limit": 1,
+}
+# Primitive distance evaluations in one cold check of each benchmark board:
+# 57,024 (routed), 95,896 (match) and 96,616 (deviation), identical on macOS
+# and Linux, arm64 and amd64, Python 3.12 and 3.14. Each limit is about 2 %
+# above. Unlike wall time the count does not depend on the runner, so CI keeps
+# a tight guard on added geometry work under its doubled wall-clock limit.
+_EVALUATION_BUDGETS = {
+    "routed": 58_000,
+    "terminal-match": 98_000,
+    "terminal-deviation": 98_500,
 }
 
 
@@ -81,7 +95,14 @@ def _isolated_spacing_samples(
         for value in samples
     ), evidence
     record_property("spacing_benchmark", result.stdout.strip())
-    assert max(samples) <= PERFORMANCE_BUDGET_SECONDS, evidence
+    # The strict 250 ms is the desktop target. Hosted runners vary in speed,
+    # and the slower ones measure about 1.5x the faster, so CI's profile
+    # doubles the limit as it does for the native budgets.
+    limit = PERFORMANCE_BUDGET_SECONDS * native_budget_multiplier()
+    record_property(
+        "spacing_budget", {"profile": native_budget_profile(), "limit_seconds": limit}
+    )
+    assert max(samples) <= limit, evidence
 
 
 @pytest.mark.parametrize(
@@ -120,6 +141,7 @@ def test_spacing_worker_rejects_incomplete_or_slow_evidence(
     monkeypatch: pytest.MonkeyPatch, payload: str
 ) -> None:
     """A successful exit cannot conceal missing, filtered or slow samples."""
+    monkeypatch.delenv("KICAD_IMPEDANCE_NATIVE_BUDGET_PROFILE", raising=False)
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -162,6 +184,7 @@ def test_spacing_worker_keeps_exact_samples_and_process_boundaries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Keep one inherited-environment worker per case and publish its raw evidence."""
+    monkeypatch.delenv("KICAD_IMPEDANCE_NATIVE_BUDGET_PROFILE", raising=False)
     evidence = {
         "case": "terminal-deviation",
         "samples": [0.201, 0.199, 0.202],
@@ -197,10 +220,68 @@ def test_spacing_worker_keeps_exact_samples_and_process_boundaries(
             },
         )
     ]
-    assert properties == [("spacing_benchmark", json.dumps(evidence))]
+    assert properties == [
+        ("spacing_benchmark", json.dumps(evidence)),
+        ("spacing_budget", {"profile": "strict", "limit_seconds": 0.250}),
+    ]
     with pytest.raises(AssertionError):
         _isolated_spacing_samples("unknown-case", lambda *_args: None)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "profile, slowest, passes",
+    [
+        (None, 0.250, True),
+        (None, 0.251, False),
+        ("strict", 0.251, False),
+        ("ci", 0.500, True),
+        ("ci", 0.501, False),
+    ],
+)
+def test_spacing_worker_wall_limit_follows_the_native_budget_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    profile: Optional[str],
+    slowest: float,
+    passes: bool,
+) -> None:
+    """Only an explicit ci profile doubles the limit; every sample still counts."""
+    if profile is None:
+        monkeypatch.delenv("KICAD_IMPEDANCE_NATIVE_BUDGET_PROFILE", raising=False)
+    else:
+        monkeypatch.setenv("KICAD_IMPEDANCE_NATIVE_BUDGET_PROFILE", profile)
+    evidence = {
+        "case": "terminal-deviation",
+        "samples": [0.1, slowest, 0.1],
+        "gc_before": {"enabled": True, "threshold": [700, 10, 10]},
+        "gc_after": {"enabled": True, "threshold": [700, 10, 10]},
+    }
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, json.dumps(evidence), ""
+        ),
+    )
+    properties: list[tuple[str, object]] = []
+
+    def run() -> None:
+        _isolated_spacing_samples(
+            "terminal-deviation", lambda name, value: properties.append((name, value))
+        )
+
+    if passes:
+        run()
+    else:
+        with pytest.raises(AssertionError):
+            run()
+    assert properties[-1] == (
+        "spacing_budget",
+        {
+            "profile": profile or "strict",
+            "limit_seconds": 0.500 if profile == "ci" else 0.250,
+        },
+    )
 
 
 @pytest.mark.parametrize(
@@ -293,9 +374,17 @@ def test_segmented_differential_spacing_maximum_250ms(
     _isolated_spacing_samples("routed", record_property)
 
 
+def _benchmark_draft(case: str) -> tuple[model.BoardSnapshot, model.Config]:
+    """Build the board a spacing benchmark times, and its evaluation test counts."""
+    if case == "routed":
+        return differential_routed_draft(SimpleNamespace(model=model))
+    gap_nm = {"terminal-match": 150_000, "terminal-deviation": 250_000}[case]
+    return differential_terminal_draft(SimpleNamespace(model=model), gap_nm)
+
+
 def _routed_spacing_samples() -> list[float]:
     """Measure independent cold contexts; retain every real monotonic sample."""
-    snapshot, config = differential_routed_draft(SimpleNamespace(model=model))
+    snapshot, config = _benchmark_draft("routed")
     analysis = analyze(config, snapshot)
     samples = []
     for _ in range(REPEATED_SAMPLES):
@@ -324,9 +413,10 @@ def test_segmented_terminal_routes_keep_trunk_checks_within_250ms(
     _isolated_spacing_samples("terminal-" + verdict, record_property)
 
 
-def _terminal_spacing_samples(gap_nm: int, verdict: str) -> list[float]:
+def _terminal_spacing_samples(case: str) -> list[float]:
     """Exclude connected fanouts without concealing wrong-spacing paired trunks."""
-    snapshot, config = differential_terminal_draft(SimpleNamespace(model=model), gap_nm)
+    _terminal, verdict = case.split("-", 1)
+    snapshot, config = _benchmark_draft(case)
     analysis = analyze(config, snapshot)
     samples = []
     for _ in range(REPEATED_SAMPLES):
@@ -347,6 +437,36 @@ def _terminal_spacing_samples(gap_nm: int, verdict: str) -> list[float]:
                 for check in checks.values()
             )
     return samples
+
+
+@pytest.mark.parametrize("case", sorted(_EVALUATION_BUDGETS))
+def test_spacing_benchmarks_stay_within_their_evaluation_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+    record_property: Callable[[str, object], None],
+    case: str,
+) -> None:
+    """Bound each benchmark's geometry work by a count no runner speed can move."""
+    snapshot, config = _benchmark_draft(case)
+    analysis = analyze(config, snapshot)
+    evaluations = 0
+    original = spacing_checks._Budget.consume
+
+    def consume(budget: Any) -> None:
+        nonlocal evaluations
+        evaluations += 1
+        original(budget)
+
+    monkeypatch.setattr(spacing_checks._Budget, "consume", consume)
+    checks = spacing_checks.spacing_checks_for_sections(
+        config,
+        snapshot,
+        analysis.sections,
+        context=spacing_checks.SpacingContext(snapshot),
+    )
+    record_property("spacing_evaluations", evaluations)
+    assert len(checks) == len(snapshot.differential_pairs)
+    assert all(check.coverage == "complete" for check in checks.values())
+    assert evaluations <= _EVALUATION_BUDGETS[case], evaluations
 
 
 def test_export_preflight_derives_spacing_once_and_currentness_does_not_repeat_it(
@@ -448,10 +568,8 @@ def _spacing_worker(case: str) -> None:
     before = {"enabled": gc.isenabled(), "threshold": gc.get_threshold()}
     if case == "routed":
         samples = _routed_spacing_samples()
-    elif case == "terminal-match":
-        samples = _terminal_spacing_samples(150_000, "match")
-    elif case == "terminal-deviation":
-        samples = _terminal_spacing_samples(250_000, "deviation")
+    elif case in ("terminal-match", "terminal-deviation"):
+        samples = _terminal_spacing_samples(case)
     else:
         samples = _work_limit_sample()
     after = {"enabled": gc.isenabled(), "threshold": gc.get_threshold()}

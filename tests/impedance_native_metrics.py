@@ -37,6 +37,11 @@ def native_budget_profile() -> str:
     return profile
 
 
+def native_budget_multiplier() -> int:
+    """Scale a strict wall-clock target to the selected profile's limit."""
+    return _PROFILE_MULTIPLIERS[native_budget_profile()]
+
+
 def native_budget_environment() -> dict[str, str]:
     """Propagate the selected policy to fresh plain-Python measurement children."""
     return dict(os.environ, **{_PROFILE_ENV: native_budget_profile()})
@@ -45,7 +50,7 @@ def native_budget_environment() -> dict[str, str]:
 def annotate_budget_evidence(samples: list[dict[str, Any]]) -> None:
     """Retain raw timings and disclose strict target misses under either profile."""
     profile = native_budget_profile()
-    multiplier = _PROFILE_MULTIPLIERS[profile]
+    multiplier = native_budget_multiplier()
     for sample in samples:
         targets = {
             name: PERFORMANCE_BUDGET_SECONDS
@@ -75,7 +80,7 @@ def annotate_budget_evidence(samples: list[dict[str, Any]]) -> None:
 def assert_opening_budgets(samples: list[dict[str, Any]]) -> None:
     """Check each first-use or warm opening against its own inclusive limit."""
     assert samples, "Native timing gates require measurement samples"
-    multiplier = _PROFILE_MULTIPLIERS[native_budget_profile()]
+    multiplier = native_budget_multiplier()
     assert all(
         sample["open_seconds"]
         <= multiplier
@@ -89,7 +94,7 @@ def assert_operation_budgets(
 ) -> None:
     """Check every interaction sample, allowing absent pending-Save measurements."""
     assert samples, "Native timing gates require measurement samples"
-    limit = PERFORMANCE_BUDGET_SECONDS * _PROFILE_MULTIPLIERS[native_budget_profile()]
+    limit = PERFORMANCE_BUDGET_SECONDS * native_budget_multiplier()
     assert all(
         sample[measurement] <= limit
         for sample in samples

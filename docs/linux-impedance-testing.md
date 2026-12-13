@@ -83,8 +83,16 @@ Native Configure/Save timing tests default to
 workflow explicitly uses `ci`, allowing exactly twice those limits. Every sample
 is checked; JUnit retains raw timings, function counts, the selected profile and
 strict-target misses. A CI pass does not establish the strict desktop target.
-Python-only work budgets remain 250 ms. Set the profile on a pytest command to
-reproduce either native ceiling.
+Set the profile on a pytest command to reproduce either ceiling.
+
+The differential-spacing benchmarks in `test_impedance_spacing_performance.py`
+follow the same profile: 250 ms under `strict`, 500 ms under `ci`. Their work is
+pure geometry, up to about 180 ms on the faster hosted runners and 250 ms on the
+slower ones, so a fixed 250 ms failed on runner speed alone. Each benchmark
+board also has a limit on primitive distance evaluations, which does not depend
+on the runner and so still catches added geometry work in CI. The other
+Python-only budgets in `test_impedance_performance_budget.py` measure under
+60 ms of work and stay at 250 ms under either profile.
 
 ## Retained evidence
 
