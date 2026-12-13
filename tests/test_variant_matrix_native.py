@@ -335,7 +335,10 @@ def test_native_large_matrix_paints_headers_and_preserves_deep_scroll(
         assert view.GetColSize(footprint) == original_width
         assert view.selected_target == retained
 
-    run_native(exercise)
+    # Sizing 8,000 cells twice takes up to about 18 s on the slower hosted
+    # runners, too close to the default 20 s watchdog. Here the watchdog only
+    # needs to catch a hang; this test times nothing.
+    run_native(exercise, timeout_ms=60000)
 
 
 @pytest.mark.parametrize(

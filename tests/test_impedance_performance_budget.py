@@ -13,8 +13,9 @@ optional warm-cache preparation are deliberately outside the measured interval.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+import gc
 import importlib
 from pathlib import Path
 import subprocess
@@ -46,6 +47,25 @@ if TYPE_CHECKING:
     from impedance.dialog import ImpedanceDialog
     from impedance.model import Config
     from impedance.repository import ImpedanceRepository
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _earlier_tests_outside_full_collections() -> Iterator[None]:
+    """Keep the heap earlier tests left out of collections during the samples.
+
+    The ordinary lane runs the budget modules last, in a process that holds
+    about four million objects from earlier tests. A full collection of that
+    heap takes 0.6-1.6 s, and one that falls inside a ~20 ms opening fails its
+    budget. Collect once, then freeze what survives: collections during the
+    samples still run, with unchanged thresholds, over this module's own
+    objects.
+    """
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
 
 
 @dataclass
