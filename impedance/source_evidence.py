@@ -404,7 +404,9 @@ def acquire_source_evidence(
     This correctness-first primitive prototype deliberately reads effective
     copper, shown text, project bytes and zone state each time. It does not use
     timestamps, listeners, file mtimes or a previously calculated digest as proof
-    that a native board is unchanged. No full formatter touches the live board.
+    that a native board is unchanged. Opaque tuning generators use const board
+    formatting for discovery; the font-updating full formatter receives only a
+    detached settings shadow.
     """
     for model, expected in (
         (BoardSnapshot, _SNAPSHOT_FIELDS),
@@ -476,20 +478,20 @@ def acquire_source_evidence(
             pairs.error,
         )
     )
-    collections = [("GetTracks", tracks)]
+    collections = [("GetTracks", len(tracks), tracks)]
     arc_features: Optional[tuple[CopperFeature, ...]] = None
     names_by_id = {value: name for name, value in layers.items()}
-    for name in ("GetFootprints", "GetDrawings", "Zones", "Groups", "Generators"):
-        collections.append(
-            (
-                name,
-                board_collection_items(board, name)
-                if has_board_collection(board, name)
-                else (),
-            )
+    for name in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
+        items = (
+            board_collection_items(board, name)
+            if has_board_collection(board, name)
+            else ()
         )
-    for name, items in collections:
-        writer.add((name, len(items)))
+        collections.append((name, len(items), items))
+    generator_count, generators = adapter._generator_items(board, pcbnew_module)
+    collections.append(("Generators", generator_count, generators))
+    for name, count, items in collections:
+        writer.add((name, count))
         for item in items:
             is_trace = name == "GetTracks" and not adapter._is_via(item, pcbnew_module)
             if not is_trace:
@@ -497,7 +499,12 @@ def acquire_source_evidence(
                 # Trace values below are copied through their exact native
                 # getters; their raw serialization adds no snapshot dependency.
                 formatter.Format(item)
-                writer.add(str(formatter.GetStringOutput(True)))
+                serialized = str(formatter.GetStringOutput(True))
+                if name == "Generators" and not serialized.strip():
+                    # Preserve the raw count above even when native formatting
+                    # deliberately omits an empty tuning pattern's record.
+                    continue
+                writer.add(serialized)
             if is_trace:
                 # Track raw integer values and IDs are exact even on older
                 # serializers. Optional native arc metadata is binary64.

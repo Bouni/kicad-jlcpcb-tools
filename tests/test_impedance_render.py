@@ -536,6 +536,17 @@ class FakeBoard:
         return ()
 
 
+class FakeGenerator:
+    """Model a typed generator base wrapper with mutable native serialization."""
+
+    def __init__(self, serialized: str) -> None:
+        self.serialized = serialized
+
+    def Type(self) -> int:
+        """Identify the generator independently of the serialized context record."""
+        return 91
+
+
 def pcbnew() -> Any:
     """Use non-contiguous runtime layer IDs as KiCad 9 and later do."""
     names = {
@@ -555,6 +566,8 @@ def pcbnew() -> Any:
         In1_Cu=4,
         B_Cu=2,
         PCB_IO_KICAD_SEXPR=FakeSerializer,
+        BOARD_ITEM=FakeGenerator,
+        PCB_GENERATOR_T=91,
         LayerName=names.__getitem__,
     )
 
@@ -1184,6 +1197,8 @@ def test_missing_context_serializer_fails_with_actionable_error() -> None:
 def test_rule_scoped_membership_changes_invalidate_review(method: str) -> None:
     """A changed native group/generator can change the rules applying to copper."""
     item = SimpleNamespace(serialized='(group "RF" (members "a"))')
+    if method == "Generators":
+        item = FakeGenerator(item.serialized)
     board = FakeBoard()
     setattr(board, method, lambda: (item,))
     first = snapshot_board(board, pcbnew())

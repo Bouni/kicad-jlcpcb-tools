@@ -16,7 +16,9 @@ from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
 from .render_context import (
     CONTEXT_POLICY_VERSION,
+    GeneratorReadError,
     board_collection_items,
+    board_generator_items,
     has_board_collection,
     layer_is_context,
 )
@@ -788,6 +790,14 @@ def _normalized_context_record(
     return result
 
 
+def _generator_items(board: Any, pcbnew_module: Any) -> tuple[int, tuple[Any, ...]]:
+    """Keep incomplete native generator context fatal to both snapshot readers."""
+    try:
+        return board_generator_items(board, pcbnew_module)
+    except GeneratorReadError as error:
+        raise BoardSnapshotError(str(error)) from error
+
+
 def _context_digest(
     board: Any,
     pcbnew_module: Any,
@@ -796,11 +806,13 @@ def _context_digest(
 ) -> str:
     """Hash rendered context, including fills, without changing the live board."""
     items = [(item, "") for item in vias]
-    for method in ("GetFootprints", "GetDrawings", "Zones", "Groups", "Generators"):
+    for method in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
         if has_board_collection(board, method):
             items.extend(
                 (item, method) for item in board_collection_items(board, method)
             )
+    _, generators = _generator_items(board, pcbnew_module)
+    items.extend((item, "Generators") for item in generators)
     records = [f"render-context:version:{CONTEXT_POLICY_VERSION}"]
     records.extend(_board_settings_records(board, pcbnew_module))
     try:
@@ -834,6 +846,10 @@ def _context_digest(
     for item, collection in items:
         formatter.Format(item)
         serialized = str(formatter.GetStringOutput(True))
+        if collection == "Generators" and not serialized.strip():
+            # Native serialization omits empty tuning patterns. Typed bindings
+            # must agree with the opaque-pointer discovery path on that omission.
+            continue
         # Cached plots contain the actual filled polygons. Omitting them from
         # the source revision could reuse old pixels after a live zone refill.
         if collection == "Zones":

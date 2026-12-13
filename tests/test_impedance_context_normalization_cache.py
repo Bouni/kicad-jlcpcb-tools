@@ -15,6 +15,17 @@ from tests.test_impedance_pcbnew_copper_features import LayerPad, LayerVia
 from tests.test_impedance_text_context import NativeText
 
 
+class _GeneratorItem:
+    """Represent a typed native generator separately from arbitrary board items."""
+
+    def __init__(self, serialized: str) -> None:
+        self.serialized = serialized
+
+    def Type(self) -> int:
+        """Expose the generator discriminator required by the native boundary."""
+        return 91
+
+
 class _ContextBoard:
     """Expose mutable native values and count reads at the actual digest boundary."""
 
@@ -47,7 +58,11 @@ class _ContextBoard:
                 board.outputs += 1
                 return self.output
 
-        self.module = SimpleNamespace(PCB_IO_KICAD_SEXPR=Formatter)
+        self.module = SimpleNamespace(
+            PCB_IO_KICAD_SEXPR=Formatter,
+            BOARD_ITEM=_GeneratorItem,
+            PCB_GENERATOR_T=91,
+        )
 
     def _items(self, collection: str) -> tuple[Any, ...]:
         """Keep collection enumeration independent of pure-record memoization."""
@@ -492,6 +507,7 @@ def test_generator_and_via_records_remain_fresh_with_modern_or_legacy_serializer
     board = _ContextBoard("unused", record)
     vias: tuple[Any, ...] = ()
     if collection == "Generators":
+        board.item = _GeneratorItem(record)
         board.Generators = lambda: (board.item,)
     else:
         via = LayerVia()
@@ -530,6 +546,8 @@ def test_warm_context_cannot_hide_optional_collection_enumeration_failure(
 ) -> None:
     """An optional native API that exists but fails cannot authorize stale context."""
     board = _ContextBoard("unused", '(group "native")')
+    if collection == "Generators":
+        board.item = _GeneratorItem(board.item.serialized)
     monkeypatch.setattr(board, collection, lambda: (board.item,), raising=False)
     board.digest()
 
@@ -546,6 +564,7 @@ def test_disappearing_optional_generator_is_not_restored_from_a_warm_record(
 ) -> None:
     """A no-longer-enumerated item contributes no record, regardless of retained text."""
     board = _ContextBoard("unused", '(group "generator" (members "a"))')
+    board.item = _GeneratorItem(board.item.serialized)
     without_generator = board.digest()
     monkeypatch.setattr(board, "Generators", lambda: (board.item,), raising=False)
     with_generator = board.digest()
