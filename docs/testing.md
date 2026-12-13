@@ -14,6 +14,12 @@ Use `--architecture amd64` to force AMD64 throughout. Logs and artifacts are
 saved in the printed results directory. Run with `--help` for output and cache
 options.
 
+After each lane, CI runs `python3 -m scripts.report_budget_headroom` on the
+lane's JUnit. It lists every recorded timing sample at or above 70 % of its limit
+as a warning and in the job summary, without failing the job, so a shrinking
+margin shows before its budget fails. Point it at a results directory or a
+downloaded lane artifact to see the same report locally.
+
 Tests use tracked files with local edits; stage new files to include them.
 
 See [native impedance checks](linux-impedance-testing.md) for the KiCad 10 smoke

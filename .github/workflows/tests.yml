@@ -134,6 +134,12 @@ jobs:
           IMAGE: ${{ steps.local.outputs.image || steps.hosted.outputs.imageid }}
           LANE: ${{ matrix.lane }}
         run: bash scripts/run_test_lane.sh "$IMAGE" "$LANE" "$ARCHITECTURE"
+      - name: Report timing headroom
+        if: always()
+        continue-on-error: true
+        env:
+          LANE: ${{ matrix.lane }}
+        run: python3 -m scripts.report_budget_headroom --label "$LANE" ".cache/native-tests/$LANE"
       - name: Retain test results
         if: always()
         uses: actions/upload-artifact@v4
