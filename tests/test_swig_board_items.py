@@ -111,9 +111,13 @@ class _BoardItem:
     def __init__(self, uuid: str, kind: int) -> None:
         self.m_Uuid = SimpleNamespace(AsString=lambda: uuid)
         self._kind = kind
+        self.parent: Any = None
 
     def Type(self) -> int:
         return self._kind
+
+    def GetParentGroup(self) -> Any:
+        return self.parent
 
 
 class _Pointer:
@@ -140,11 +144,17 @@ def _kicad(version: str) -> SimpleNamespace:
     )
 
 
-def _member(group: Any, version: str) -> SimpleNamespace:
-    """Return a board item in ``group``, handed back as this major does."""
+def _as_parent(group: Any, version: str) -> Any:
+    """Return ``group`` as GetParentGroup() hands it back on this major."""
     if group is not None and version.startswith("10"):
-        group = _EdaGroup(group)
-    return SimpleNamespace(GetParentGroup=lambda: group)
+        return _EdaGroup(group)
+    return group
+
+
+def _member(group: Any, version: str) -> SimpleNamespace:
+    """Return a board item in ``group``."""
+    parent = _as_parent(group, version)
+    return SimpleNamespace(GetParentGroup=lambda: parent)
 
 
 def _board(listed: int, members: list[Any]) -> SimpleNamespace:
@@ -177,19 +187,52 @@ def test_unwrapped_generators_are_reached_through_their_members(
     assert found.unreached == 0
 
 
-def test_a_drawing_can_be_a_generator_member(items: Any) -> None:
-    """Members are looked for among the drawings as well as the tracks."""
+@pytest.mark.parametrize("collection", ["Drawings", "Groups", "GetFootprints", "Zones"])
+def test_any_board_item_can_be_a_generator_member(items: Any, collection: str) -> None:
+    """Members are looked for in every collection that can hold one."""
     generator = _BoardItem("generator", _GENERATOR_T)
     board = _board(1, [])
-    board.Drawings = lambda: [_member(generator, "9.0")]
+    setattr(board, collection, lambda: [_member(generator, "9.0")])
     assert items.generator_items(board, _kicad("9.0")).items == (generator,)
+
+
+@pytest.mark.parametrize("version", ["8.0", "9.0", "10.0"])
+def test_every_generator_above_a_member_is_reached(items: Any, version: str) -> None:
+    """A generator can hold a plain group, or another generator, over its tracks."""
+    outer = _BoardItem("b-outer", _GENERATOR_T)
+    inner = _BoardItem("a-inner", _GENERATOR_T)
+    group = _BoardItem("c-group", _GROUP_T)
+    inner.parent = _as_parent(outer, version)
+    group.parent = _as_parent(inner, version)
+    found = items.generator_items(_board(2, [_member(group, version)]), _kicad(version))
+    assert found.items == (inner, outer)
+    assert found.unreached == 0
+
+
+def test_a_group_is_climbed_from_once(items: Any) -> None:
+    """Members of one group share its climb, so the scan stays linear."""
+    generator = _BoardItem("generator", _GENERATOR_T)
+    group = _BoardItem("group", _GROUP_T)
+    climbs = []
+
+    def parent() -> Any:
+        climbs.append(group)
+        return generator
+
+    group.GetParentGroup = parent  # type: ignore[method-assign]
+    # A second, unreachable generator keeps the scan going past the first.
+    board = _board(2, [_member(group, "9.0") for _ in range(3)])
+    found = items.generator_items(board, _kicad("9.0"))
+    assert found.items == (generator,)
+    assert found.unreached == 1
+    assert len(climbs) == 1
 
 
 def test_the_scan_stops_once_every_listed_generator_is_reached(items: Any) -> None:
     """No member is asked for its group once every listed generator is found.
 
     The tracks are still read in full first; only the scan of them, and the
-    drawings, are skipped.
+    other collections, are skipped.
     """
     generator = _BoardItem("generator", _GENERATOR_T)
 
@@ -199,7 +242,8 @@ def test_the_scan_stops_once_every_listed_generator_is_reached(items: Any) -> No
     board = _board(
         1, [_member(generator, "9.0"), SimpleNamespace(GetParentGroup=unread)]
     )
-    board.Drawings = unread
+    for collection in ("Drawings", "Groups", "GetFootprints", "Zones"):
+        setattr(board, collection, unread)
     assert items.generator_items(board, _kicad("9.0")).items == (generator,)
 
 

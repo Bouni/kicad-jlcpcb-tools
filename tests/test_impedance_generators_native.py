@@ -2,7 +2,9 @@
 
 The fixture holds a tuning pattern over two tracks, one with no members, and a
 plain group. SWIG cannot make a generator, so the board is a file; it is in
-KiCad 8's format so that KiCad 8 to 10 all load it.
+KiCad 8's format so that KiCad 8 to 10 all load it. Each test also runs with
+the pattern holding the plain group in place of its tracks: KiCad loads that,
+though its tuning tool never makes one.
 """
 
 from pathlib import Path
@@ -26,6 +28,18 @@ _FIXTURE = (
     / "tuning_patterns.kicad_pcb"
 )
 _PATTERN = "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a31"
+_TRACKS = (
+    '(members "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a11"'
+    ' "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a12")'
+)
+_PLAIN_GROUP = '(members "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a21")'
+
+
+def _fixture(members: str) -> str:
+    """Return the fixture with the tuning pattern holding ``members``."""
+    text = _FIXTURE.read_text(encoding="utf-8")
+    assert text.count(_TRACKS) == 1
+    return text.replace(_TRACKS, members)
 
 
 def _load(pcbnew: Any, path: Path, text: str) -> Any:
@@ -34,14 +48,13 @@ def _load(pcbnew: Any, path: Path, text: str) -> Any:
     return pcbnew.LoadBoard(str(path))
 
 
+@pytest.mark.parametrize("members", [_TRACKS, _PLAIN_GROUP], ids=["tracks", "group"])
 def test_a_tuning_pattern_is_reached_and_an_empty_one_counted(
-    native_bindings: SimpleNamespace, tmp_path: Path
+    native_bindings: SimpleNamespace, tmp_path: Path, members: str
 ) -> None:
     """KiCad 8 keeps the empty pattern on load; KiCad 9 and 10 drop it."""
     pcbnew = native_bindings.pcbnew
-    board = _load(
-        pcbnew, tmp_path / "board.kicad_pcb", _FIXTURE.read_text(encoding="utf-8")
-    )
+    board = _load(pcbnew, tmp_path / "board.kicad_pcb", _fixture(members))
 
     found = generator_items(board, pcbnew)
 
@@ -52,13 +65,14 @@ def test_a_tuning_pattern_is_reached_and_an_empty_one_counted(
     assert "tuning_pattern" in str(formatter.GetStringOutput(True))
 
 
+@pytest.mark.parametrize("members", [_TRACKS, _PLAIN_GROUP], ids=["tracks", "group"])
 def test_the_review_reads_a_board_with_tuning_patterns(
-    native_bindings: SimpleNamespace, tmp_path: Path
+    native_bindings: SimpleNamespace, tmp_path: Path, members: str
 ) -> None:
     """#930: both reads raised a SWIG TypeError from Format() on such a board."""
     pcbnew = native_bindings.pcbnew
     path = tmp_path / "board.kicad_pcb"
-    original = _FIXTURE.read_text(encoding="utf-8")
+    original = _fixture(members)
     board = _load(pcbnew, path, original)
     before = (
         snapshot_board(board, pcbnew).context_digest,

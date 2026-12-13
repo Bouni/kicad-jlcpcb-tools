@@ -18,6 +18,11 @@ _RAW_COLLECTION = {
     "GetDrawings": "Drawings",
 }
 
+# Every collection whose items can sit in a group. The tuning tool makes tracks
+# a pattern's members, so a scan that reaches every generator usually stops in
+# the first.
+_MEMBER_COLLECTIONS = ("GetTracks", "GetDrawings", "Groups", "GetFootprints", "Zones")
+
 
 def container_items(container: Any) -> tuple[Any, ...]:
     """Read a pcbnew container, falling back to indexing when SWIG 4.5 lacks next().
@@ -64,8 +69,9 @@ def collection_items(board: Any, method: str) -> tuple[Any, ...]:
 class GeneratorItems:
     """The board's generators as BOARD_ITEMs, and how many could not be reached.
 
-    ``items`` are ordered by UUID. A generator none of the board's tracks or
-    drawings belongs to cannot be reached; ``unreached`` counts those.
+    ``items`` are ordered by UUID. A generator that holds none of the board's
+    tracks, drawings, groups, footprints or zones, at any depth, cannot be
+    reached; ``unreached`` counts those.
     """
 
     items: tuple[Any, ...]
@@ -79,7 +85,9 @@ def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
     BOARD.Generators() hands out bare pointers, which every call that takes a
     BOARD_ITEM refuses. Each item in a generator names it as its parent group,
     so the generators are reached through their members, in the form the
-    dialect knows. KiCad 7 has no generators. Where the listed items already
+    dialect knows. A generator can hold a group, or another generator, over
+    its items, so each member's chain of groups is climbed to the top. KiCad 7
+    has no generators. Where the listed items already
     are BOARD_ITEMs, as bindings that wrap PCB_GENERATOR would give, they are
     used as listed.
     """
@@ -93,18 +101,25 @@ def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
     # Read lazily: the scan stops once every listed generator is reached.
     members = (
         member
-        for method in ("GetTracks", "GetDrawings")
+        for method in _MEMBER_COLLECTIONS
+        if has_collection(board, method)
         for member in collection_items(board, method)
     )
     reached: dict[str, Any] = {}
+    climbed: set[str] = set()
     for member in members:
         group = member.GetParentGroup()
-        if group is None:
-            continue
-        item = dialect.group_board_item(pcbnew, group)
-        if int(item.Type()) == generator_type:
-            reached.setdefault(str(item.m_Uuid.AsString()), item)
-            if len(reached) == len(listed):
+        while group is not None:
+            item = dialect.group_board_item(pcbnew, group)
+            uuid = str(item.m_Uuid.AsString())
+            # Members of one group share the climb above it.
+            if uuid in climbed:
                 break
+            climbed.add(uuid)
+            if int(item.Type()) == generator_type:
+                reached[uuid] = item
+            group = item.GetParentGroup()
+        if len(reached) == len(listed):
+            break
     items = tuple(reached[uuid] for uuid in sorted(reached))
     return GeneratorItems(items, max(len(listed) - len(items), 0))
