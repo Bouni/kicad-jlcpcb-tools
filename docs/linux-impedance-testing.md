@@ -23,6 +23,17 @@ It covers Configure, stackup/width selection, spacing approvals, Save/reopen,
 reports, fabrication ZIPs, cancellation and publication failures. Catalog and
 solver responses are deterministic test data; live provider checks are separate.
 
+The KiCad 10 tuning-pattern regressions use a native generator board to exercise
+both snapshot readers and the actual checkbox/Configure controls. They cover
+cancel/reopen, stored drafts, unsaved metadata and membership edits, empty and
+multiple patterns, lookup failure after a warm cache, and native save/reload.
+Generator discovery must preserve source geometry, settings, ownership, file
+bytes and embedded font/model data. A generated model payload also exercises
+repeated discovery under the existing native interaction budget. See the
+[fixture notes](../tests/fixtures/impedance/README.md) for provenance and the
+independent embedded-data baseline. These cases execute with Linux bindings;
+they do not establish behavior on the macOS installation reported in issue #930.
+
 ## Direct smoke run
 
 Use the Python environment and packages from the test workflow:
