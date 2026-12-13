@@ -1392,12 +1392,19 @@ def test_center_drop_resolves_forward_and_backward_group_insertions(
 
     def check(h: MatrixHarness) -> None:
         view, wx = h.view, h.wx
+
+        def even_target_width() -> None:
+            # Give the target group an exact center pixel once the press holds
+            # the gesture. Before that, a late size event can reapply natural
+            # widths and undo this +1, leaving the drop half a pixel short.
+            left, right = h.bounds(target)
+            if (right - left) % 2:
+                col = view.model.column_for(target, "value")
+                view.SetColSize(col, view.GetColSize(col) + 1)
+
+        h.start_drag(moved, target, after_press=even_target_width)
         left, right = h.bounds(target)
-        if (right - left) % 2:
-            col = view.model.column_for(target, "value")
-            view.SetColSize(col, view.GetColSize(col) + 1)
-        h.start_drag(moved, target)
-        left, right = h.bounds(target)
+        assert (right - left) % 2 == 0
         center = (left + right) // 2 - h.viewport()[0]
         h.header_event(wx.wxEVT_MOTION, center, down=True)
         h.header_event(wx.wxEVT_LEFT_UP, center)
