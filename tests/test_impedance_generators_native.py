@@ -1,26 +1,15 @@
 """Exercise generator discovery against real KiCad objects and serialization."""
 
 from base64 import b64encode
-from collections.abc import Callable
 import hashlib
 from pathlib import Path
 import re
-from time import perf_counter
 from typing import Any, Optional
 
 import pytest
 
 from impedance.board_copy import NativeBoardOwner, empty_board
 from impedance.render_context import board_generator_items
-from tests.impedance_native_metrics import (
-    NativeMetrics,
-    assert_operation_budgets,
-    isolate_with_metrics,
-)
-from tests.impedance_performance_fixtures import (
-    PERFORMANCE_BUDGET_SECONDS,
-    REPEATED_SAMPLES,
-)
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 
@@ -419,49 +408,6 @@ def test_native_generator_reads_preserve_source_state_and_embedded_files(
             if embedded_font:
                 assert _embedded_record(_const_document(pcbnew, board)) == embedded
         assert path.read_bytes() == file_bytes
-
-
-def test_native_generator_reads_with_embedded_model_stay_within_interaction_budget(
-    request: pytest.FixtureRequest,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    record_property: Callable[[str, object], None],
-) -> None:
-    """Keep repeated model-data discovery within the existing native budget."""
-    if isolate_with_metrics(
-        request,
-        monkeypatch,
-        record_property,
-        "KICAD_GENERATOR_MODEL_BUDGET_CHILD",
-        native="kicad",
-    ):
-        return
-    pcbnew = request.getfixturevalue("native_bindings").pcbnew
-    document, payload_bytes = _model_document(pcbnew, tmp_path)
-    embedded = _embedded_record(document)
-    metrics = NativeMetrics()
-    with _load_fixture(pcbnew, tmp_path, document) as board:
-        expected = _format_item(pcbnew, _known_generator(pcbnew, board))
-        source = _source_state(pcbnew, board)
-        for sample in range(REPEATED_SAMPLES):
-            started = perf_counter()
-            records = _generator_records(pcbnew, board)
-            elapsed = perf_counter() - started
-            metrics.samples.append(
-                {
-                    "sample": sample,
-                    "cold": sample == 0,
-                    "generator_read_seconds": elapsed,
-                    "strict_generator_read_target_seconds": PERFORMANCE_BUDGET_SECONDS,
-                    "model_payload_bytes": payload_bytes,
-                    "embedded_record_bytes": len(embedded.encode("utf-8")),
-                }
-            )
-            metrics.dump(record_property)
-            assert records == (1, (expected,))
-            assert _source_state(pcbnew, board) == source
-            assert _embedded_record(_const_document(pcbnew, board)) == embedded
-        assert_operation_budgets(metrics.samples, "generator_read_seconds")
 
 
 def test_native_generator_free_board_needs_no_serializer(

@@ -26,6 +26,7 @@ _INTERACTION_MEASUREMENTS = (
     "save_close_seconds",
     "pending_save_seconds",
     "background_event_gap_seconds",
+    "generator_read_seconds",
 )
 
 

@@ -50,7 +50,12 @@ def test_explicit_native_profile_applies_to_each_opening_boundary(
 @pytest.mark.parametrize("profile,multiplier", [("strict", 1), ("ci", 2)])
 @pytest.mark.parametrize(
     "measurement",
-    ["save_close_seconds", "pending_save_seconds", "background_event_gap_seconds"],
+    [
+        "save_close_seconds",
+        "pending_save_seconds",
+        "background_event_gap_seconds",
+        "generator_read_seconds",
+    ],
 )
 def test_native_interaction_profile_checks_every_sample_at_boundary(
     monkeypatch: pytest.MonkeyPatch,
@@ -58,7 +63,7 @@ def test_native_interaction_profile_checks_every_sample_at_boundary(
     multiplier: int,
     measurement: str,
 ) -> None:
-    """Save, blocked Save, and dispatch gaps keep their individual maxima."""
+    """Keep each interaction and generator read within its individual maximum."""
     monkeypatch.setenv("KICAD_IMPEDANCE_NATIVE_BUDGET_PROFILE", profile)
     sample = {measurement: 0.250 * multiplier}
     api.assert_operation_budgets([sample], measurement)
@@ -66,6 +71,31 @@ def test_native_interaction_profile_checks_every_sample_at_boundary(
         api.assert_operation_budgets(
             [sample, {measurement: 0.250 * multiplier + 0.000001}], measurement
         )
+
+
+@pytest.mark.parametrize("profile,limit", [("strict", 0.250), ("ci", 0.500)])
+def test_generator_read_evidence_retains_limits_and_strict_target_misses(
+    monkeypatch: pytest.MonkeyPatch, profile: str, limit: float
+) -> None:
+    """Disclose slow generator reads even when the selected CI ceiling permits them."""
+    monkeypatch.setenv("KICAD_IMPEDANCE_NATIVE_BUDGET_PROFILE", profile)
+    metrics = api.NativeMetrics()
+    metrics.samples = [
+        {"generator_read_seconds": 0.250},
+        {"generator_read_seconds": 0.300},
+    ]
+    properties: list[tuple[str, object]] = []
+    metrics.dump(lambda name, value: properties.append((name, value)))
+    assert properties[0][1] is metrics.samples
+    for sample in metrics.samples:
+        assert sample["native_budget_profile"] == profile
+        assert sample["native_budget_limits_seconds"] == {
+            "generator_read_seconds": limit
+        }
+    assert metrics.samples[0]["strict_target_misses"] == {}
+    assert metrics.samples[1]["strict_target_misses"] == {
+        "generator_read_seconds": {"seconds": 0.300, "target_seconds": 0.250}
+    }
 
 
 def test_optional_operations_do_not_hide_missing_required_evidence() -> None:

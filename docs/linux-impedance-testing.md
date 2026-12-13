@@ -10,7 +10,7 @@ and CLI capture/DRC integrations. KiCad 7–9 exclude only that marker and retai
 all other native compatibility checks. Missing prerequisites, unexpected skips,
 failed stages and incomplete evidence fail the lane.
 
-`scripts/native_kicad_runner.py` first runs the three native timing-budget cases
+`scripts/native_kicad_runner.py` first runs the four native timing-budget cases
 in isolation, then overlaps two complete-module pytest workers with the full
 seven-stage smoke workflow. The RF verifier modules share one worker to reuse
 fixture preparation. The runner verifies the complete collected inventory and

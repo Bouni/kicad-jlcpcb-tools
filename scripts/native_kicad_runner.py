@@ -32,6 +32,8 @@ REQUIRED_BUDGETS = (
     BUDGET_MODULE + "::test_native_kicad_configure_and_save_budgets[draft]",
     BUDGET_MODULE + "::test_native_kicad_configure_and_save_budgets[approved]",
     BUDGET_MODULE + "::test_native_kicad_first_use_configure_budgets",
+    BUDGET_MODULE
+    + "::test_native_generator_reads_with_embedded_model_stay_within_interaction_budget",
 )
 
 

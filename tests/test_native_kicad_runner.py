@@ -385,13 +385,16 @@ def tiny_native_workflow(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "def test_native_kicad_first_use_configure_budgets(record_property):\n"
         " pathlib.Path(os.environ['TINY_PROOF'],'budget-first').touch()\n"
         " record_property('native_performance_samples',{'samples':[1,2,3]})\n"
+        "def test_native_generator_reads_with_embedded_model_stay_within_interaction_budget(record_property):\n"
+        " pathlib.Path(os.environ['TINY_PROOF'],'budget-generators').touch()\n"
+        " record_property('native_performance_samples',{'generator_read_seconds':0.01})\n"
     )
     (suite / "tests/test_new_native.py").write_text(
         "import json,os,pathlib,time,pytest\n"
         "@pytest.mark.native_kicad\n"
         "def test_functional():\n"
         " proof=pathlib.Path(os.environ['TINY_PROOF'])\n"
-        " assert len(list(proof.glob('budget-*')))==3\n"
+        " assert len(list(proof.glob('budget-*')))==4\n"
         " time.sleep(float(os.environ.get('TINY_FUNCTIONAL_STARTUP_DELAY','0')))\n"
         " details=json.dumps({'pid':os.getpid(),'config':os.environ['KICAD_CONFIG_HOME']})\n"
         " (proof/'functional-started.json').write_text(details)\n"
@@ -417,7 +420,7 @@ def tiny_native_workflow(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "import argparse,json,os,pathlib,signal,subprocess,sys,time\n"
         "p=argparse.ArgumentParser();p.add_argument('--output');p.add_argument('--timeout');p.add_argument('--workers');a=p.parse_args()\n"
         "assert a.workers=='2'\n"
-        "proof=pathlib.Path(os.environ['TINY_PROOF']);assert len(list(proof.glob('budget-*')))==3\n"
+        "proof=pathlib.Path(os.environ['TINY_PROOF']);assert len(list(proof.glob('budget-*')))==4\n"
         "output=pathlib.Path(a.output);output.mkdir()\n"
         "child=None\n"
         "def terminate(*args):\n"
@@ -675,10 +678,10 @@ def test_real_tiny_workflow_collects_budgets_overlaps_and_merges(
     assert completed.returncode == 0, completed.stdout + completed.stderr
     summary = json.loads((output / "orchestration/summary.json").read_text())
     assert summary["status"] == "PASS"
-    assert (summary["budget_tests"], summary["functional_tests"]) == (3, 2)
+    assert (summary["budget_tests"], summary["functional_tests"]) == (4, 2)
     assert summary["functional_workers"] == [1, 1]
     root = ET.parse(output / "pytest.xml").getroot()  # noqa: S314 - owned fixture evidence
-    assert len(list(root.iter("testcase"))) == 5
+    assert len(list(root.iter("testcase"))) == 6
     assert (
         len(
             [
@@ -687,7 +690,7 @@ def test_real_tiny_workflow_collects_budgets_overlaps_and_merges(
                 if p.get("name") == "native_performance_samples"
             ]
         )
-        == 3
+        == 4
     )
     configs = {
         json.loads((proof / (name + ".json")).read_text())["config"]
@@ -742,7 +745,7 @@ def test_scoped_native_worker_opts_in_before_initial_nested_conftest_import(
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     root = ET.parse(output / "pytest.xml").getroot()  # noqa: S314 - owned fixture evidence
-    assert len(list(root.iter("testcase"))) == 6
+    assert len(list(root.iter("testcase"))) == 7
     assert not list(root.iter("skipped"))
 
 
