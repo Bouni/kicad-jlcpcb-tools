@@ -21,6 +21,7 @@ FIXTURE_CASES = {
     "tests/test_impedance_capture_examples.py": 20,
     "tests/test_impedance_capture_optimizations.py": 1,
     "tests/test_impedance_connector_captures.py": 2,
+    "tests/test_impedance_generators_native.py": 9,
     "tests/test_impedance_metadata_native.py": 15,
     "tests/test_impedance_netclass_fixtures.py": 28,
     "tests/test_impedance_performance_native.py": 3,
