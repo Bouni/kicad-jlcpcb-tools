@@ -9,7 +9,7 @@ import pytest
 
 from .native_window_support import choose_output, modal_handler, window_ui
 from .native_wx_support import pump, wait_until
-from .test_variant_schematic_autosave import _schematic
+from .test_variant_schematic_autosave import _schematic, schematic_backup
 
 __all__ = ["window_ui"]
 pytestmark = pytest.mark.native_wx
@@ -49,7 +49,7 @@ def test_native_close_saves_assignments_and_reopened_window_can_save_again(
         written = path.read_text(encoding="utf-8")
         assert f'(property "LCSC" "{assignment}"' in written
         assert '(field (name "LCSC") (value "C999"))' in written
-        assert path.with_name(path.name + "_old").read_bytes() == original
+        assert schematic_backup(path).read_bytes() == original
         assert frame._closing
         if variants:
             assert ui.controller.closed and not ui.controller.timer.IsRunning()
@@ -92,10 +92,10 @@ def test_native_lock_dialog_controls_close_and_retry(
             assert closed is (decision != "cancel")
             if decision == "save":
                 assert '(property "LCSC" "C111"' in path.read_text(encoding="utf-8")
-                assert path.with_name(path.name + "_old").read_bytes() == original
+                assert schematic_backup(path).read_bytes() == original
             else:
                 assert path.read_bytes() == original
-                assert not path.with_name(path.name + "_old").exists()
+                assert not schematic_backup(path).exists()
             if decision == "cancel":
                 assert frame.IsEnabled() and not frame._closing
                 assert ui.controller.timer.IsRunning() and not ui.controller.closed
@@ -183,7 +183,7 @@ def test_native_forced_close_respects_lock_without_prompting(window_ui: Any) -> 
                 assert ui.dialog.Close(force=True) is True
                 show.assert_not_called()
             assert path.read_bytes() == original
-            assert not path.with_name(path.name + "_old").exists()
+            assert not schematic_backup(path).exists()
             assert ui.controller.closed and not ui.controller.timer.IsRunning()
         finally:
             lock.unlink()

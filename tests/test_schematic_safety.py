@@ -24,6 +24,7 @@ from schematic_safety import (
     get_schematic_lock_path,
     project_schematic_path,
     resolve_project_schematics,
+    schematic_backup_path,
 )
 
 
@@ -259,6 +260,61 @@ def test_atomic_write_schematic(tmp_path: Path) -> None:
         "test.kicad_sch",
         "test.kicad_sch_old",
     ]
+
+
+def test_atomic_write_schematic_backs_up_into_the_project_jlcpcb_folder(
+    tmp_path: Path,
+) -> None:
+    """With a project folder the backup mirrors the sheet's place under jlcpcb."""
+    project = tmp_path / "project"
+    sheets = project / "sheets"
+    sheets.mkdir(parents=True)
+    root = project / "board.kicad_sch"
+    child = sheets / "power.kicad_sch"
+    shared = tmp_path / "shared.kicad_sch"
+    for path in (root, child, shared):
+        path.write_text(f"original {path.name}\n", encoding="utf-8")
+
+    for path in (root, child, shared):
+        atomic_write_schematic(str(path), "new content\n", str(project))
+
+    backups = project / "jlcpcb" / "schematic-backups"
+    assert schematic_backup_path(str(root), str(project)) == str(
+        backups / "board.kicad_sch_old"
+    )
+    assert (backups / "board.kicad_sch_old").read_text(encoding="utf-8") == (
+        "original board.kicad_sch\n"
+    )
+    assert (backups / "sheets" / "power.kicad_sch_old").read_text(
+        encoding="utf-8"
+    ) == "original power.kicad_sch\n"
+    outside = Path(schematic_backup_path(str(shared), str(project)))
+    assert outside.is_relative_to(backups / "outside-project")
+    assert outside.read_text(encoding="utf-8") == "original shared.kicad_sch\n"
+    assert not list(tmp_path.glob("*_old"))
+    assert sorted(p.name for p in project.iterdir()) == [
+        "board.kicad_sch",
+        "jlcpcb",
+        "sheets",
+    ]
+    assert sorted(p.name for p in sheets.iterdir()) == ["power.kicad_sch"]
+
+
+def test_atomic_write_schematic_without_a_project_keeps_the_backup_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty project folder never sends the backup to the working directory."""
+    sheet = tmp_path / "sheets" / "board.kicad_sch"
+    sheet.parent.mkdir()
+    sheet.write_text("original\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    atomic_write_schematic(str(sheet), "new content\n", "")
+
+    assert (sheet.parent / "board.kicad_sch_old").read_text(encoding="utf-8") == (
+        "original\n"
+    )
+    assert not (tmp_path / "jlcpcb").exists()
 
 
 def test_metadata_copy_failure_is_logged_not_fatal(

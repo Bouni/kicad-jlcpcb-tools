@@ -53,6 +53,12 @@ SchematicExport = _module.SchematicExport
 SchematicLockedError = _module.SchematicLockedError
 
 
+def _backup(path: Path, project: Path) -> Path:
+    """Return where the export keeps path's pre-write backup in project."""
+    locate = _module.atomic_write_schematic.__globals__["schematic_backup_path"]
+    return Path(locate(str(path), str(project)))
+
+
 def _part(reference: str, lcsc: str, excluded: bool) -> dict[str, object]:
     """Return one explicit Default PCB row before its fixture path is attached."""
     return {
@@ -113,15 +119,14 @@ def test_shared_symbol_preserves_unsafe_assignment_while_saving_safe_symbol(
         else child_original.replace("(in_bom yes)", "(in_bom no)")
     )
     assert child.read_text(encoding="utf-8") == expected_child
-    assert (
-        child.with_name(child.name + "_old").read_text(encoding="utf-8")
-        == child_original
-    )
+    if second is None:
+        # An unchanged sheet is not rewritten, so it gets no backup
+        assert not _backup(child, tmp_path).exists()
+    else:
+        assert _backup(child, tmp_path).read_text(encoding="utf-8") == child_original
     assert _lcsc_values(root) == ["C300"]
     assert "(in_bom no)" in root.read_text(encoding="utf-8")
-    assert (
-        root.with_name(root.name + "_old").read_text(encoding="utf-8") == root_original
-    )
+    assert _backup(root, tmp_path).read_text(encoding="utf-8") == root_original
     assert not outcome.retirement_eligible
     assert outcome.diagnostics
 
@@ -148,7 +153,7 @@ def test_pinless_symbol_receives_new_assignment(
     )
 
     assert '(property "LCSC" "C100"' in path.read_text(encoding="utf-8")
-    assert path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -183,7 +188,7 @@ def test_duplicate_references_follow_distinct_native_symbol_paths(
         r"^\s*\(in_bom\s+(yes|no)\)", path.read_text(encoding="utf-8"), re.MULTILINE
     ) == ["no", "yes"]
     assert outcome.retirement_eligible
-    assert path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -237,7 +242,7 @@ def test_invalid_sheet_prevents_writes_to_every_prepared_sheet(
 
     for path, original in zip(paths, originals):
         assert path.read_text(encoding="utf-8") == original
-        assert not path.with_name(path.name + "_old").exists()
+        assert not _backup(path, tmp_path).exists()
 
 
 def _instance_block(
@@ -596,7 +601,7 @@ def test_export_persists_current_assignment_in_every_supported_alias(
     assert f'(property "{alias}" "{lcsc}"' in result
     assert result.count(f'(property "{alias}"') == 1
     assert '(property "LCSC"' not in result or alias == "LCSC"
-    assert path.with_suffix(".kicad_sch_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -746,7 +751,7 @@ def test_export_inserts_lcsc_and_replaces_backup_on_repeat(
     )
     original = _schematic(version, "yes", ("RV2",)).replace(lcsc_property, "")
     path = tmp_path / "board.kicad_sch"
-    backup = tmp_path / "board.kicad_sch_old"
+    backup = _backup(tmp_path / "board.kicad_sch", tmp_path)
     path.write_text(original, encoding="utf-8")
     parts = [_part("RV2", "C102", True)]
 
@@ -763,6 +768,33 @@ def test_export_inserts_lcsc_and_replaces_backup_on_repeat(
     assert backup.read_text(encoding="utf-8") == first
     assert re.findall(r'\(property\s+"LCSC"\s+"([^"]*)"', second) == ["C103"]
     assert re.findall(r"^\s*\(in_bom\s+(yes|no)\)", second, re.MULTILINE) == ["yes"]
+
+
+@pytest.mark.parametrize(
+    "version",
+    [7, 8],
+    ids=["kicad7", "kicad8+"],
+)
+def test_export_leaves_unchanged_sheets_and_their_backups_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A save that changes nothing in a sheet neither rewrites nor backs it up."""
+    path = tmp_path / "board.kicad_sch"
+    backup = _backup(path, tmp_path)
+    path.write_text(_schematic(version, "yes", ("RV2",)), encoding="utf-8")
+    parts = [_part("RV2", "C102", True)]
+
+    _load_schematic(tmp_path, monkeypatch, version, [path], parts)
+    saved = path.read_text(encoding="utf-8")
+    first_backup = backup.read_bytes()
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+
+    _load_schematic(tmp_path, monkeypatch, version, [path], parts)
+
+    assert path.read_text(encoding="utf-8") == saved
+    assert path.stat().st_mtime == 1_000_000_000
+    assert backup.read_bytes() == first_backup
+    assert not list(tmp_path.glob("*_old"))
 
 
 @pytest.mark.parametrize(
@@ -1161,7 +1193,7 @@ def test_export_writes_nothing_while_the_schematic_is_locked(
     with pytest.raises(SchematicLockedError, match="locked by alice@mac") as raised:
         _load_schematic(tmp_path, monkeypatch, version, [path], parts)
     assert path.read_text(encoding="utf-8") == original
-    assert not (tmp_path / "child.kicad_sch_old").exists()
+    assert not _backup(tmp_path / "child.kicad_sch", tmp_path).exists()
 
     approved = [locked for locked, _info in raised.value.locks]
     _load_schematic(
@@ -1237,7 +1269,7 @@ def test_export_ignores_a_symbol_field_named_sheetfile(
     assert '(property "Sheetfile" "notes.kicad_sch"' in result
     if target_exists:
         assert notes.read_text(encoding="utf-8") == notes_text
-        assert not (tmp_path / "notes.kicad_sch_old").exists()
+        assert not _backup(tmp_path / "notes.kicad_sch", tmp_path).exists()
 
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
@@ -1333,7 +1365,7 @@ def test_export_comments_do_not_hide_child_locks_or_create_sheets(
     assert approved == [str(child)]
     assert root.read_text(encoding="utf-8") == root_text
     assert child.read_text(encoding="utf-8") == child_text
-    assert not list(tmp_path.glob("*_old"))
+    assert not list(tmp_path.rglob("*_old"))
 
     _load_schematic(
         tmp_path, monkeypatch, version, [root], parts, approved_locks=approved
@@ -1344,10 +1376,8 @@ def test_export_comments_do_not_hide_child_locks_or_create_sheets(
     written = root.read_text(encoding="utf-8")
     assert comment in written
     assert f'(property "Sheetfile" "{child.name}"' in written
-    assert root.with_name(root.name + "_old").read_text(encoding="utf-8") == root_text
-    assert (
-        child.with_name(child.name + "_old").read_text(encoding="utf-8") == child_text
-    )
+    assert _backup(root, tmp_path).read_text(encoding="utf-8") == root_text
+    assert _backup(child, tmp_path).read_text(encoding="utf-8") == child_text
     assert not (tmp_path / "missing.kicad_sch").exists()
 
 
@@ -1381,9 +1411,9 @@ def test_export_finds_the_lock_beside_a_symlinked_schematic(
     assert alias.is_symlink()
     result = target.read_text(encoding="utf-8")
     assert re.findall(r'\(property\s+"LCSC"\s+"([^"]*)"', result) == ["C101"]
-    backup = target.parent / "real.kicad_sch_old"
+    backup = _backup(target, tmp_path)
     assert backup.read_text(encoding="utf-8") == original
-    assert not (tmp_path / "child.kicad_sch_old").exists()
+    assert not _backup(tmp_path / "child.kicad_sch", tmp_path).exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -1413,7 +1443,7 @@ def test_export_checks_every_name_of_a_shared_schematic(
     result = target.read_text(encoding="utf-8")
     assert re.findall(r'\(property\s+"LCSC"\s+"([^"]*)"', result) == ["C101"]
     # Written once: the backup holds the original, not an already exported copy.
-    backup = tmp_path / "real.kicad_sch_old"
+    backup = _backup(tmp_path / "real.kicad_sch", tmp_path)
     assert backup.read_text(encoding="utf-8") == original
 
 
@@ -1502,7 +1532,10 @@ def test_export_writes_every_hard_linked_name(
 
     assert _lcsc_values(child) == ["C110"]
     assert _lcsc_values(twin) == ["C110"]
-    for backup in (tmp_path / "child.kicad_sch_old", tmp_path / "twin.kicad_sch_old"):
+    for backup in (
+        _backup(tmp_path / "child.kicad_sch", tmp_path),
+        _backup(tmp_path / "twin.kicad_sch", tmp_path),
+    ):
         assert backup.read_text(encoding="utf-8") == child_text
 
 
@@ -1528,7 +1561,10 @@ def test_export_writes_a_case_aliased_sheet_once(
     )
 
     assert _lcsc_values(child) == ["C110"]
-    assert (tmp_path / "child.kicad_sch_old").read_text(encoding="utf-8") == child_text
+    assert (
+        _backup(tmp_path / "child.kicad_sch", tmp_path).read_text(encoding="utf-8")
+        == child_text
+    )
 
 
 def _directory_aliases(tmp_path: Path, version: int) -> tuple[Path, Path, str]:
@@ -1639,7 +1675,7 @@ def test_export_checks_the_lock_of_the_project_schematic_that_is_not_a_root(
     )
     assert _lcsc_values(power) == ["C113"]
     assert board.read_text(encoding="utf-8") == board_text
-    assert not (tmp_path / "child.kicad_sch_old").exists()
+    assert not _backup(tmp_path / "child.kicad_sch", tmp_path).exists()
 
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
@@ -1711,7 +1747,7 @@ def test_export_writes_every_name_when_files_have_no_identity(
     _load_schematic(tmp_path, monkeypatch, version, [target, alias], parts)
 
     assert _lcsc_values(target) == ["C101"]
-    assert _lcsc_values(tmp_path / "real.kicad_sch_old") == ["C101"]
+    assert _lcsc_values(_backup(tmp_path / "real.kicad_sch", tmp_path)) == ["C101"]
 
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
@@ -1778,7 +1814,7 @@ def test_missing_assignment_preserves_and_explicit_empty_clears(
         assert any("fp-one" in item for item in outcome.advisory)
     else:
         assert outcome.saved == ("fp-one",)
-    assert path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -1832,7 +1868,7 @@ def test_invalid_and_conflicting_assignments_report_each_footprint_and_save_safe
     assert not outcome.retirement_eligible
     for index in range(3):
         assert any(f"fp-{index}" in item for item in outcome.diagnostics)
-    assert path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -1873,9 +1909,51 @@ def test_copied_sheets_with_same_symbol_uuid_receive_independent_assignments(
     assert "(in_bom yes)" in second.read_text(encoding="utf-8")
     assert outcome.retirement_eligible
     for path in (first, second):
-        assert (
-            path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
-        )
+        assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_blocked_backup_folder_stops_the_export_before_any_sheet_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """Every backup folder is made before the first sheet is written."""
+    root = tmp_path / "board.kicad_sch"
+    first = tmp_path / "first.kicad_sch"
+    second = tmp_path / "sheets" / "second.kicad_sch"
+    second.parent.mkdir()
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    first.write_text(original, encoding="utf-8")
+    second.write_text(original, encoding="utf-8")
+    root_text = (
+        '(kicad_sch\n  (uuid "root")\n'
+        + _sheet(version, first.name, "sheet-first")
+        + _sheet(version, "sheets/second.kicad_sch", "sheet-second")
+        + ")\n"
+    )
+    root.write_text(root_text, encoding="utf-8")
+    blocker = _backup(second, tmp_path).parent
+    blocker.parent.mkdir(parents=True)
+    blocker.write_text("A file where a backup folder is required", encoding="utf-8")
+    rows = [
+        {
+            **_part("R1", "C100", True),
+            "component_id": "fp-first",
+            "schematic_path": "/root/sheet-first/symbol-R1",
+        },
+        {
+            **_part("R1", "C200", False),
+            "component_id": "fp-second",
+            "schematic_path": "/root/sheet-second/symbol-R1",
+        },
+    ]
+
+    with pytest.raises(OSError):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    assert root.read_text(encoding="utf-8") == root_text
+    for path in (first, second):
+        assert path.read_text(encoding="utf-8") == original
+    assert not _backup(first, tmp_path).exists()
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -1944,7 +2022,7 @@ def test_multi_unit_component_and_safe_single_unit_sibling_save(
     assert outcome.saved == ("fp-dual", "fp-resistor")
     assert outcome.retirement_eligible
     assert not outcome.diagnostics
-    assert path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 8])
@@ -1985,7 +2063,8 @@ def test_case_aliased_shared_sheet_requires_consensus_before_either_field_change
     assert not outcome.saved and not outcome.bom_saved
     for footprint in ("fp-first", "fp-second"):
         assert any(footprint in item for item in outcome.diagnostics)
-    assert child.with_name(child.name + "_old").read_text(encoding="utf-8") == original
+    # Nothing in the sheet changes, so it is neither rewritten nor backed up
+    assert not _backup(child, tmp_path).exists()
 
 
 # KiCad 9.0 SCH_SHEET_PATH::PathAsString skips the real root UUID. KiCad 10's
@@ -2012,7 +2091,7 @@ def test_legacy_rootless_flat_path_updates_linked_symbol_despite_annotation_drif
     assert outcome.saved == ("fp-legacy",)
     assert outcome.bom_saved == ("fp-legacy",)
     assert outcome.retirement_eligible
-    assert path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(path, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 9, 10])
@@ -2076,7 +2155,12 @@ def test_rootless_reused_sheet_links_require_independent_field_consensus(
         assert set(outcome.bom_saved) == {"fp-first", "fp-second"}
     else:
         assert outcome.diagnostics
-    assert child.with_name(child.name + "_old").read_text(encoding="utf-8") == original
+    if state == "missing":
+        # Nothing in the sheet changes, so it is neither rewritten nor backed up
+        assert child.read_text(encoding="utf-8") == original
+        assert not _backup(child, tmp_path).exists()
+    else:
+        assert _backup(child, tmp_path).read_text(encoding="utf-8") == original
 
 
 @pytest.mark.parametrize("version", [7, 9, 10])
@@ -2156,6 +2240,4 @@ def test_ambiguous_rootless_link_across_roots_preserves_but_rooted_links_save(
     assert "(in_bom yes)" in paths[1].read_text(encoding="utf-8")
     assert resolved.retirement_eligible
     for path, original in zip(paths, originals):
-        assert (
-            path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
-        )
+        assert _backup(path, tmp_path).read_text(encoding="utf-8") == original

@@ -233,8 +233,12 @@ the plugin also keeps a permanent zip at
 `jlcpcb/schematics-before-plugin-attributes.zip` so you can restore the previous
 sheets if needed.
 
-The plugin uses the project's associated schematics and preserves an `_old`
-backup for each file it writes. Projects without an associated schematic close
+The plugin uses the project's associated schematics and writes only the sheets
+whose assignments changed. Before replacing a sheet it keeps its previous
+version as an `_old` backup under `jlcpcb/schematic-backups`, laid out like the
+project's own folders. Earlier versions kept that backup beside each sheet; the
+plugin no longer updates those `<sheet>.kicad_sch_old` files, so you can delete
+them. Projects without an associated schematic close
 without writing one. If a schematic is locked, the default **Cancel** keeps the
 plugin open so you can close Schematic Editor and retry. **Save Anyway** approves
 only the listed locks; **Close without saving** leaves the schematic unchanged.

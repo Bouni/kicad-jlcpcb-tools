@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from tests.test_schematic_components import _library, _records, _sheet, _symbol, _write
-from tests.test_schematicexport import SchematicExport, _module
+from tests.test_schematicexport import SchematicExport, _backup, _module
 
 
 def _row(
@@ -77,7 +77,7 @@ def test_one_footprint_updates_every_placed_unit_and_reports_it_once(
     assert outcome.bom_saved == ("fp",)
     assert outcome.retirement_eligible
     assert not outcome.diagnostics
-    assert root.with_name(root.name + "_old").read_text(encoding="utf-8") == original
+    assert _backup(root, tmp_path).read_text(encoding="utf-8") == original
 
 
 def test_only_actually_placed_units_need_a_footprint_contribution(

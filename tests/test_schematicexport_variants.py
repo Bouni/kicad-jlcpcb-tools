@@ -137,8 +137,12 @@ def source(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SimpleNam
             _read_board=board.read,
             _legacy_board=lambda: None,
         )
+        locate = loaded["schematicexport"].atomic_write_schematic.__globals__[
+            "schematic_backup_path"
+        ]
         yield SimpleNamespace(
             exporter=loaded["schematicexport"].SchematicExport(parent),
+            backup=lambda path: Path(locate(str(path), str(tmp_path))),
             capture=loaded["schematic_snapshot"].capture_board,
             store=store,
             board=board,
@@ -166,7 +170,8 @@ def test_invalid_sources_preserve_every_original_and_backup(
     source: SimpleNamespace, invalid: str
 ) -> None:
     """Validate explicit contracts and variants before reading or writing files."""
-    backups = [path.with_name(path.name + "_old") for path in source.paths]
+    backups = [source.backup(path) for path in source.paths]
+    backups[0].parent.mkdir(parents=True)
     backups[0].write_bytes(b"retained backup")
     parts = [_part("R1"), _part("R2")]
     arguments: dict[str, Any] = {"parts": parts}
@@ -208,9 +213,7 @@ def test_default_source_is_captured_once_for_all_files(
         written = path.read_text(encoding="utf-8")
         assert '(property "LCSC" "C123"' in written
         assert "C999" not in written and "C456" not in written
-        assert (
-            path.with_name(path.name + "_old").read_text(encoding="utf-8") == original
-        )
+        assert source.backup(path).read_text(encoding="utf-8") == original
 
 
 def test_explicit_snapshot_is_detached_from_later_board_edits(
@@ -353,4 +356,4 @@ def test_export_rejects_replaced_board_before_native_read_or_file_write(
     assert source.board.reads == 0
     for path, original in zip(source.paths, source.originals):
         assert path.read_text(encoding="utf-8") == original
-        assert not path.with_name(path.name + "_old").exists()
+        assert not source.backup(path).exists()

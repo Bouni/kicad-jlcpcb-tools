@@ -101,13 +101,20 @@ def test_export_replacements_clears_and_repeated_saves_preserve_bytes(
     path = tmp_path / "board.kicad_sch"
     original = _document(endings, bom=bom, final=final).encode("utf-8")
     path.write_bytes(original)
+    backup = Path(
+        modules["schematic_safety"].schematic_backup_path(str(path), str(tmp_path))
+    )
     previous = original
+    backed_up = None
     for value in ("C200", "C200", "", ""):
         expected = original.replace(b'"C100"', f'"{value}"'.encode()).replace(
             b"(in_bom yes)", b"(in_bom no)"
         )
+        # A repeat save changes nothing, so it keeps the earlier backup
+        if expected != previous:
+            backed_up = previous
         _exporter(modules, tmp_path).load_schematic([str(path)], parts=[_row(value)])
-        assert path.with_name(path.name + "_old").read_bytes() == previous
+        assert backup.read_bytes() == backed_up
         assert path.read_bytes() == expected
         index = modules["schematic_links"].SchematicIndex.from_paths([str(path)])
         assert index.resolve("/root/symbol").lcsc == value

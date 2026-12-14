@@ -12,7 +12,11 @@ import pytest
 
 from .native_window_support import _SelectableFootprint, focus, modal_handler, window_ui
 from .test_schematic_autosave_native import associated_schematic
-from .test_variant_schematic_autosave import SCHEMATIC_ROOT, _schematic_symbol
+from .test_variant_schematic_autosave import (
+    SCHEMATIC_ROOT,
+    _schematic_symbol,
+    schematic_backup,
+)
 
 __all__ = ["window_ui"]
 pytestmark = pytest.mark.native_wx
@@ -89,9 +93,9 @@ def test_complete_autosave_archives_legacy_rows_and_reopen_does_not_recreate_tab
         exporter = import_module(ui.mainwindow.__package__ + ".schematicexport")
         write = exporter.atomic_write_schematic
 
-        def checked_write(target: str, content: str) -> None:
+        def checked_write(target: str, content: str, *args: Any) -> None:
             assert has_legacy(dbfile) is first
-            write(target, content)
+            write(target, content, *args)
 
         with patch.object(
             exporter, "atomic_write_schematic", side_effect=checked_write
@@ -126,17 +130,26 @@ def test_skipped_canceled_and_incomplete_saves_keep_legacy_assignments(
     """A close decision or an earlier written sheet cannot authorize retirement."""
     dbfile = seed_project(window_ui, variants)
     path = associated_schematic(window_ui)
-    original = path.read_bytes()
     safety = import_module(window_ui.mainwindow.__package__ + ".schematic_safety")
     lock = Path(safety.get_schematic_lock_path(str(path)))
     second = window_ui.path / "second.kicad_sch"
     if outcome in ("cancel", "discard"):
         lock.write_text('{"username": "test", "hostname": "local"}')
     elif outcome == "partial":
+        # The second sheet holds a peer whose assignment changes, so the export
+        # really writes it; an unchanged sheet would be skipped.
+        second_root = "00000000-0000-0000-0000-000000000002"
+        peer_uuid = "20000000-0000-0000-0000-000000000001"
+        peer = _SelectableFootprint(window_ui.board, "component-2", "R2")
+        peer.SetField("LCSC", "C444")
+        peer.schematic_path = f"/{second_root}/{peer_uuid}"
+        window_ui.board.parts.append(peer)
         second.write_text(
-            original.decode("utf-8").replace(
-                SCHEMATIC_ROOT, "00000000-0000-0000-0000-000000000002"
-            ),
+            (
+                f'(kicad_sch\n  (uuid "{SCHEMATIC_ROOT}")\n'
+                + _schematic_symbol("R2", peer_uuid)
+                + ")\n"
+            ).replace(SCHEMATIC_ROOT, second_root),
             encoding="utf-8",
         )
     second_original = second.read_bytes() if second.exists() else None
@@ -146,11 +159,11 @@ def test_skipped_canceled_and_incomplete_saves_keep_legacy_assignments(
         write = exporter.atomic_write_schematic
         written = []
 
-        def fail_write(target: str, content: str) -> None:
+        def fail_write(target: str, content: str, *args: Any) -> None:
             assert has_legacy(dbfile)
             if outcome == "write" or (outcome == "partial" and written):
                 raise OSError("injected schematic write failure")
-            write(target, content)
+            write(target, content, *args)
             written.append(target)
 
         def answer(dialog: Any) -> None:
@@ -241,11 +254,11 @@ def test_failed_pre_write_backup_retires_assignments_only_after_explicit_save(
                     assert len(dialogs) == 1
             if decision == "save":
                 assert '(property "LCSC" "C222"' in path.read_text(encoding="utf-8")
-                assert path.with_name(path.name + "_old").read_bytes() == original
+                assert schematic_backup(path).read_bytes() == original
                 assert not has_legacy(dbfile)
             else:
                 assert path.read_bytes() == original
-                assert not path.with_name(path.name + "_old").exists()
+                assert not schematic_backup(path).exists()
                 assert has_legacy(dbfile)
                 with closing(sqlite3.connect(dbfile)) as connection:
                     assert connection.execute("SELECT * FROM part_info").fetchall() == (
@@ -321,11 +334,11 @@ def test_approved_lock_retry_with_failed_backup_requires_its_own_save_decision(
             assert backup_attempts == [(), [str(path)]]
             if decision == "save":
                 assert '(property "LCSC" "C222"' in path.read_text(encoding="utf-8")
-                assert path.with_name(path.name + "_old").read_bytes() == original
+                assert schematic_backup(path).read_bytes() == original
                 assert not has_legacy(dbfile)
             else:
                 assert path.read_bytes() == original
-                assert not path.with_name(path.name + "_old").exists()
+                assert not schematic_backup(path).exists()
                 assert has_legacy(dbfile)
                 with closing(sqlite3.connect(dbfile)) as connection:
                     assert connection.execute("SELECT * FROM part_info").fetchall() == (
