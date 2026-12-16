@@ -816,6 +816,37 @@ def test_report_write_failure_does_not_turn_completed_save_into_failure(
         assert all(diagnostic in message for diagnostic in diagnostics)
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+def test_old_sheet_pos_advice_is_visible_without_failing_close(
+    mainwindow_module: tuple[Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    interactive: bool,
+) -> None:
+    """Pending POS on an older sheet survives forced close and clears after retry."""
+    wx = mainwindow_module[1]
+    message = "POS was not saved. Save power.kicad_sch in KiCad 10 and retry."
+    outcome = SimpleNamespace(
+        retirement_eligible=True, diagnostics=(), pos_advisories=(message,)
+    )
+    window, _exporter = _export(
+        mainwindow_module,
+        monkeypatch,
+        tmp_path,
+        load_results=(outcome,),
+        interactive=interactive,
+    )
+    report = tmp_path / "jlcpcb" / "schematic-save-report.txt"
+    assert window.save_result is True
+    assert report.exists() and message in report.read_text(encoding="utf-8")
+    assert wx.GenericMessageDialog.call_count == int(interactive)
+    if interactive:
+        assert message in wx.GenericMessageDialog.call_args.args[1]
+    _export(mainwindow_module, monkeypatch, tmp_path)
+    assert not report.exists()
+    assert wx.GenericMessageDialog.call_count == int(interactive)
+
+
 @pytest.mark.parametrize("note", ["information", "advisory"])
 def test_routine_and_nonblocking_preservation_notes_do_not_create_close_warning(
     mainwindow_module: tuple[Any, Any],

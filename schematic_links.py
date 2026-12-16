@@ -13,6 +13,10 @@ from .schematic_fields import _arguments, _children, _Form, _forms
 
 TargetKey = tuple[str, str]
 
+# KiCad 10.0.0's SEXPR_SCHEMATIC_FILE_VERSION in eeschema/sch_file_versions.h.
+# Running a newer editor does not upgrade an older sheet on disk.
+_KICAD_10_SCHEMATIC_VERSION = 20260306
+
 
 @dataclass(frozen=True)
 class SymbolTarget:
@@ -27,6 +31,7 @@ class SymbolTarget:
     in_bom: Optional[bool]  # noqa: UP045
     multi_unit: bool = False
     instance_paths: tuple[str, ...] = ()
+    supports_pos: bool = False
 
     @property
     def key(self) -> TargetKey:
@@ -272,6 +277,13 @@ def _parse(text: str, file_path: str) -> _Document:
     if len(roots) != 1 or roots[0].name != "kicad_sch":
         raise ValueError(f"Expected one complete kicad_sch document: {file_path}")
     children = tuple(_children(text, roots[0]))
+    version = _single_argument(text, children, "version")
+    can_add_pos = (
+        len(version) == 8
+        and version.isascii()
+        and version.isdecimal()
+        and int(version) >= _KICAD_10_SCHEMATIC_VERSION
+    )
     root_uuid = _single_argument(text, children, "uuid")
     if not root_uuid:
         raise ValueError(f"Schematic root UUID is absent or ambiguous: {file_path}")
@@ -308,6 +320,8 @@ def _parse(text: str, file_path: str) -> _Document:
                     lcsc,
                     {"yes": True, "no": False}.get(bom),
                     _placed_library_name(text, members) in multi_unit,
+                    supports_pos=can_add_pos
+                    or any(member.name == "in_pos_files" for member in members),
                 )
             )
             details.append(_symbol_details(text, members, counts))

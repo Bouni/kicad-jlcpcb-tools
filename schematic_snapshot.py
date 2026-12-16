@@ -25,6 +25,8 @@ class FootprintAssignment:
     assignment: ResolvedAssignment
     lcsc: str
     exclude_from_bom: bool
+    # Legacy explicit rows may lack POS. Absence must not clear an exclusion.
+    exclude_from_pos: Optional[bool] = None  # noqa: UP045
 
     @property
     def value(self) -> Optional[str]:
@@ -52,12 +54,17 @@ class DefaultSchematicSnapshot:
                 raise ValueError("Default snapshot requires unique footprint UUIDs")
             if type(part.exclude_from_bom) is not bool:
                 raise ValueError("Default snapshot requires boolean BOM states")
+            if (
+                part.exclude_from_pos is not None
+                and type(part.exclude_from_pos) is not bool
+            ):
+                raise ValueError("Default snapshot requires boolean POS states")
             identities.add(part.component_id)
         object.__setattr__(self, "parts", parts)
 
 
 def capture_board(snapshot: BoardSnapshot) -> DefaultSchematicSnapshot:
-    """Take each footprint's Default assignment, UUID, link and BOM flag.
+    """Take each footprint's Default assignment, UUID, link and BOM/POS flags.
 
     A footprint holding two fields of one name is refused: which of them
     the schematic should receive is ambiguous.
@@ -74,6 +81,7 @@ def capture_board(snapshot: BoardSnapshot) -> DefaultSchematicSnapshot:
                 component.schematic_path,
                 *default_assignment(component),
                 component.default.exclude_from_bom,
+                component.default.exclude_from_pos,
             )
         )
     return DefaultSchematicSnapshot(tuple(parts))
@@ -129,6 +137,7 @@ def capture_rows(parts: Iterable[Mapping[str, Any]]) -> DefaultSchematicSnapshot
                 assignment,
                 lcsc,
                 part["exclude_from_bom"],
+                part.get("exclude_from_pos"),
             )
         )
     return DefaultSchematicSnapshot(tuple(records))
