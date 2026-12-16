@@ -17,24 +17,3 @@ def test_a_row_shows_the_exclusions_it_is_given() -> None:
             "excluded" if bom else "included",
             "excluded" if pos else "included",
         )
-
-
-def test_a_flag_given_as_none_keeps_its_icon() -> None:
-    """A toggle that knows only the flag it wrote leaves the other column alone."""
-    model = PartListDataModel(scale_factor=1.0)
-    model.bom_pos_icons = ["included", "excluded"]
-    model.AddEntry(_row("R1"))
-    (row,) = model.data
-    columns = model.columns
-    model.set_bom_pos(row, exclude_from_bom=False, exclude_from_pos=True)
-
-    model.set_bom_pos(row, exclude_from_bom=True, exclude_from_pos=None)
-    assert (row[columns["BOM_COL"]], row[columns["POS_COL"]]) == (
-        "excluded",
-        "excluded",
-    )
-    model.set_bom_pos(row, exclude_from_bom=None, exclude_from_pos=False)
-    assert (row[columns["BOM_COL"]], row[columns["POS_COL"]]) == (
-        "excluded",
-        "included",
-    )

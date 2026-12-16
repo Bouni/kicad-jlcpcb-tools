@@ -166,6 +166,39 @@ def test_opening_fills_the_rest_and_names_parts_sharing_a_uuid(
     ]
 
 
+def test_opening_fills_the_rest_and_names_a_reference_two_parts_share(
+    app: SimpleNamespace,
+) -> None:
+    """Two footprints are R1; the empty one is not filled, and the log names R1.
+
+    The other R1 holds a number and is out of the BOM. Neither is the empty
+    one's, so neither stops the log naming it.
+    """
+    session = app.session(
+        _resistor(
+            app, "R1", uuid="first", fields={"LCSC": "C1"}, exclude_from_bom=True
+        ),
+        _resistor(app, "R1", uuid="second"),
+        _resistor(app, "R3"),
+        catalog=app.Catalog(LISTED, {TEN_K: "C25804"}),
+    )
+
+    outcome = session.fill_empty_assignments()
+
+    assert outcome.references == ["R3"]
+    first, second = session.backend.snapshot().by_reference("R1")
+    assert first.default.fields["LCSC"].text == "C1"
+    assert "LCSC" not in second.default.fields
+    assert lcsc(session, "R3") == "C25804"
+    assert [message.text for message in outcome.messages] == [
+        "Skipped R1: it shares its reference with another footprint, "
+        "so it can't be told apart from it for certain.",
+        "Filled 1 empty LCSC assignment(s) from part preferences. To disable, "
+        "clear 'Parts preferences fill in empty LCSC assignments' in Settings > "
+        "Part preferences.",
+    ]
+
+
 @pytest.mark.parametrize("problem", ["board", "preferences"])
 def test_opening_reports_what_stopped_the_fill(
     app: SimpleNamespace, problem: str

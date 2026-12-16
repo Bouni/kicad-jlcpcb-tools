@@ -2748,8 +2748,7 @@ class JLCPCBTools(wx.Frame):
         self._log_messages(outcome.messages)
         if not outcome.ok:
             return
-        # The rows show the flags the board now holds, as the outcome gives them;
-        # one it leaves as None keeps its icon.
+        # The rows show the flags the board now holds, as the outcome gives them.
         updates = {update.reference: update for update in outcome.updates}
         for item, reference in zip(selections, references):
             if (update := updates.get(reference)) is not None:

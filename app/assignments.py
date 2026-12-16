@@ -3,8 +3,8 @@
 Each operation reads the board when it starts, writes one batch, and
 returns an ``Outcome``: the rows it changed with the facts to show for
 them, and the lines for the user's log. A failed outcome changed nothing on
-the board; a notice has said why. A footprint that shares its UUID with
-another is left out of each, and its line names it.
+the board; a notice has said why. A footprint that shares its UUID or its
+reference with another is left out of each, and its line names it.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..board_parts import find_component, find_components, library_item_name, value_text
 from ..derive_params import params_for_part
-from ..kicad_backend import BoardChanged, ComponentEdit, ComponentRecord, default_edit
+from ..kicad_backend import (
+    BoardChanged,
+    BoardSnapshot,
+    ComponentEdit,
+    ComponentRecord,
+    default_edit,
+)
 from ..lcsc import Lcsc, is_lcsc_part, normalize_lcsc
 from ..part_assignments import is_assignment_alias
 from .notify import Message
@@ -30,8 +36,8 @@ class PartUpdate:
 
     An assignment gives the number and the catalog's type, stock and
     parameters, with ``part``, the row as the store now reads it with its
-    supplier facts. An exclusion change gives the flags as the board now
-    holds them; one it leaves as None keeps what the row shows. ``repeated`` names the assignment fields the footprint holds
+    supplier facts. An exclusion change gives the two flags as the board now
+    holds them. ``repeated`` names the assignment fields the footprint holds
     more than once, in its order; every field of those names now holds the
     row's number, or is empty after a clear.
     """
@@ -97,27 +103,36 @@ def _repeated_note(update: PartUpdate, holds: str) -> Message:
 
 
 def _editable(
+    board: BoardSnapshot,
     targets: Iterable[tuple[str, ComponentRecord]],
 ) -> tuple[list[tuple[str, ComponentRecord]], list[Message]]:
-    """Set aside the footprints that share a UUID, with a line naming each.
+    """Set aside the footprints an action can't be sure of, with a line naming each.
 
     KiCad tells footprints apart by UUID. Two that share one are keyed by
-    their places on the board, so the backend writes no edit to either; an
-    action edits the rest. Return the rest, in order, and the lines.
+    their places on the board, so the backend writes no edit to either. An
+    action names footprints by reference, so one whose reference another
+    footprint shares can't be told from it either. An action edits the
+    rest. Return the rest, in order, and one line for each reference set
+    aside.
     """
     kept = []
-    skipped = []
+    skipped: dict[str, Message] = {}
     for reference, component in targets:
         if component.uuid_count > 1:
-            skipped.append(
-                Message.warning(
-                    f"Skipped {reference}: it shares its UUID with another "
-                    "footprint, so it can't be told apart from it for certain."
-                )
-            )
+            shared = "UUID"
+        elif len(board.by_reference(reference)) > 1:
+            shared = "reference"
         else:
             kept.append((reference, component))
-    return kept, skipped
+            continue
+        skipped.setdefault(
+            reference,
+            Message.warning(
+                f"Skipped {reference}: it shares its {shared} with another "
+                "footprint, so it can't be told apart from it for certain."
+            ),
+        )
+    return kept, list(skipped.values())
 
 
 def assignment_edit(component: ComponentRecord, lcsc: str) -> ComponentEdit:
@@ -163,9 +178,12 @@ class Assignments:
             session.report(error)
             return None
         return _editable(
-            (reference, footprint)
-            for reference in references
-            if (footprint := find_component(board, reference)) is not None
+            board,
+            (
+                (reference, footprint)
+                for reference in references
+                if (footprint := find_component(board, reference)) is not None
+            ),
         )
 
     def assign(
@@ -206,7 +224,7 @@ class Assignments:
                 )
             else:
                 parts[reference] = part
-        kept, skipped = _editable(find_components(board, parts).items())
+        kept, skipped = _editable(board, find_components(board, parts).items())
         messages.extend(skipped)
         footprints = dict(kept)
         if not footprints:
@@ -349,19 +367,11 @@ class Assignments:
         )
 
     def toggle(self, references: Sequence[str], *, bom: bool, pos: bool) -> Outcome:
-        """Flip the BOM exclusion, the position exclusion, or both, by reference.
-
-        Each update gives both flags as the board now holds them. A reference
-        that more than one footprint holds is edited on the first, as a lookup
-        by reference finds it, yet each of those footprints has a row of its
-        own; its update gives only the flags the toggle wrote, so no row takes
-        another footprint's flag that the toggle left alone.
-        """
+        """Flip the BOM exclusion, the position exclusion, or both, by reference."""
         session = self.session
         if (found := self._find(references)) is None:
             return Outcome(False)
         targets, skipped = found
-        board = session.board
         updates = []
         edits = []
         for reference, footprint in targets:
@@ -372,20 +382,15 @@ class Assignments:
             if pos:
                 flags["exclude_from_pos"] = not state.exclude_from_pos
             edits.append(default_edit(footprint, flags=tuple(flags.items())))
-            shown = (
-                flags
-                if board is not None and len(board.by_reference(reference)) > 1
-                else {
-                    "exclude_from_bom": state.exclude_from_bom,
-                    "exclude_from_pos": state.exclude_from_pos,
-                    **flags,
-                }
-            )
             updates.append(
                 PartUpdate(
                     reference,
-                    exclude_from_bom=shown.get("exclude_from_bom"),
-                    exclude_from_pos=shown.get("exclude_from_pos"),
+                    exclude_from_bom=flags.get(
+                        "exclude_from_bom", state.exclude_from_bom
+                    ),
+                    exclude_from_pos=flags.get(
+                        "exclude_from_pos", state.exclude_from_pos
+                    ),
                 )
             )
         if not edits or not session.apply("change assembly exclusions", edits):

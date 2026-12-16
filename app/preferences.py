@@ -114,8 +114,10 @@ class Preferences:
         """Fill every truly empty assignment from part preferences, once on opening.
 
         A part is filled only when it has a footprint and a value, is placed
-        and in the BOM, and no assignment field holds any text. ``skip``
-        names footprints, by UUID, that legacy recovery still holds back.
+        and in the BOM, and no assignment field holds any text. One whose
+        UUID or reference another footprint shares is left out and named, as
+        every assignment leaves it. ``skip`` names footprints, by UUID, that
+        legacy recovery still holds back.
         """
         session = self.session
         if session.store is None:
@@ -126,31 +128,37 @@ class Preferences:
         try:
             board = session.read_board()
             for part in session.store.rows(board):
-                if part["lcsc"] or not part["footprint"] or not part["value"]:
-                    continue
-                footprint = find_component(board, part["reference"])
+                # Each row holds its own footprint's facts, whatever its reference.
                 if (
-                    footprint is None
-                    or footprint.uuid in skip
-                    or footprint.default.exclude_from_bom
-                    or footprint.default.exclude_from_pos
-                    or footprint.default.dnp
+                    part["lcsc"]
+                    or not part["footprint"]
+                    or not part["value"]
+                    or part["exclude_from_bom"]
+                    or part["exclude_from_pos"]
+                    or part["is_dnp"]
                 ):
+                    continue
+                reference = part["reference"]
+                footprint = find_component(board, reference)
+                if footprint is None or footprint.uuid in skip:
                     continue
                 key = (part["footprint"], part["value"])
                 if key not in remembered:
                     remembered[key] = session.catalog.part_preference(*key)
                 if lcsc := remembered[key]:
-                    if occupied := occupied_assignment(footprint):
+                    # assign() leaves out and names a reference that more than
+                    # one footprint holds, whichever of them this row is.
+                    repeated = len(board.by_reference(reference)) > 1
+                    if not repeated and (occupied := occupied_assignment(footprint)):
                         name, text = occupied
                         messages.append(
                             Message.info(
-                                f"Skipped part preference for {part['reference']}: "
+                                f"Skipped part preference for {reference}: "
                                 f"field {name!r} already contains {text!r}."
                             )
                         )
                     else:
-                        assignments[part["reference"]] = lcsc
+                        assignments[reference] = lcsc
             if not assignments:
                 return Outcome(False, messages=tuple(messages))
             outcome = session.assignments.assign(assignments)

@@ -139,21 +139,6 @@ def test_numbers_that_name_no_part_and_references_gone_are_skipped(
     assert not session.assign({"R2": "C1"}).ok
 
 
-def test_a_repeated_reference_assigns_the_first_footprint_in_board_order(
-    app: SimpleNamespace,
-) -> None:
-    """KiCad's own lookup by reference finds the first."""
-    first = app.fake.component("R1", uuid="first")
-    second = app.fake.component("R1", uuid="second")
-    session = app.session(first, second, catalog=app.Catalog(LISTED))
-
-    session.assign({"R1": "C25804"})
-
-    board = session.backend.snapshot()
-    assert board.get("first").default.fields["LCSC"].text == "C25804"
-    assert "LCSC" not in board.get("second").default.fields
-
-
 @pytest.mark.parametrize("missing", ["store", "catalog"])
 def test_nothing_is_read_or_written_without_the_store_or_catalog(
     app: SimpleNamespace, missing: str
@@ -388,36 +373,10 @@ def test_a_repeated_name_that_already_holds_the_number_is_reported_truly(
     ]
 
 
-@pytest.mark.parametrize("action", ["clear", "toggle"])
-def test_two_selected_rows_with_one_reference_are_refused_as_before(
-    app: SimpleNamespace, action: str
-) -> None:
-    """Both rows find the first footprint with the reference, as KiCad's lookup does.
-
-    One batch cannot edit a footprint twice, so the action is refused whole
-    and nothing is written, with the message the window has always logged.
-    """
-    session = app.session(
-        app.fake.component("R1", uuid="first", fields={"LCSC": "C1"}),
-        app.fake.component("R1", uuid="second", fields={"LCSC": "C2"}),
-    )
-
-    if action == "clear":
-        outcome = session.clear(["R1", "R1"])
-    else:
-        outcome = session.toggle(["R1", "R1"], bom=True, pos=False)
-
-    label = {"clear": "clear LCSC assignments", "toggle": "change assembly exclusions"}
-    assert not outcome.ok and session.backend.applied == []
-    assert session.notices.texts == [
-        f"Unable to {label[action]}: Combine changes for each footprint into one edit"
-    ]
-
-
-def _shared(reference: str) -> str:
-    """Return the line an action logs for a footprint sharing a UUID."""
+def _shared(reference: str, shared: str = "UUID") -> str:
+    """Return the line an action logs for a footprint sharing a UUID or reference."""
     return (
-        f"Skipped {reference}: it shares its UUID with another footprint, "
+        f"Skipped {reference}: it shares its {shared} with another footprint, "
         "so it can't be told apart from it for certain."
     )
 
@@ -469,20 +428,61 @@ def test_an_action_skips_and_names_footprints_sharing_a_uuid(
 
 
 @pytest.mark.parametrize("action", ["assign", "clear", "toggle"])
-def test_an_action_on_a_footprint_sharing_a_uuid_alone_writes_nothing(
+def test_an_action_skips_and_names_a_reference_two_footprints_share(
     app: SimpleNamespace, action: str
 ) -> None:
-    """With nothing left to edit, the action fails quietly; the log says why."""
+    """Two footprints are R1, so no edit named R1 can be sure which it reaches.
+
+    The action edits R3 and leaves both R1s alone. Each R1 has a row of its
+    own, so both may be selected; the log names R1 once.
+    """
     session = app.session(
-        app.fake.component("R1", uuid="shared", fields={"LCSC": "C1"}),
-        app.fake.component("R2", uuid="shared", fields={"LCSC": "C2"}),
+        app.fake.component("R1", uuid="first", fields={"LCSC": "C1"}),
+        app.fake.component("R1", uuid="second", fields={"LCSC": "C2"}),
+        app.fake.component("R3", fields={"LCSC": "C3"}),
+        catalog=app.Catalog(LISTED),
+    )
+
+    outcome = _run(session, action, ["R1", "R1", "R3"])
+
+    assert outcome.ok and outcome.references == ["R3"]
+    assert [(m.level, m.text) for m in outcome.messages] == [
+        ("warning", _shared("R1", "reference"))
+    ]
+    assert [
+        (c.reference, c.default.fields["LCSC"].text, c.default.exclude_from_bom)
+        for c in session.backend.snapshot().components
+    ] == [
+        ("R1", "C1", False),
+        ("R1", "C2", False),
+        {
+            "assign": ("R3", "C25804", False),
+            "clear": ("R3", "", False),
+            "toggle": ("R3", "C3", True),
+        }[action],
+    ]
+    assert session.notices.texts == []
+
+
+@pytest.mark.parametrize("shared", ["UUID", "reference"])
+@pytest.mark.parametrize("action", ["assign", "clear", "toggle"])
+def test_an_action_on_footprints_it_cannot_tell_apart_alone_writes_nothing(
+    app: SimpleNamespace, action: str, shared: str
+) -> None:
+    """With nothing left to edit, the action fails quietly; the log says why."""
+    first, second = ("R1", "shared"), ("R2", "shared")
+    if shared == "reference":
+        first, second = ("R2", "first"), ("R2", "second")
+    session = app.session(
+        app.fake.component(first[0], uuid=first[1], fields={"LCSC": "C1"}),
+        app.fake.component(second[0], uuid=second[1], fields={"LCSC": "C2"}),
         catalog=app.Catalog(LISTED),
     )
 
     outcome = _run(session, action, ["R2"])
 
     assert not outcome.ok and session.backend.applied == []
-    assert [m.text for m in outcome.messages] == [_shared("R2")]
+    assert [m.text for m in outcome.messages] == [_shared("R2", shared)]
     assert session.notices.texts == []
 
 
@@ -512,39 +512,3 @@ def test_a_toggle_flips_each_footprints_own_flags(
         (u.reference, u.exclude_from_bom, u.exclude_from_pos) for u in outcome.updates
     ][0] == ("R1", *expected)
     assert session.backend.applied == ["change assembly exclusions"]
-
-
-@pytest.mark.parametrize(
-    "bom, pos, shown",
-    [
-        (True, False, (True, None)),
-        (False, True, (None, False)),
-        (True, True, (True, False)),
-    ],
-)
-def test_a_toggle_on_a_repeated_reference_gives_only_the_flags_it_wrote(
-    app: SimpleNamespace, bom: bool, pos: bool, shown: tuple[Any, Any]
-) -> None:
-    """Each R1 has a row of its own; the other flag stays each row's own.
-
-    The edit reaches the first R1, as a lookup by reference does, so its
-    position flag is no fact about the second R1's row.
-    """
-    session = app.session(
-        app.fake.component("R1", uuid="first", exclude_from_pos=True),
-        app.fake.component("R1", uuid="second"),
-    )
-
-    outcome = session.toggle(["R1"], bom=bom, pos=pos)
-
-    first, second = session.backend.snapshot().by_reference("R1")
-    assert (first.default.exclude_from_bom, first.default.exclude_from_pos) == (
-        bom,
-        not pos,
-    )
-    assert (second.default.exclude_from_bom, second.default.exclude_from_pos) == (
-        False,
-        False,
-    )
-    (update,) = outcome.updates
-    assert (update.exclude_from_bom, update.exclude_from_pos) == shown
