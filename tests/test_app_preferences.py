@@ -106,6 +106,53 @@ def test_applying_reports_preferences_that_cannot_be_read(
     ]
 
 
+def test_applying_names_a_reference_two_parts_share(app: SimpleNamespace) -> None:
+    """Two footprints are R1; only the second has a part remembered for it.
+
+    A lookup by reference would read the first, so neither is assigned, and
+    the log names R1 once, as every assignment does.
+    """
+    session = app.session(
+        _resistor(app, "R1", uuid="first", value="22k"),
+        _resistor(app, "R1", uuid="second"),
+        _resistor(app, "R3"),
+        catalog=app.Catalog(LISTED, {TEN_K: "C25804"}),
+    )
+
+    outcome = session.apply_preferences(["R1", "R1", "R3"])
+
+    assert outcome.references == ["R3"]
+    assert [
+        "LCSC" in c.default.fields
+        for c in session.backend.snapshot().by_reference("R1")
+    ] == [False, False]
+    assert lcsc(session, "R3") == "C25804"
+    assert [message.text for message in outcome.messages] == [
+        "Skipped R1: it shares its reference with another footprint, "
+        "so it can't be told apart from it for certain.",
+        "Applied part preferences to 1 assignment(s).",
+    ]
+
+
+def test_opening_names_a_shared_reference_whose_first_part_is_held_back(
+    app: SimpleNamespace,
+) -> None:
+    """Legacy recovery holds back the first R1, which says nothing of the second."""
+    session = app.session(
+        _resistor(app, "R1", uuid="held-back"),
+        _resistor(app, "R1", uuid="second"),
+        catalog=app.Catalog(LISTED, {TEN_K: "C25804"}),
+    )
+
+    outcome = session.fill_empty_assignments(skip={"held-back"})
+
+    assert not outcome.ok and session.backend.applied == []
+    assert [message.text for message in outcome.messages] == [
+        "Skipped R1: it shares its reference with another footprint, "
+        "so it can't be told apart from it for certain."
+    ]
+
+
 def test_opening_fills_only_truly_empty_placed_bom_parts(app: SimpleNamespace) -> None:
     """Excluded, unplaced, held-back and occupied parts keep what they have."""
     session = app.session(

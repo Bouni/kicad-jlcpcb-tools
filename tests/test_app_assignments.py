@@ -464,6 +464,29 @@ def test_an_action_skips_and_names_a_reference_two_footprints_share(
     assert session.notices.texts == []
 
 
+@pytest.mark.parametrize("action", ["clear", "toggle"])
+def test_a_reference_given_twice_is_edited_once(
+    app: SimpleNamespace, action: str
+) -> None:
+    """Naming a footprint twice edits it once, not a batch refused for editing it twice."""
+    session = app.session(
+        app.fake.component("R1", fields={"LCSC": "C1"}), catalog=app.Catalog(LISTED)
+    )
+
+    outcome = _run(session, action, ["R1", "R1"])
+
+    assert outcome.ok and outcome.references == ["R1"]
+    (component,) = session.backend.snapshot().components
+    assert (
+        component.default.fields["LCSC"].text,
+        component.default.exclude_from_bom,
+    ) == {
+        "clear": ("", False),
+        "toggle": ("C1", True),
+    }[action]
+    assert session.notices.texts == []
+
+
 @pytest.mark.parametrize("shared", ["UUID", "reference"])
 @pytest.mark.parametrize("action", ["assign", "clear", "toggle"])
 def test_an_action_on_footprints_it_cannot_tell_apart_alone_writes_nothing(

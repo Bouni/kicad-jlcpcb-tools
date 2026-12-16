@@ -125,14 +125,16 @@ def _editable(
         else:
             kept.append((reference, component))
             continue
-        skipped.setdefault(
-            reference,
-            Message.warning(
-                f"Skipped {reference}: it shares its {shared} with another "
-                "footprint, so it can't be told apart from it for certain."
-            ),
-        )
+        skipped.setdefault(reference, cannot_tell_apart(reference, shared))
     return kept, list(skipped.values())
+
+
+def cannot_tell_apart(reference: str, shared: str) -> Message:
+    """Return the line naming a footprint whose UUID or reference another shares."""
+    return Message.warning(
+        f"Skipped {reference}: it shares its {shared} with another footprint, "
+        "so it can't be told apart from it for certain."
+    )
 
 
 def assignment_edit(component: ComponentRecord, lcsc: str) -> ComponentEdit:
@@ -181,7 +183,7 @@ class Assignments:
             board,
             (
                 (reference, footprint)
-                for reference in references
+                for reference in dict.fromkeys(references)
                 if (footprint := find_component(board, reference)) is not None
             ),
         )

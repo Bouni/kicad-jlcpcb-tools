@@ -687,3 +687,7 @@ def test_a_read_back_that_fails_after_the_edit_is_kept_stops_further_edits(
         "A board edit was applied to the open PCB, but the PCB could not be read "
         "again. Inspect the PCB and reopen JLCPCB Tools. (footprint list unavailable)"
     )
+    # Every later check of the board gives the same reason.
+    for check in (window.session.check_board, window._legacy_board):
+        with pytest.raises(mainwindow.BoardChanged, match="applied to the open PCB"):
+            check()

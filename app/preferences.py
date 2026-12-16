@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..board_parts import find_component, occupied_assignment
 from ..kicad_backend import BoardChanged
-from .assignments import Outcome
+from .assignments import Outcome, cannot_tell_apart
 from .notify import Message
 
 if TYPE_CHECKING:
@@ -73,14 +73,23 @@ class Preferences:
         return self.remember(preferences)
 
     def apply(self, references: Sequence[str]) -> Outcome:
-        """Assign these references the parts remembered for their footprint and value."""
+        """Assign these references the parts remembered for their footprint and value.
+
+        A reference that more than one footprint holds is left out and named,
+        as every assignment leaves it: a lookup by reference would read the
+        first footprint's footprint and value.
+        """
         session = self.session
         if session.store is None:
             return Outcome(False)
         assignments = {}
+        skipped = []
         try:
-            session.read_board()
-            for reference in references:
+            board = session.read_board()
+            for reference in dict.fromkeys(references):
+                if len(board.by_reference(reference)) > 1:
+                    skipped.append(cannot_tell_apart(reference, "reference"))
+                    continue
                 part = session.store.get_part(reference)
                 if part is None:
                     continue
@@ -96,19 +105,16 @@ class Preferences:
             session.report(error, f"Unable to apply part preferences: {error}")
             return Outcome(False)
         if not assignments:
-            return Outcome(False)
+            return Outcome(False, messages=tuple(skipped))
         outcome = session.assignments.assign(assignments)
-        if not outcome.updates:
-            return outcome
-        return replace(
-            outcome,
-            messages=(
-                *outcome.messages,
+        messages = (*skipped, *outcome.messages)
+        if outcome.updates:
+            messages += (
                 Message.info(
                     f"Applied part preferences to {len(outcome.updates)} assignment(s)."
                 ),
-            ),
-        )
+            )
+        return replace(outcome, messages=messages)
 
     def fill_empty(self, *, skip: Collection[str] = ()) -> Outcome:
         """Fill every truly empty assignment from part preferences, once on opening.
@@ -139,16 +145,17 @@ class Preferences:
                 ):
                     continue
                 reference = part["reference"]
+                # assign() leaves out and names a reference that more than one
+                # footprint holds, whichever of them this row is, so the first
+                # footprint's UUID and fields say nothing about it.
+                repeated = len(board.by_reference(reference)) > 1
                 footprint = find_component(board, reference)
-                if footprint is None or footprint.uuid in skip:
+                if footprint is None or (not repeated and footprint.uuid in skip):
                     continue
                 key = (part["footprint"], part["value"])
                 if key not in remembered:
                     remembered[key] = session.catalog.part_preference(*key)
                 if lcsc := remembered[key]:
-                    # assign() leaves out and names a reference that more than
-                    # one footprint holds, whichever of them this row is.
-                    repeated = len(board.by_reference(reference)) > 1
                     if not repeated and (occupied := occupied_assignment(footprint)):
                         name, text = occupied
                         messages.append(

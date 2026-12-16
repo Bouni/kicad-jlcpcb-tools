@@ -14,10 +14,12 @@ from typing import Any, Optional, Protocol
 
 from ..kicad_backend import (
     BOARD_REPLACED,
+    BOARD_UNREAD,
     BOARD_UNRESTORED,
     BoardBackend,
     BoardChanged,
     BoardSnapshot,
+    BoardUnread,
     ComponentEdit,
     EditRecoveryFailed,
 )
@@ -82,6 +84,8 @@ class PluginSession:
         self.board: Optional[BoardSnapshot] = None  # noqa: UP045
         self.board_token = board_token
         self.reliable = True
+        # What the board check says once the session is not reliable.
+        self.refusal = BOARD_UNRESTORED
         self.generating = False
         self._guard = guard
         self.assignments = Assignments(self)
@@ -105,7 +109,7 @@ class PluginSession:
         if token != self.board_token:
             raise BoardChanged(BOARD_REPLACED)
         if not self.reliable:
-            raise BoardChanged(BOARD_UNRESTORED)
+            raise BoardChanged(self.refusal)
 
     def _hold(self, snapshot: BoardSnapshot) -> BoardSnapshot:
         """Hold a snapshot, refusing one of another board."""
@@ -157,6 +161,8 @@ class PluginSession:
             self._hold(self.backend.apply(label, edits))
         except (BoardChanged, EditRecoveryFailed) as error:
             self.reliable = False
+            if isinstance(error, BoardUnread):
+                self.refusal = BOARD_UNREAD
             self.notifier.notice(Notice(str(error), error, blocking=True))
             return False
         except Exception as error:

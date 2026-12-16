@@ -208,6 +208,30 @@ def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
         session.read_board()
 
 
+def test_a_write_that_cannot_be_read_back_says_so_on_every_later_read(
+    app: SimpleNamespace,
+) -> None:
+    """Later board checks give the read-back's reason, not a failed restore."""
+    session = app.session(app.fake.component("R1"))
+    (r1,) = session.read_board().components
+    apply = session.backend.apply
+
+    def apply_then_fail_the_read(label: str, edits: Any) -> Any:
+        apply(label, edits)
+        raise app.api.BoardUnread(f"{app.api.BOARD_UNREAD} (read failed)")
+
+    session.backend.apply = apply_then_fail_the_read
+
+    assert not session.apply(
+        "toggle", [_edit(app, r1, flags=(("exclude_from_bom", True),))]
+    )
+
+    assert session.notices.texts == [f"{app.api.BOARD_UNREAD} (read failed)"]
+    assert not session.reliable
+    with pytest.raises(app.api.BoardChanged, match="applied to the open PCB"):
+        session.read_board()
+
+
 def test_the_session_remembers_parts_for_a_view(app: SimpleNamespace) -> None:
     """A view remembers preferences through the session, as it calls the rest."""
     session = app.session()

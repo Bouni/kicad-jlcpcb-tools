@@ -121,7 +121,6 @@ from .impedance.service import export_reports as export_impedance_reports
 from .kicad_backend import (
     BOARD_REPLACED,
     BOARD_REPLACED_REASON,
-    BOARD_UNRESTORED,
     BoardChanged,
     BoardSnapshot,
 )
@@ -1031,7 +1030,7 @@ class JLCPCBTools(wx.Frame):
         if expected is not None and identity != expected:
             raise BoardChanged(BOARD_REPLACED)
         if not self.session.reliable:
-            raise BoardChanged(BOARD_UNRESTORED)
+            raise BoardChanged(self.session.refusal)
         if not getattr(self, "_variant_mode", False) and _board_has_variants(board):
             raise BoardChanged(
                 "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
