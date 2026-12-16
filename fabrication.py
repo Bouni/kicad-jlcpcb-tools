@@ -956,9 +956,13 @@ class Fabrication:
             snapshot = self.parent.library.read_correction_data()
             corrections = snapshot.corrections
             if corrections is None:
+                problem = (
+                    "Could not determine whether this project uses global or local corrections"
+                    if snapshot.scope == "unknown"
+                    else f"Corrections are unresolved in the active {snapshot.scope} database"
+                )
                 raise ValueError(
-                    f"Corrections are unresolved in the active {snapshot.scope} "
-                    f"database ({snapshot.db_path}). Open Corrections Manager "
+                    f"{problem} ({snapshot.db_path}). Open Corrections Manager "
                     "to repair or retry loading before generating fabrication files."
                 )
         self._check_corrections(corrections)

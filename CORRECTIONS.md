@@ -161,6 +161,14 @@ can still be edited or repaired. Rejected CSV input leaves the current stored
 corrections usable. Warnings about unreadable SQLite archives are separate from
 errors in active corrections and known incomplete transfers.
 
+The project uses local corrections when `jlcpcb/project.db` contains a
+`correction` table, even if that table is empty. A missing project database
+or a readable project without that table uses global corrections.
+If the project database is locked or unreadable, the plugin leaves the
+choice unresolved and blocks edits, export and fabrication. Release the
+lock or restore access, then reopen Corrections Manager to check again.
+A failed scope check never creates a local override.
+
 Global-to-local copying completes before the active database changes. A failed
 switch preserves the active scope and its data. Errors in an inactive database
 do not block a healthy active database.

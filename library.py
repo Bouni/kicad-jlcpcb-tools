@@ -255,6 +255,8 @@ class CorrectionBatchResult:
 class Library:
     """A storage class to get data from a sqlite database and write it back."""
 
+    correction_scope_issues: tuple[CorrectionIssue, ...] = ()
+
     def __init__(self, parent: Any) -> None:
         self.logger = logging.getLogger(__name__)
         self.parent = parent
@@ -335,11 +337,6 @@ class Library:
             if migration.uses_global(MAPPINGS_LEGACY_NAME)
             else legacy_db_path(self.datadir, MAPPINGS_LEGACY_NAME)
         )
-        self.correctionsdb_file = (
-            self.globalcorrectionsdb_file
-            if self.uses_global_correction_database()
-            else self.localcorrectionsdb_file
-        )
         self.check_library()
 
         self.logger.debug(
@@ -368,6 +365,35 @@ class Library:
             self.state = LibraryState.UPDATE_NEEDED
         else:
             self.state = LibraryState.INITIALIZED
+        self.initialize_correction_database()
+        try:
+            new_preferences = not self._sqlite_table_present(
+                self.part_preferences_db_file, "mapping"
+            )
+            self.create_part_preferences_table()
+            if new_preferences:
+                self.migrate_legacy_part_preferences()
+        except (sqlite3.Error, OSError) as error:
+            # Preferences are optional; keep the catalog and Settings accessible.
+            self.logger.warning("Part preference storage is unavailable: %s", error)
+
+    def initialize_correction_database(self) -> None:
+        """Resolve the project's scope before initializing any correction tables."""
+        try:
+            use_global = self.uses_global_correction_database()
+        except CorrectionDataError as error:
+            # Neither scope is safe until a retry can inspect the project. In
+            # particular, creating a local table here would permanently select it.
+            self.correctionsdb_file = ""
+            self.correction_scope_issues = error.issues
+            self.logger.warning("Correction scope is unavailable: %s", error)
+            return
+
+        self.correction_scope_issues = ()
+        if not use_global:
+            self.correctionsdb_file = self.localcorrectionsdb_file
+            return
+        self.correctionsdb_file = self.globalcorrectionsdb_file
         try:
             # global.db may already exist with part preferences while corrections
             # tables are still missing (or the reverse); create by table, not file.
@@ -375,11 +401,7 @@ class Library:
                 with self._correction_transaction(
                     self.correctionsdb_file, create=True
                 ) as con:
-                    if (
-                        self.correctionsdb_file == self.globalcorrectionsdb_file
-                        and _INITIAL_DEFAULTS_KEY
-                        not in self._correction_metadata(con)[0]
-                    ):
+                    if _INITIAL_DEFAULTS_KEY not in self._correction_metadata(con)[0]:
                         con.execute(
                             "INSERT OR IGNORE INTO correction_migration_state VALUES (?, ?, ?, ?)",
                             (
@@ -393,16 +415,6 @@ class Library:
         except (CorrectionDataError, OSError) as error:
             # Recovery reads report these errors while keeping the manager usable.
             self.logger.warning("Correction storage is unavailable: %s", error)
-        try:
-            new_preferences = not self._sqlite_table_present(
-                self.part_preferences_db_file, "mapping"
-            )
-            self.create_part_preferences_table()
-            if new_preferences:
-                self.migrate_legacy_part_preferences()
-        except (sqlite3.Error, OSError) as error:
-            # Preferences are optional; keep the catalog and Settings accessible.
-            self.logger.warning("Part preference storage is unavailable: %s", error)
 
     def _sqlite_table_present(self, db_path: str, table: str) -> bool:
         """Return True when an ordinary table exists in a readable SQLite file."""
@@ -414,41 +426,34 @@ class Library:
         except (sqlite3.Error, OSError):
             return False
 
-    def uses_global_correction_database(self):
+    def uses_global_correction_database(self) -> bool:
         """Check for a project correction table without creating a project database."""
-        if not Path(self.localcorrectionsdb_file).exists():
-            return True
+        target = self.localcorrectionsdb_file
         try:
-            with contextlib.closing(
-                self._read_database(self.localcorrectionsdb_file)
-            ) as con:
-                return not con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='correction'"
-                ).fetchone()
-        except (sqlite3.Error, OSError):
-            # Expose an unreadable project database for repair rather than
-            # silently changing which correction set a board uses.
-            return False
+            try:
+                Path(target).stat()
+            except FileNotFoundError:
+                return True
+            with contextlib.closing(self._read_database(target)) as con:
+                return not self._has_table(con, "correction")
+        except (sqlite3.Error, OSError) as error:
+            raise self._storage_error(target, error, "correction scope") from error
+
+    def _require_correction_scope(self) -> None:
+        """Block correction operations until the project scope is known."""
+        if self.correction_scope_issues:
+            raise CorrectionDataError(self.correction_scope_issues)
 
     def _validate_local_destination(self) -> None:
         """Validate an existing correction table while allowing unrelated project data."""
-        target = self.localcorrectionsdb_file
-        if not Path(target).exists():
-            return
-        try:
-            with contextlib.closing(self._read_database(target)) as con:
-                exists = con.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='correction'"
-                ).fetchone()
-            if exists:
-                snapshot = self.read_correction_data(target)
-                if snapshot.corrections is None:
-                    raise CorrectionDataError(snapshot.issues)
-        except (sqlite3.Error, OSError) as error:
-            raise self._storage_error(target, error) from error
+        if not self.uses_global_correction_database():
+            snapshot = self.read_correction_data(self.localcorrectionsdb_file)
+            if snapshot.corrections is None:
+                raise CorrectionDataError(snapshot.issues)
 
     def switch_to_global_correction_database(self, use_global: bool) -> None:
         """Switch only after validation and a complete successful storage transaction."""
+        self._require_correction_scope()
         currently_using_global = (
             self.correctionsdb_file == self.globalcorrectionsdb_file
         )
@@ -799,6 +804,7 @@ class Library:
         self, target: DatabasePath, *, create: bool = False
     ) -> Iterator[sqlite3.Connection]:
         """Capture one target and roll back the entire operation on any failure."""
+        self._require_correction_scope()
         try:
             if create:
                 Path(target).parent.mkdir(parents=True, exist_ok=True)
@@ -870,6 +876,7 @@ class Library:
         db_path: Optional[DatabasePath] = None,  # noqa: UP045
     ) -> bool:
         """Check migration completion in the requested correction database."""
+        self._require_correction_scope()
         target = db_path if db_path is not None else self.correctionsdb_file
         try:
             with contextlib.closing(self._read_database(target)) as con:
@@ -968,6 +975,7 @@ class Library:
         db_path: Optional[DatabasePath] = None,  # noqa: UP045
     ) -> Optional[tuple[object, object, object, object]]:  # noqa: UP045
         """Get original stored values for a pattern using a parameterized lookup."""
+        self._require_correction_scope()
         target = db_path if db_path is not None else self.correctionsdb_file
         try:
             with contextlib.closing(self._read_database(target)) as con:
@@ -1176,6 +1184,15 @@ class Library:
         db_path: Optional[DatabasePath] = None,  # noqa: UP045
     ) -> CorrectionSnapshot:
         """Read recoverable original rows and a validated snapshot without creating storage."""
+        if self.correction_scope_issues:
+            return CorrectionSnapshot(
+                self.localcorrectionsdb_file,
+                "unknown",
+                (),
+                None,
+                self.correction_scope_issues,
+                CorrectionState.UNAVAILABLE,
+            )
         target = str(db_path if db_path is not None else self.correctionsdb_file)
         scope = (
             "global"
