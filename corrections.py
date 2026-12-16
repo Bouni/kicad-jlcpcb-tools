@@ -268,6 +268,14 @@ class CorrectionManagerDialog(wx.Dialog):
             HighResWxSize(parent.window, wx.Size(150, -1)),
             0,
         )
+        self.delete_all_button = wx.Button(
+            self,
+            wx.ID_ANY,
+            "Delete all",
+            wx.DefaultPosition,
+            HighResWxSize(parent.window, wx.Size(150, -1)),
+            0,
+        )
         self.update_button = wx.Button(
             self,
             wx.ID_ANY,
@@ -295,6 +303,7 @@ class CorrectionManagerDialog(wx.Dialog):
 
         self.save_button.Bind(wx.EVT_BUTTON, self.save_correction)
         self.delete_button.Bind(wx.EVT_BUTTON, self.delete_correction)
+        self.delete_all_button.Bind(wx.EVT_BUTTON, self.delete_all_corrections)
         self.update_button.Bind(wx.EVT_BUTTON, self.download_correction_data)
         self.import_button.Bind(wx.EVT_BUTTON, self.import_corrections_dialog)
         self.export_button.Bind(wx.EVT_BUTTON, self.export_corrections_dialog)
@@ -314,6 +323,14 @@ class CorrectionManagerDialog(wx.Dialog):
             )
         )
         self.delete_button.SetBitmapMargins((2, 0))
+
+        self.delete_all_button.SetBitmap(
+            loadBitmapScaled(
+                "mdi-trash-can-outline.png",
+                self.parent.scale_factor,
+            )
+        )
+        self.delete_all_button.SetBitmapMargins((2, 0))
 
         self.update_button.SetBitmap(
             loadBitmapScaled(
@@ -360,6 +377,7 @@ class CorrectionManagerDialog(wx.Dialog):
         tool_sizer = wx.BoxSizer(wx.VERTICAL)
         tool_sizer.Add(self.save_button, 0, wx.ALL, 5)
         tool_sizer.Add(self.delete_button, 0, wx.ALL, 5)
+        tool_sizer.Add(self.delete_all_button, 0, wx.ALL, 5)
         tool_sizer.AddStretchSpacer()
         tool_sizer.Add(self.update_button, 0, wx.ALL, 5)
         tool_sizer.Add(self.import_button, 0, wx.ALL, 5)
@@ -397,6 +415,7 @@ class CorrectionManagerDialog(wx.Dialog):
             for control in (
                 self.save_button,
                 self.delete_button,
+                self.delete_all_button,
                 self.update_button,
                 self.import_button,
                 self.export_button,
@@ -418,6 +437,8 @@ class CorrectionManagerDialog(wx.Dialog):
             self.delete_button.Enable(True)
         else:
             self.delete_button.Enable(False)
+
+        self.delete_all_button.Enable(self.corrections_list.GetItemCount() > 0)
 
     def _clear_selection(self) -> None:
         """Forget the stored row identity without changing unsaved input fields."""
@@ -685,6 +706,57 @@ class CorrectionManagerDialog(wx.Dialog):
                 self.selected_record.rowid,
                 db_path=self.selection_db_path,
                 expected_record=self.selected_record,
+            )
+        except CorrectionDataError as error:
+            self._show_error("Correction Delete Error", error)
+            self.populate_corrections_list(preserve_inputs=True)
+            return False
+        self._clear_selection()
+        self.populate_corrections_list()
+        wx.PostEvent(self.parent, PopulateFootprintListEvent())
+        return True
+
+    def delete_all_corrections(self, *_: object) -> bool:
+        """Empty the displayed correction database, after naming what will go."""
+        # The question and the delete both come from this one snapshot, so the
+        # database the user is told about is the database that gets emptied.
+        snapshot = self.correction_snapshot
+        count = len(snapshot.rows)
+        if count == 0:
+            return False
+        if os.path.realpath(snapshot.db_path) != os.path.realpath(
+            self.parent.library.correctionsdb_file
+        ):
+            self._show_error(
+                "Correction Delete Error",
+                "The corrections database changed. Review the list again before deleting.",
+            )
+            self.populate_corrections_list(preserve_inputs=True)
+            return False
+        if snapshot.scope == "global":
+            scope = "the global corrections database"
+            recovery = "Update downloads the shared rules again."
+        else:
+            scope = "this board's local corrections database"
+            recovery = "The global corrections database is not affected."
+        noun = "rule" if count == 1 else "rules"
+        dialog = wx.MessageDialog(
+            self,
+            f"Delete all {count} correction {noun}?",
+            "Delete all corrections",
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+        )
+        # Rules the user wrote themselves come back only from an Export.
+        dialog.ExtendedMessage = f"This empties {scope}. {recovery}"
+        try:
+            confirmed = dialog.ShowModal() == wx.ID_YES
+        finally:
+            dialog.Destroy()
+        if not confirmed:
+            return False
+        try:
+            self.parent.library.delete_all_corrections(
+                db_path=snapshot.db_path, expected_records=snapshot.rows
             )
         except CorrectionDataError as error:
             self._show_error("Correction Delete Error", error)
