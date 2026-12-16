@@ -57,20 +57,32 @@ class Preferences:
         return Outcome(messages=(Message.info(text),))
 
     def save(self, references: Sequence[str]) -> Outcome:
-        """Remember the parts these references are assigned, as the board holds them."""
+        """Remember the parts these references are assigned, as the board holds them.
+
+        A reference that more than one footprint holds is left out and named,
+        as ``apply`` leaves it: a lookup by reference would read the first
+        footprint's part, whichever row was selected.
+        """
         session = self.session
         if session.store is None:
             return Outcome(False)
+        parts = []
+        skipped = []
         try:
-            session.read_board()
-            parts = [session.store.get_part(reference) for reference in references]
+            board = session.read_board()
+            for reference in dict.fromkeys(references):
+                if len(board.by_reference(reference)) > 1:
+                    skipped.append(cannot_tell_apart(reference, "reference"))
+                else:
+                    parts.append(session.store.get_part(reference))
         except BoardChanged as error:
             session.report(error)
             return Outcome(False)
         preferences = [
             (part["footprint"], part["value"], part["lcsc"]) for part in parts if part
         ]
-        return self.remember(preferences)
+        outcome = self.remember(preferences)
+        return replace(outcome, messages=(*skipped, *outcome.messages))
 
     def apply(self, references: Sequence[str]) -> Outcome:
         """Assign these references the parts remembered for their footprint and value.

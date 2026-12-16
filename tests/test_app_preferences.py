@@ -41,6 +41,29 @@ def test_saving_remembers_each_selected_part_as_the_board_holds_it(
     ]
 
 
+def test_saving_names_a_reference_two_parts_share(app: SimpleNamespace) -> None:
+    """Two footprints are R1; neither row's part is remembered, and the log names R1.
+
+    A lookup by reference would read the first, whichever row was selected.
+    """
+    session = app.session(
+        _resistor(app, "R1", uuid="first", fields={"LCSC": "C100"}),
+        _resistor(app, "R1", uuid="second", value="22k", fields={"LCSC": "C200"}),
+        _resistor(app, "R3", fields={"LCSC": "C25804"}),
+        catalog=app.Catalog(LISTED),
+    )
+
+    outcome = session.save_preferences(["R1", "R1", "R3"])
+
+    assert outcome.ok
+    assert session.catalog.saved == [[("R_0603", "10k", "C25804")]]
+    assert [message.text for message in outcome.messages] == [
+        "Skipped R1: it shares its reference with another footprint, "
+        "so it can't be told apart from it for certain.",
+        "Saved 1 part preference(s).",
+    ]
+
+
 def test_saving_leaves_a_row_without_a_number_to_the_catalog(
     app: SimpleNamespace,
 ) -> None:

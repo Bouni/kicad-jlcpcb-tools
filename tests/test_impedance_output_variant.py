@@ -163,7 +163,9 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
     parent._variant_mode = True
     parent.session = SimpleNamespace(
-        board_token=runtime.board_identity(state.live), reliable=True
+        board_token=runtime.board_identity(state.live),
+        reliable=True,
+        refusal="The session refuses this board.",
     )
     if failure == "replaced":
         prior_board = SimpleNamespace(GetFileName=state.live.GetFileName)
@@ -173,7 +175,11 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
 
     controls.on_configure(None)
 
-    assert harness.errors
+    assert harness.errors == [
+        runtime.BOARD_REPLACED
+        if failure == "replaced"
+        else "The session refuses this board."
+    ]
     assert not harness.dialogs
     assert not state.owners
     assert not harness.database.saves
