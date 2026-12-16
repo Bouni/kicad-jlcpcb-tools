@@ -69,6 +69,7 @@ class PartDetailsDialog(wx.Dialog):
         self.datasheet_file_id = ""
         self.pageurl = ""
         self.picture = None
+        self._closed = threading.Event()
 
         # The default EVT_CLOSE handler for a modeless wx.Dialog hides the
         # window instead of destroying it. Override so the X-button actually
@@ -235,10 +236,24 @@ class PartDetailsDialog(wx.Dialog):
 
     def _on_close(self, _event: wx.CloseEvent) -> None:
         """Destroy on close so a modeless wx.Dialog doesn't merely hide."""
+        if closed := getattr(self, "_closed", None):
+            closed.set()
         if self.parent and hasattr(self.parent, "Raise"):
             with suppress(Exception):
                 self.parent.Raise()
         self.Destroy()
+
+    def _is_closed(self) -> bool:
+        """Report whether the dialog has already begun closing."""
+        closed = getattr(self, "_closed", None)
+        return closed is not None and closed.is_set()
+
+    def _is_alive(self) -> bool:
+        """Report whether the dialog is still open and safe to update on the UI thread."""
+        if not self or self._is_closed():
+            return False
+        is_being_deleted = getattr(self, "IsBeingDeleted", None)
+        return not (callable(is_being_deleted) and is_being_deleted())
 
     def savepdf(self, *_):
         """Save the part's datasheet PDF in the project's datasheets folder.
@@ -322,28 +337,39 @@ class PartDetailsDialog(wx.Dialog):
         """Fetch part data and image bytes on a background thread.
 
         Network work happens off the UI thread so the dialog can paint and
-        stay responsive while the API call is in flight. Results are handed
-        back to the UI thread via wx.CallAfter.
+        stay responsive while the API call is in flight. The part record is
+        handed to the UI thread as soon as it arrives; the picture follows in
+        a second callback so a slow or hanging image host does not hold the
+        dialog on the loading placeholder.
         """
         try:
             result = self.lcsc_api.get_part_data(self.part)
         except Exception as exc:
             self.logger.exception("Part data fetch failed")
             result = {"success": False, "msg": str(exc)}
+        if self._is_closed():
+            return
+        wx.CallAfter(self._apply_part_data, result)
+        if not result.get("success"):
+            return
         image_bytes = None
-        if result.get("success"):
-            urls = self._picture_urls(result)
-            for url in urls:
-                try:
-                    image_bytes = self.lcsc_api.download_bitmap(url)
-                except Exception as exc:
-                    self.logger.warning("Part image fetch failed: %s", exc)
-                    continue
-                if image_bytes is not None:
-                    break
-            if urls and image_bytes is None:
-                self.logger.warning("No usable part image returned for %s", self.part)
-        wx.CallAfter(self._apply_part_data, result, image_bytes)
+        urls = self._picture_urls(result)
+        for url in urls:
+            if self._is_closed():
+                return
+            try:
+                image_bytes = self.lcsc_api.download_bitmap(url)
+            except Exception as exc:
+                self.logger.warning("Part image fetch failed: %s", exc)
+                continue
+            if image_bytes is not None:
+                break
+        if self._is_closed():
+            return
+        if image_bytes is not None:
+            wx.CallAfter(self._apply_part_image, image_bytes)
+        elif urls:
+            self.logger.warning("No usable part image returned for %s", self.part)
 
     @staticmethod
     def _picture_urls(result: dict[str, Any]) -> list[str]:
@@ -363,15 +389,15 @@ class PartDetailsDialog(wx.Dialog):
             urls.append(picture)
         return list(dict.fromkeys(urls))
 
-    def _apply_part_data(self, result, image_bytes):
+    def _apply_part_data(self, result, image_bytes=None):
         """Populate the dialog from fetched data. Runs on the UI thread.
 
         Scheduled via wx.CallAfter from the background thread, so by the time
         this runs the user may have already closed the dialog.
         """
-        if not self:
-            # The underlying wx.Dialog has been destroyed (user closed before
-            # the fetch returned). wxPython's bool override on the Python
+        if not self._is_alive():
+            # The underlying wx.Dialog has been closed or destroyed (user closed
+            # before the fetch returned). wxPython's bool override on the Python
             # proxy returns False once the C++ window is gone.
             return
 
@@ -445,14 +471,25 @@ class PartDetailsDialog(wx.Dialog):
             )
 
         if image_bytes is not None:
-            with wx.LogNull():
-                image = wx.Image(image_bytes)
-            if image.IsOk() and image.GetWidth() > 0 and image.GetHeight() > 0:
-                size = max(1, int(200 * self.scale_factor))
-                image = image.Scale(size, size, wx.IMAGE_QUALITY_HIGH)
-                self.image.SetBitmap(wx.Bitmap(image))
-            else:
-                self.logger.warning("Part image for %s could not be decoded", self.part)
+            self._apply_part_image(image_bytes)
+
+    def _apply_part_image(self, image_bytes) -> None:
+        """Decode and display a fetched part image on the UI thread.
+
+        Scheduled via wx.CallAfter after the part record has already been
+        shown, so by the time this runs the user may have already closed the
+        dialog.
+        """
+        if not self._is_alive() or image_bytes is None:
+            return
+        with wx.LogNull():
+            image = wx.Image(image_bytes)
+        if image.IsOk() and image.GetWidth() > 0 and image.GetHeight() > 0:
+            size = max(1, int(200 * self.scale_factor))
+            image = image.Scale(size, size, wx.IMAGE_QUALITY_HIGH)
+            self.image.SetBitmap(wx.Bitmap(image))
+        else:
+            self.logger.warning("Part image for %s could not be decoded", self.part)
 
     def report_part_data_fetch_error(self, reason):
         """Spawn a message box with an error message if the fetch fails."""

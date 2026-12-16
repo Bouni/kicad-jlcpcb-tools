@@ -1,4 +1,4 @@
-"""Real Part Details skips corrupt image streams and scales valid ones."""
+"""Real Part Details shows records immediately and guards image decoding."""
 
 import base64
 import io
@@ -18,10 +18,10 @@ _VALID_PNG = base64.b64decode(
 )
 
 
-def test_corrupt_image_keeps_placeholder_and_valid_image_scales(
+def test_record_renders_before_picture_and_guards_corrupt_streams(
     window_ui: Any,
 ) -> None:
-    """Truncated PNG bytes do not fail wx.Image.Scale; valid PNG bytes render."""
+    """Record fields appear before image arrival; corrupt images leave placeholder intact."""
 
     def check(ui: Any) -> None:
         dialog_class = ui.selector_module.PartDetailsDialog
@@ -29,20 +29,24 @@ def test_corrupt_image_keeps_placeholder_and_valid_image_scales(
             dialog = dialog_class(ui.dialog, "C25804")
         try:
             dialog._apply_part_data(
-                {"success": True, "data": {"data": {"componentCode": "C25804"}}},
-                io.BytesIO(b"\x89PNG\r\n\x1a\ntruncated"),
+                {"success": True, "data": {"data": {"componentCode": "C25804"}}}
             )
+            assert dialog.data_list.GetItemCount() == 1
+            assert dialog.data_list.GetTextValue(0, 1) == "C25804"
             assert dialog.image.GetBitmap().IsOk()
 
-            dialog._apply_part_data(
-                {"success": True, "data": {"data": {"componentCode": "C25804"}}},
-                io.BytesIO(_VALID_PNG),
-            )
+            dialog._apply_part_image(io.BytesIO(b"\x89PNG\r\n\x1a\ntruncated"))
+            assert dialog.image.GetBitmap().IsOk()
+
+            dialog._apply_part_image(io.BytesIO(_VALID_PNG))
             bitmap = dialog.image.GetBitmap()
             expected = max(1, int(200 * dialog.scale_factor))
             assert bitmap.IsOk()
             assert (bitmap.GetWidth(), bitmap.GetHeight()) == (expected, expected)
         finally:
             dialog.Destroy()
+
+        # Queued image updates after destruction must be ignored safely.
+        dialog._apply_part_image(io.BytesIO(_VALID_PNG))
 
     window_ui.run(check)
