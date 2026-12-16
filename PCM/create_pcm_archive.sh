@@ -3,16 +3,22 @@
 # heavily inspired by https://github.com/4ms/4ms-kicad-lib/blob/master/PCM/make_archive.sh
 set -eu
 
-if [ $# -lt 1 ]; then
-	echo "Usage: $0 <version>"
+if [ $# -lt 1 ] || [ $# -gt 3 ]; then
+	echo "Usage: $0 <tag> [<pcm-version> [<status>]]"
+	echo "The PCM version defaults to the tag, and the status to stable."
 	exit 1
 fi
 
-VERSION=$1
+# The release tag names the zip and its download URL. KiCad's plugin manager
+# sees the PCM version and status instead: a nightly tagged nightly-2026-12-16
+# is version 2026.1216, status development (see scripts/release_versions.py).
+TAG=$1
+VERSION=${2:-$TAG}
+STATUS=${3:-stable}
 ARCHIVE_DIR="PCM/archive"
 PLUGINS_DIR="$ARCHIVE_DIR/plugins"
 RESOURCES_DIR="$ARCHIVE_DIR/resources"
-ZIP_FILE="PCM/KiCAD-PCM-$VERSION.zip"
+ZIP_FILE="PCM/KiCAD-PCM-$TAG.zip"
 METADATA_FILE="$ARCHIVE_DIR/metadata.json"
 
 sed_inplace() {
@@ -50,32 +56,35 @@ cp PCM/icon.png "$RESOURCES_DIR"
 cp PCM/metadata.template.json "$METADATA_FILE"
 
 echo "Write version info to file"
-echo "$VERSION" > "$PLUGINS_DIR/VERSION"
+echo "$TAG" > "$PLUGINS_DIR/VERSION"
 
 echo "Modify archive metadata.json"
 sed_inplace "s/VERSION_HERE/$VERSION/g" "$METADATA_FILE"
+sed_inplace "s/STATUS_HERE/$STATUS/g" "$METADATA_FILE"
 sed_inplace '/"kicad_version":/s/,$//' "$METADATA_FILE"
 for placeholder in SHA256_HERE DOWNLOAD_SIZE_HERE DOWNLOAD_URL_HERE INSTALL_SIZE_HERE; do
 	sed_inplace "/$placeholder/d" "$METADATA_FILE"
 done
 
 echo "Zip PCM archive"
-(cd "$ARCHIVE_DIR" && zip -r "../KiCAD-PCM-$VERSION.zip" .)
+(cd "$ARCHIVE_DIR" && zip -r "../KiCAD-PCM-$TAG.zip" .)
 
 echo "Gather data for repo rebuild"
 DOWNLOAD_SHA256=$(shasum --algorithm 256 "$ZIP_FILE" | awk '{print $1}')
 DOWNLOAD_SIZE=$(wc -c < "$ZIP_FILE" | tr -d '[:space:]')
-DOWNLOAD_URL="https:\/\/github.com\/Bouni\/kicad-jlcpcb-tools\/releases\/download\/$VERSION\/KiCAD-PCM-$VERSION.zip"
+DOWNLOAD_URL="https:\/\/github.com\/Bouni\/kicad-jlcpcb-tools\/releases\/download\/$TAG\/KiCAD-PCM-$TAG.zip"
 INSTALL_SIZE=$(unzip -l "$ZIP_FILE" | awk 'END{print $1}')
 
 if [ -n "${GITHUB_ENV:-}" ]; then
 	echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+	echo "STATUS=$STATUS" >> "$GITHUB_ENV"
 	echo "DOWNLOAD_SHA256=$DOWNLOAD_SHA256" >> "$GITHUB_ENV"
 	echo "DOWNLOAD_SIZE=$DOWNLOAD_SIZE" >> "$GITHUB_ENV"
 	echo "DOWNLOAD_URL=$DOWNLOAD_URL" >> "$GITHUB_ENV"
 	echo "INSTALL_SIZE=$INSTALL_SIZE" >> "$GITHUB_ENV"
 else
 	echo "VERSION=$VERSION"
+	echo "STATUS=$STATUS"
 	echo "DOWNLOAD_SHA256=$DOWNLOAD_SHA256"
 	echo "DOWNLOAD_SIZE=$DOWNLOAD_SIZE"
 	echo "DOWNLOAD_URL=$DOWNLOAD_URL"

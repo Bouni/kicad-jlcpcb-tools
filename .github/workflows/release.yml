@@ -1,0 +1,57 @@
+---
+# Release the commit of a nightly build under the next YYYY.MM.NN, as a new
+# tag and build with status "stable". Publishing a nightly's own build as
+# stable instead would move its users off nightlies (see
+# scripts/release_versions.py).
+
+name: Release
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: Nightly tag to release, such as nightly-2026-12-14 (not the newest)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Every tag, to number the release and check it against the nightlies.
+          fetch-depth: 0
+
+      - name: Tag the nightly's commit as the next release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY: ${{ inputs.nightly }}
+        run: |
+          tag=$(python3 -m scripts.release_versions next-release "$NIGHTLY")
+          commit=$(git rev-parse "refs/tags/$NIGHTLY^{commit}")
+          notes=()
+          previous=$(gh release view --json tagName --jq .tagName 2> /dev/null || true)
+          if [ -n "$previous" ]; then
+            notes=(--notes-start-tag "$previous")
+          fi
+          gh release create "$tag" --target "$commit" --latest \
+            --title "$tag" --generate-notes "${notes[@]}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: tag
+    uses: ./.github/workflows/kicad-pcm.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit

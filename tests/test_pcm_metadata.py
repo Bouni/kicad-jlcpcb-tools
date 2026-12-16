@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 
@@ -52,6 +53,7 @@ def _write_archive_metadata(template: str, metadata_path: Path) -> dict[str, Any
         env={
             **os.environ,
             "VERSION": "2026.09.15",
+            "STATUS": "stable",
             "METADATA_FILE": str(metadata_path),
         },
         check=True,
@@ -112,7 +114,7 @@ def test_archive_metadata_keeps_minimum_without_release_download_fields(
     assert archive["versions"] == [
         {
             "version": "2026.09.15",
-            "status": "testing",
+            "status": "stable",
             "kicad_version": minimum_version,
             "kicad_version_max": "10.0",
         }
@@ -136,10 +138,80 @@ def test_archive_metadata_without_a_maximum_stays_valid(tmp_path: Path) -> None:
     assert archive["versions"] == [
         {
             "version": "2026.09.15",
-            "status": "testing",
+            "status": "stable",
             "kicad_version": minimum,
         }
     ]
+
+
+def test_release_dispatch_passes_the_pcm_version_and_status() -> None:
+    """The repository rebuild lists the PCM version, not the tag, with its status."""
+    inputs = _dispatch_inputs()
+
+    assert inputs["VERSION"] == "${{env.VERSION}}"
+    assert inputs["STATUS"] == "${{env.STATUS}}"
+
+
+def test_nightly_archive_is_named_by_tag_and_listed_by_pcm_version(
+    tmp_path: Path,
+) -> None:
+    """A nightly's zip and download URL use its tag; KiCad sees YYYY.MMDD, development."""
+    required = ("zip", "unzip", "shasum", "sed", "awk")
+    missing = [command for command in required if shutil.which(command) is None]
+    if missing:
+        pytest.skip(f"PCM build tools unavailable: {', '.join(missing)}")
+    script = (_PCM / "create_pcm_archive.sh").read_text(encoding="utf-8")
+    files = script.split("for file in ", 1)[1].split(";", 1)[0].split()
+    directories = script.split("for dir in ", 1)[1].split(";", 1)[0].split()
+    # The smallest source tree the script packages: one file of each kind.
+    for name in files:
+        if "*" not in name:
+            (tmp_path / name).write_text("{}\n", encoding="utf-8")
+    (tmp_path / "plugin.py").write_text("", encoding="utf-8")
+    for name in directories:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/example_post_generate_git_checkpoint.sh").write_text(
+        "", encoding="utf-8"
+    )
+    shutil.copytree(
+        _PCM, tmp_path / "PCM", ignore=shutil.ignore_patterns("archive", "*.zip")
+    )
+    github_env = tmp_path / "github_env"
+
+    subprocess.run(
+        [
+            _shell(),
+            "PCM/create_pcm_archive.sh",
+            "nightly-2026-12-16",
+            "2026.1216",
+            "development",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_ENV": str(github_env)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with ZipFile(tmp_path / "PCM" / "KiCAD-PCM-nightly-2026-12-16.zip") as archive:
+        metadata = json.loads(archive.read("metadata.json"))
+        version_file = archive.read("plugins/VERSION").decode().strip()
+    assert metadata["versions"][0]["version"] == "2026.1216"
+    assert metadata["versions"][0]["status"] == "development"
+    assert version_file == "nightly-2026-12-16"
+    exported = dict(
+        line.split("=", 1)
+        for line in github_env.read_text(encoding="utf-8").splitlines()
+    )
+    assert exported["VERSION"] == "2026.1216"
+    assert exported["STATUS"] == "development"
+    # The URL goes into a JSON string, so its slashes come escaped.
+    assert json.loads(f'"{exported["DOWNLOAD_URL"]}"') == (
+        "https://github.com/Bouni/kicad-jlcpcb-tools/releases/download/"
+        "nightly-2026-12-16/KiCAD-PCM-nightly-2026-12-16.zip"
+    )
 
 
 def test_release_dispatch_passes_the_archive_kicad_range(tmp_path: Path) -> None:

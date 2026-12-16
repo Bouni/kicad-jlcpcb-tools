@@ -1,0 +1,76 @@
+---
+# Publish the newest tested commit on main as a nightly build. KiCad's plugin
+# manager sees it as version YYYY.MMDD with status "development": users on a
+# stable release are never offered it, and users who install one are offered
+# every newer nightly (see scripts/release_versions.py).
+
+name: Nightly build
+on:  # yamllint disable-line rule:truthy
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # A fork has no token for Bouni/bouni-kicad-repository, so it would only
+    # collect nightly pre-releases that never reach the plugin manager.
+    if: github.repository == 'Bouni/kicad-jlcpcb-tools'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Every tag and commit, to compare with the previous nightly.
+          fetch-depth: 0
+
+      - name: Find the newest commit on main that passed the Tests workflow
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(gh run list --workflow tests.yml --branch main --event push \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          if [ -z "$commit" ]; then
+            echo "::notice::No commit on main has passed the Tests workflow yet"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Choose tonight's tag
+        id: next
+        if: steps.tested.outputs.commit != ''
+        env:
+          COMMIT: ${{ steps.tested.outputs.commit }}
+        run: python3 -m scripts.release_versions next-nightly "$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Create the nightly pre-release
+        if: steps.next.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.tested.outputs.commit }}
+          TAG: ${{ steps.next.outputs.tag }}
+          PREVIOUS: ${{ steps.next.outputs.previous }}
+        run: |
+          notes=()
+          if [ -n "$PREVIOUS" ]; then
+            notes=(--notes-start-tag "$PREVIOUS")
+          fi
+          gh release create "$TAG" --target "$COMMIT" --prerelease --latest=false \
+            --title "Nightly build ${TAG#nightly-}" --generate-notes "${notes[@]}"
+
+  publish:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    uses: ./.github/workflows/kicad-pcm.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit

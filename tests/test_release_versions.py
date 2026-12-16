@@ -1,0 +1,320 @@
+"""Nightly and release version numbers keep each KiCad user on the track they chose."""
+
+from datetime import date, timedelta
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from scripts import release_versions as rv
+
+
+def test_nightly_tag_becomes_a_development_version():
+    """A nightly is published as YYYY.MMDD with status development."""
+    assert rv.pcm_version("nightly-2026-12-16") == ("2026.1216", "development")
+    assert rv.pcm_version("nightly-2027-01-05") == ("2027.0105", "development")
+
+
+def test_release_tag_is_its_own_stable_version():
+    """A three-part release tag that KiCad accepts is published as stable."""
+    assert rv.pcm_version("2026.12.11") == ("2026.12.11", "stable")
+    assert rv.pcm_version("2021.12.1") == ("2021.12.1", "stable")
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v1.0",
+        "2026.12.16.99",  # four parts
+        "992026.12.16",  # six-digit major
+        "2026.1214",  # a nightly's version: publishing it stable moves its users
+        "2026",
+        "nightly-2026-13-01",  # no such month
+        "nightly-2026-02-30",  # no such day
+        "nightly-2026-1-1",
+        "nightly-2026-12-16-2",
+    ],
+)
+def test_tags_kicad_would_reject_are_refused(tag):
+    """Refused: tags KiCad's schema rejects, false dates, and nightly-shaped versions."""
+    with pytest.raises(rv.ReleaseError):
+        rv.pcm_version(tag)
+
+
+def test_version_key_matches_kicads_parse():
+    """Parts are decimal numbers (leading zeros ignored), missing parts are 0."""
+    assert rv.version_key("2026.0105") == (2026, 105, 0)
+    assert rv.version_key("2026.12.09") == (2026, 12, 9)
+    assert rv.version_key("2026") == (2026, 0, 0)
+
+
+def test_every_nightly_sorts_above_every_release_of_its_year():
+    """No YYYY.MM.NN release of a year can outrank a nightly of the same year."""
+    year = 2026
+    nightlies = [date(year, 1, 1) + timedelta(days=n) for n in range(365)]
+    top_release = rv.version_key(f"{year}.12.99")
+    lowest_nightly = min(
+        rv.version_key(rv.pcm_version(f"nightly-{day:%Y-%m-%d}")[0])
+        for day in nightlies
+    )
+    assert lowest_nightly > top_release
+
+
+def test_a_new_year_release_outranks_last_years_nightlies():
+    """The year boundary is the one case the release check exists for."""
+    december = rv.version_key(rv.pcm_version("nightly-2026-12-31")[0])
+    assert rv.version_key("2027.01.01") > december
+
+
+_DECEMBER = ["2026.1214", "2026.1216"]
+
+
+def test_check_release_allows_a_release_below_the_newest_nightly():
+    """A release in the same year as the newest published nightly is allowed."""
+    rv.check_release("2026.12.11", _DECEMBER)
+
+
+def test_check_release_refuses_a_release_above_the_newest_nightly():
+    """In January, before a nightly of the year is published, a release would move nightly users."""
+    with pytest.raises(rv.ReleaseError, match="above 2026.1216, the newest nightly"):
+        rv.check_release("2027.01.01", _DECEMBER)
+
+
+def test_check_release_allows_any_release_before_the_first_nightly():
+    """With no nightly published there is nobody on the development track."""
+    rv.check_release("2027.01.01", [])
+
+
+def test_next_release_numbers_on_from_this_months_releases():
+    """The next number follows this month's highest, ignoring other months and nightlies."""
+    tags = [
+        "2026.11.07",
+        "2026.12.09",
+        "2026.12.10",
+        "2026.12.1",
+        "nightly-2026-12-14",
+        "nightly-2026-12-16",
+    ]
+    assert rv.next_release(
+        "nightly-2026-12-14", tags, _DECEMBER, date(2026, 12, 18)
+    ) == ("2026.12.11")
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [("2026.12.1", "2026.12.02"), ("2026.12.100", "2026.12.101")],
+)
+def test_next_release_numbers_as_kicad_reads_them(release, expected):
+    """2026.12.1 is 2026.12.01 to KiCad, so the next release must be 02, not 01 again."""
+    tags = [release, "nightly-2026-12-14", "nightly-2026-12-16"]
+    assert (
+        rv.next_release("nightly-2026-12-14", tags, _DECEMBER, date(2026, 12, 18))
+        == expected
+    )
+
+
+def test_next_release_starts_a_month_at_01():
+    """A month with no release yet starts at 01."""
+    tags = ["2026.11.07", "nightly-2026-12-14", "nightly-2026-12-16"]
+    assert rv.next_release(
+        "nightly-2026-12-14", tags, _DECEMBER, date(2026, 12, 18)
+    ) == ("2026.12.01")
+
+
+def test_next_release_refuses_the_newest_nightly():
+    """Users who keep up with nightlies must already have something newer."""
+    tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
+    with pytest.raises(rv.ReleaseError, match="newest nightly"):
+        rv.next_release("nightly-2026-12-16", tags, _DECEMBER, date(2026, 12, 18))
+
+
+def test_next_release_refuses_a_missing_or_malformed_nightly():
+    """Only an existing nightly tag can be released."""
+    tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
+    with pytest.raises(rv.ReleaseError, match="no tag"):
+        rv.next_release("nightly-2026-12-15", tags, _DECEMBER, date(2026, 12, 18))
+    with pytest.raises(rv.ReleaseError, match="not a nightly tag"):
+        rv.next_release("2026.12.10", tags, _DECEMBER, date(2026, 12, 18))
+
+
+def test_next_release_waits_for_the_years_first_published_nightly():
+    """A January release is refused until a January nightly is in the plugin manager.
+
+    A nightly tag whose publication failed does not count: its users never got it.
+    """
+    tags = ["nightly-2026-12-20", "nightly-2026-12-28", "nightly-2027-01-04"]
+    published = ["2026.1220", "2026.1228"]
+    with pytest.raises(rv.ReleaseError, match="Wait until a nightly"):
+        rv.next_release("nightly-2026-12-20", tags, published, date(2027, 1, 5))
+    published.append("2027.0104")
+    assert rv.next_release("nightly-2026-12-20", tags, published, date(2027, 1, 5)) == (
+        "2027.01.01"
+    )
+
+
+_NIGHTLIES = ["2026.12.10", "nightly-2026-12-14", "nightly-2026-12-15"]
+
+
+def test_next_nightly_tags_a_new_commit():
+    """A commit no nightly has yet gets tonight's tag."""
+    assert rv.next_nightly(
+        "bbb", _NIGHTLIES, "aaa", True, True, date(2026, 12, 16)
+    ) == ("nightly-2026-12-16")
+
+
+def test_next_nightly_tags_the_first_commit_ever():
+    """With no nightly yet, the newest tested commit gets one."""
+    assert rv.next_nightly(
+        "aaa", ["2026.12.10"], None, True, True, date(2026, 12, 16)
+    ) == ("nightly-2026-12-16")
+
+
+def test_next_nightly_skips_a_commit_the_newest_nightly_has():
+    """No new commit on main, no new nightly."""
+    with pytest.raises(rv.NoNightly, match="nightly-2026-12-15 already has aaa"):
+        rv.next_nightly("aaa", _NIGHTLIES, "aaa", True, True, date(2026, 12, 16))
+
+
+def test_next_nightly_tags_an_unchanged_commit_in_a_new_year():
+    """Releases wait for the year's first nightly, so it comes even if main has not moved."""
+    tags = ["nightly-2026-12-30", "nightly-2026-12-31"]
+    tag = rv.next_nightly("aaa", tags, "aaa", True, True, date(2027, 1, 1))
+    assert tag == "nightly-2027-01-01"
+    tags.append(tag)
+    assert rv.next_release(
+        "nightly-2026-12-31", tags, ["2026.1231", "2027.0101"], date(2027, 1, 2)
+    ) == ("2027.01.01")
+
+
+def test_next_nightly_makes_one_a_night():
+    """A second run on the same day makes nothing, even for a newer commit."""
+    tags = [*_NIGHTLIES, "nightly-2026-12-16"]
+    with pytest.raises(rv.NoNightly, match="exists already"):
+        rv.next_nightly("ccc", tags, "bbb", True, True, date(2026, 12, 16))
+
+
+def test_next_nightly_skips_a_commit_from_before_nightly_builds():
+    """A commit without this module cannot be packaged, so it gets no tag."""
+    with pytest.raises(rv.NoNightly, match="predates nightly builds"):
+        rv.next_nightly("bbb", _NIGHTLIES, "aaa", True, False, date(2026, 12, 16))
+
+
+def test_next_nightly_skips_an_older_commit():
+    """A commit before the newest nightly's would publish older code as newer."""
+    with pytest.raises(rv.NoNightly, match="does not follow nightly-2026-12-15"):
+        rv.next_nightly("old", _NIGHTLIES, "aaa", False, True, date(2026, 12, 16))
+
+
+def test_published_nightlies_reads_this_plugins_development_versions(monkeypatch):
+    """Only this plugin's development entries count, as the plugin manager lists them."""
+    feed = {
+        "packages": [
+            {
+                "identifier": "other.plugin",
+                "versions": [{"version": "2027.0101", "status": "development"}],
+            },
+            {
+                "identifier": rv.PACKAGE,
+                "versions": [
+                    {"version": "2026.12.10", "status": "stable"},
+                    {"version": "2026.1215", "status": "development"},
+                ],
+            },
+        ]
+    }
+    monkeypatch.setattr(
+        rv.urllib.request,
+        "urlopen",
+        lambda url, timeout: io.BytesIO(json.dumps(feed).encode()),
+    )
+    assert rv.published_nightlies() == ["2026.1215"]
+
+
+def test_published_nightlies_reports_an_unreadable_feed(monkeypatch):
+    """No feed, no release: the check cannot be skipped."""
+
+    def refuse(url, timeout):
+        raise OSError("network down")
+
+    monkeypatch.setattr(rv.urllib.request, "urlopen", refuse)
+    with pytest.raises(rv.ReleaseError, match="Cannot read"):
+        rv.published_nightlies()
+
+
+def test_git_lookups_read_a_real_repository(tmp_path, monkeypatch):
+    """The tag's commit and the file check read what git has, not the work tree."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "before")
+    before = git("rev-parse", "HEAD")
+    Path("scripts").mkdir()
+    Path(rv.TOOLING).write_text("", encoding="utf-8")
+    git("add", rv.TOOLING)
+    git("commit", "-q", "-m", "after")
+    after = git("rev-parse", "HEAD")
+    git("tag", "-a", "-m", "annotated", "nightly-2026-12-15", before)
+
+    assert rv.git_tags() == ["nightly-2026-12-15"]
+    assert rv.git_tag_commit("nightly-2026-12-15") == before
+    assert rv.git_has_file(after, rv.TOOLING)
+    assert not rv.git_has_file(before, rv.TOOLING)
+    assert rv.git_descends(after, before)
+    assert rv.git_descends(before, before)
+    assert not rv.git_descends(before, after)
+
+
+def test_main_prints_the_nightly_tag_and_the_previous_one(monkeypatch, capsys):
+    """next-nightly prints lines for GITHUB_OUTPUT, naming the previous nightly."""
+    monkeypatch.setattr(rv, "git_tags", lambda: list(_NIGHTLIES))
+    monkeypatch.setattr(rv, "git_tag_commit", lambda tag: "aaa")
+    monkeypatch.setattr(rv, "git_has_file", lambda commit, path: True)
+    monkeypatch.setattr(rv, "git_descends", lambda commit, ancestor: True)
+    assert rv.main(["next-nightly", "bbb"]) == 0
+    tag, previous = capsys.readouterr().out.splitlines()
+    assert tag.startswith("tag=nightly-")
+    assert previous == "previous=nightly-2026-12-15"
+
+
+def test_main_reports_no_nightly_as_a_notice(monkeypatch, capsys):
+    """Nothing new to build is not a failure: exit 0, print nothing, leave a notice."""
+    monkeypatch.setattr(rv, "git_tags", lambda: list(_NIGHTLIES))
+    monkeypatch.setattr(rv, "git_has_file", lambda commit, path: False)
+    monkeypatch.setattr(rv, "git_tag_commit", lambda tag: "aaa")
+    assert rv.main(["next-nightly", "bbb"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("::notice::bbb predates nightly builds")
+
+
+def test_main_prints_output_lines(monkeypatch, capsys):
+    """The info command prints lines for GITHUB_OUTPUT; a nightly needs no feed."""
+    monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2026-12-16"])
+    monkeypatch.setattr(rv, "published_nightlies", lambda: pytest.fail("no feed"))
+    assert rv.main(["info", "nightly-2026-12-16"]) == 0
+    assert capsys.readouterr().out == "version=2026.1216\nstatus=development\n"
+
+
+def test_main_checks_a_release_against_the_published_nightlies(monkeypatch, capsys):
+    """A release is checked against the feed, not against tags."""
+    monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2027-01-01"])
+    monkeypatch.setattr(rv, "published_nightlies", lambda: ["2026.1231"])
+    assert rv.main(["info", "2027.01.01"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith(
+        "::error::Release 2027.01.01 would sort above 2026.1231"
+    )

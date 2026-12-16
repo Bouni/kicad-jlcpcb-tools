@@ -546,21 +546,57 @@ entering the name of the kicad-jlcpcb-tools folder, <i><b>{kicad-jlcpcb-tools fo
 
 ## How to release new versions of this plugin
 
-[bouni-kicad-repository](https://raw.githubusercontent.com/Bouni/bouni-kicad-repository/main/repository.json) contains the
-files for the latest version of the plugin, in the format KiCAD expects from external plugins.
+[bouni-kicad-repository](https://raw.githubusercontent.com/Bouni/bouni-kicad-repository/main/repository.json) holds the
+plugin's versions in the format KiCad's Plugin and Content Manager (PCM) expects. Two kinds of build go there:
 
-To release a new version of this plugin:
+- **Nightly builds.** Every night the 'Nightly build' workflow (nightly.yml) takes the newest commit on main that passed
+  the 'Tests' workflow. If no nightly has it yet, the workflow tags it `nightly-YYYY-MM-DD`, creates a pre-release and
+  publishes it as version `YYYY.MMDD` with status *development*.
+- **Releases.** A maintainer releases the commit of a nightly that has been out for a while, as a new tag `YYYY.MM.NN`
+  and a new build with status *stable*.
 
-1. In the <b>kicad-jlcpcb-plugin</b> repository:
-   1. Visit the releases page ![Release step 1](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_1.png)
-   1. Click on 'Choose a tag', enter the next release number, say 2025.04.01 for example, and click on 'Create Tag' ![Release step 2](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_2.png)
-   1. Click 'Generate release notes' ![Release step 3](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_3.png)
-   1. If the release notes looks good, click on 'Publish release' ![Release step 4](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_4.png)
-1. Automatically the new release will trigger the 'kicad-pcm' workflow which will:
-   1. Pull the latest plugin tag
-   1. Create the appropriate pcm archive
-   1. Upload the zip as an asset to a new GitHub release
-   1. benc-uk/workflow-dispatch@v1 is used to trigger the 'Rebuild repository' workflow in [bouni-kicad-repository](https://github.com/Bouni/bouni-kicad-repository)
+KiCad offers an update only when it is newer and at least as stable as the installed version, and it installs the
+newest stable version by default. So users on a release are offered only releases, and users who choose a nightly in
+the plugin manager's version list are offered every newer nightly. A release is never newer than a nightly of the
+same year, so nightly users stay on nightlies.
+
+### Releasing a nightly
+
+1. Pick a nightly from the [releases page](https://github.com/Bouni/kicad-jlcpcb-tools/releases) that a newer
+   nightly has followed, say `nightly-2026-12-14`.
+1. Under Actions, run the 'Release' workflow (release.yml) with that tag.
+1. The workflow tags the same commit with the next number of the month, say `2026.12.11`, creates a GitHub release
+   with generated notes, and publishes it.
+
+The workflow refuses the newest nightly, so that nightly users already have something newer than the release. At
+the start of a year it also refuses until that year's first nightly is in the plugin manager, because until then a
+release would be newer than every nightly and nightly users would be moved to it. The 'Nightly build' workflow makes
+that nightly on the year's first night even if main has not changed.
+
+A release can still be published by hand, without a nightly. Its tag needs three parts, such as 2026.12.11, because
+two-part versions belong to nightlies:
+
+1. Visit the releases page ![Release step 1](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_1.png)
+1. Click on 'Choose a tag', enter the next release number, say 2025.04.01 for example, and click on 'Create Tag' ![Release step 2](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_2.png)
+1. Click 'Generate release notes' ![Release step 3](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_3.png)
+1. If the release notes looks good, click on 'Publish release' ![Release step 4](https://github.com/Bouni/kicad-jlcpcb-tools/raw/main/images/release_step_4.png)
+
+### How a tag reaches the plugin manager
+
+1. In the <b>kicad-jlcpcb-plugin</b> repository, the 'KiCAD PCM packaging' workflow (kicad-pcm.yml) runs. Publishing
+   a release starts it, and the 'Nightly build' and 'Release' workflows call it. It:
+   1. Checks out the tag and works out its PCM version and status (scripts/release_versions.py)
+   1. Creates the appropriate pcm archive
+   1. Uploads the zip as an asset to the tag's GitHub release
+   1. Uses benc-uk/workflow-dispatch@v1 to trigger the 'Rebuild repository' workflow in
+      [bouni-kicad-repository](https://github.com/Bouni/bouni-kicad-repository). This needs the `PERSONAL_TOKEN`
+      secret: a fine-grained token for bouni-kicad-repository only, with read and write access to Actions.
 1. Automatically in the <b>bouni-kicad-repository</b>, the 'Rebuild repository' (rebuild.yml) workflow runs 'generate.py'
-   1. generate.py updates .json and the latest .zip file using the release assets from the kicad-jlcpcb-plugin repository
+   1. generate.py adds the version with its status to packages.json, keeps the newest 14 nightlies, and updates
+      repository.json
 1. The plugin should now be visible to users via the plugin manager.
+
+If a step fails, for example because the token has expired, run 'KiCAD PCM packaging' again from the Actions tab with
+the tag once the cause is fixed. Tags from before nightly builds cannot be packaged this way, because their commits
+lack scripts/release_versions.py: run 'Rebuild repository' in bouni-kicad-repository by hand with the values of the
+release's zip instead.
