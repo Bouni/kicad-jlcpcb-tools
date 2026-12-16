@@ -127,22 +127,27 @@ def relative_imports(source: str, package: str) -> set[str]:
     return found - {""}
 
 
-def _module_path(name: str) -> Path:
+def _module_path(name: str, root: Path = ROOT) -> Path:
     """Return the file of a plugin module or package, named from the root."""
-    path = ROOT.joinpath(*name.split("."))
+    path = root.joinpath(*name.split("."))
     return path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
 
 
-def _reached(modules: Iterable[str]) -> set[str]:
-    """Return these plugin modules and every one they import, at any depth."""
+def _reached(modules: Iterable[str], root: Path = ROOT) -> set[str]:
+    """Return these plugin modules and every one they import, at any depth.
+
+    Importing a module runs each package above it first, so those count too.
+    """
     reached: set[str] = set()
     pending = list(modules)
     while pending:
         name = pending.pop()
-        path = _module_path(name)
+        path = _module_path(name, root)
         if name in reached or not path.is_file():
             continue
         reached.add(name)
+        parts = name.split(".")
+        pending.extend(".".join(parts[:end]) for end in range(1, len(parts)))
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         pending.extend(relative_imports(path.read_text(encoding="utf-8"), package))
     return reached
@@ -325,8 +330,9 @@ def test_the_application_layer_imports_neither_wx_nor_pcbnew() -> None:
 def test_no_module_the_application_layer_reaches_imports_wx() -> None:
     """No plugin module the application layer imports, at any depth, imports wx.
 
-    Importing the session runs only its modules' top-level imports; one
-    inside a function waits for its first call, so this follows the source.
+    Nor does a package above one, whose initializer runs first. Importing
+    the session runs only its modules' top-level imports; one inside a
+    function waits for its first call, so this follows the source.
     """
     reached = _reached(
         f"app.{path.stem}" if path.stem != "__init__" else "app"
@@ -340,6 +346,30 @@ def test_no_module_the_application_layer_reaches_imports_wx() -> None:
         for name, source in sources.items()
         if import_statements(source, "wx") + imports_by_name(source, "wx")
     } == set()
+
+
+def test_the_walk_counts_the_packages_above_each_module(tmp_path: Path) -> None:
+    """Importing helper.reader runs helper/__init__.py first, so its wx counts."""
+    for relative, source in {
+        "app/__init__.py": "",
+        "app/view.py": "from ..helper.reader import VALUE\n",
+        "helper/__init__.py": "import wx\n",
+        "helper/reader.py": "VALUE = 1\n",
+    }.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    reached = _reached({"app.view"}, tmp_path)
+
+    assert reached == {"app", "app.view", "helper", "helper.reader"}
+    assert {
+        name
+        for name in reached
+        if import_statements(
+            _module_path(name, tmp_path).read_text(encoding="utf-8"), "wx"
+        )
+    } == {"helper"}
 
 
 @pytest.mark.parametrize(

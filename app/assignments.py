@@ -30,8 +30,8 @@ class PartUpdate:
 
     An assignment gives the number and the catalog's type, stock and
     parameters, with ``part``, the row as the store now reads it with its
-    supplier facts. An exclusion change gives the two flags as the board now
-    holds them. ``repeated`` names the assignment fields the footprint holds
+    supplier facts. An exclusion change gives the flags as the board now
+    holds them; one it leaves as None keeps what the row shows. ``repeated`` names the assignment fields the footprint holds
     more than once, in its order; every field of those names now holds the
     row's number, or is empty after a clear.
     """
@@ -349,11 +349,19 @@ class Assignments:
         )
 
     def toggle(self, references: Sequence[str], *, bom: bool, pos: bool) -> Outcome:
-        """Flip the BOM exclusion, the position exclusion, or both, by reference."""
+        """Flip the BOM exclusion, the position exclusion, or both, by reference.
+
+        Each update gives both flags as the board now holds them. A reference
+        that more than one footprint holds is edited on the first, as a lookup
+        by reference finds it, yet each of those footprints has a row of its
+        own; its update gives only the flags the toggle wrote, so no row takes
+        another footprint's flag that the toggle left alone.
+        """
         session = self.session
         if (found := self._find(references)) is None:
             return Outcome(False)
         targets, skipped = found
+        board = session.board
         updates = []
         edits = []
         for reference, footprint in targets:
@@ -364,15 +372,20 @@ class Assignments:
             if pos:
                 flags["exclude_from_pos"] = not state.exclude_from_pos
             edits.append(default_edit(footprint, flags=tuple(flags.items())))
+            shown = (
+                flags
+                if board is not None and len(board.by_reference(reference)) > 1
+                else {
+                    "exclude_from_bom": state.exclude_from_bom,
+                    "exclude_from_pos": state.exclude_from_pos,
+                    **flags,
+                }
+            )
             updates.append(
                 PartUpdate(
                     reference,
-                    exclude_from_bom=flags.get(
-                        "exclude_from_bom", state.exclude_from_bom
-                    ),
-                    exclude_from_pos=flags.get(
-                        "exclude_from_pos", state.exclude_from_pos
-                    ),
+                    exclude_from_bom=shown.get("exclude_from_bom"),
+                    exclude_from_pos=shown.get("exclude_from_pos"),
                 )
             )
         if not edits or not session.apply("change assembly exclusions", edits):

@@ -101,8 +101,10 @@ class SwigBackend:
         """Run a design-variant edit inside KiCad's action wrapper when it changes anything.
 
         Transitional: variant edits still go through the variant adapter, and
-        reach the wrapper here until they move behind ``apply``.
+        reach the wrapper here until they move behind ``apply``. Like
+        ``apply``, it refuses once a failed write could not be undone.
         """
+        self._check_reliable()
         if self._commit is None or not needed():
             apply()
         else:

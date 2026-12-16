@@ -701,7 +701,10 @@ def test_a_failed_read_back_does_not_stop_the_fields_being_put_back(
 def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
     swig: SimpleNamespace,
 ) -> None:
-    """The other footprints are still put back, and the backend refuses to go on."""
+    """The other footprints are still put back, and the backend refuses to go on.
+
+    That includes the variant edits that reach the wrapper through it.
+    """
     first, second = Footprint("R1", {"LCSC": "C100"}), Footprint("R2", {"LCSC": "C200"})
     second.fail_after = "LCSC"
     second.reject_text = "C200"
@@ -719,6 +722,12 @@ def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
         backend.edits_needed(retry)
     with pytest.raises(swig.api.EditRecoveryFailed):
         backend.apply("again", retry)
+    calls: list[str] = []
+    with pytest.raises(swig.api.EditRecoveryFailed):
+        backend.legacy_variant_edit(
+            lambda: calls.append("apply"), lambda: not calls.append("needed")
+        )
+    assert calls == []
     assert backend.snapshot().components
 
 

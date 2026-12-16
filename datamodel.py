@@ -628,12 +628,21 @@ class PartListDataModel(_StockDataModel):
         self.ItemChanged(self.ObjectToItem(obj))
 
     def set_bom_pos(
-        self, item: Any, *, exclude_from_bom: bool, exclude_from_pos: bool
+        self,
+        item: Any,
+        *,
+        exclude_from_bom: Optional[bool],  # noqa: UP045
+        exclude_from_pos: Optional[bool],  # noqa: UP045
     ) -> None:
-        """Show an item's BOM and position exclusions as the board holds them."""
+        """Show an item's BOM and position exclusions as the board holds them.
+
+        A flag given as None keeps the icon it has.
+        """
         obj = self.ItemToObject(item)
-        obj[self.columns["BOM_COL"]] = self.bom_pos_icons[int(exclude_from_bom)]
-        obj[self.columns["POS_COL"]] = self.bom_pos_icons[int(exclude_from_pos)]
+        if exclude_from_bom is not None:
+            obj[self.columns["BOM_COL"]] = self.bom_pos_icons[int(exclude_from_bom)]
+        if exclude_from_pos is not None:
+            obj[self.columns["POS_COL"]] = self.bom_pos_icons[int(exclude_from_pos)]
         self.ItemChanged(self.ObjectToItem(obj))
 
 

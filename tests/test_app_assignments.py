@@ -512,3 +512,39 @@ def test_a_toggle_flips_each_footprints_own_flags(
         (u.reference, u.exclude_from_bom, u.exclude_from_pos) for u in outcome.updates
     ][0] == ("R1", *expected)
     assert session.backend.applied == ["change assembly exclusions"]
+
+
+@pytest.mark.parametrize(
+    "bom, pos, shown",
+    [
+        (True, False, (True, None)),
+        (False, True, (None, False)),
+        (True, True, (True, False)),
+    ],
+)
+def test_a_toggle_on_a_repeated_reference_gives_only_the_flags_it_wrote(
+    app: SimpleNamespace, bom: bool, pos: bool, shown: tuple[Any, Any]
+) -> None:
+    """Each R1 has a row of its own; the other flag stays each row's own.
+
+    The edit reaches the first R1, as a lookup by reference does, so its
+    position flag is no fact about the second R1's row.
+    """
+    session = app.session(
+        app.fake.component("R1", uuid="first", exclude_from_pos=True),
+        app.fake.component("R1", uuid="second"),
+    )
+
+    outcome = session.toggle(["R1"], bom=bom, pos=pos)
+
+    first, second = session.backend.snapshot().by_reference("R1")
+    assert (first.default.exclude_from_bom, first.default.exclude_from_pos) == (
+        bom,
+        not pos,
+    )
+    assert (second.default.exclude_from_bom, second.default.exclude_from_pos) == (
+        False,
+        False,
+    )
+    (update,) = outcome.updates
+    assert (update.exclude_from_bom, update.exclude_from_pos) == shown
