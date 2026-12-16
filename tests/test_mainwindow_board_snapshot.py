@@ -684,6 +684,6 @@ def test_a_read_back_that_fails_after_the_edit_is_kept_stops_further_edits(
     window.partlist_data_model.set_bom_pos.assert_not_called()
     assert window._project_storage_unavailable is True
     assert window.project_storage_status.SetToolTip.call_args.args[0] == (
-        "A board edit was saved, but the board could not be read again. "
-        "Inspect the PCB and reopen JLCPCB Tools. (footprint list unavailable)"
+        "A board edit was applied to the open PCB, but the PCB could not be read "
+        "again. Inspect the PCB and reopen JLCPCB Tools. (footprint list unavailable)"
     )

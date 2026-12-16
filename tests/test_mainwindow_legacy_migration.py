@@ -625,6 +625,53 @@ def test_initialisation_stops_once_recovery_leaves_the_board_unreliable(
     controller._update_enabled.assert_not_called()
 
 
+def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
+    make_window: Callable[..., Any], mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recovery's write is kept, but the board can't be read again.
+
+    The window refuses the board, and the matrix, already open with a read
+    from before the write, can't write either: the backend it writes through
+    refuses too.
+    """
+    footprint = LinkedFootprint(fields={})
+    window = make_window(footprints=[footprint])
+    seed(window)
+    board = window.pcbnew.GetBoard()
+
+    def unreadable() -> list[Any]:
+        raise RuntimeError("footprint list unavailable")
+
+    def run_then_fail_reads(change: Callable[[], None]) -> None:
+        change()
+        monkeypatch.setattr(board, "GetFootprints", unreadable)
+
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, commit=run_then_fail_reads
+    )
+    controller = SimpleNamespace(
+        cache=window.store,
+        session=SimpleNamespace(_check_board=lambda: None, reliable=True),
+        refresh=MagicMock(),
+        _update_enabled=MagicMock(),
+    )
+    window._variant_mode = True
+    window._variant_controller = controller
+
+    window.init_store()
+
+    assert footprint.field.text == "C123"
+    assert not window.session.reliable
+    assert window._project_storage_unavailable and window.store is None
+    controller.refresh.assert_not_called()
+    calls: list[str] = []
+    with pytest.raises(mainwindow.BoardChanged, match="applied to the open PCB"):
+        window.backend.legacy_variant_edit(
+            lambda: calls.append("apply"), lambda: not calls.append("needed")
+        )
+    assert calls == []
+
+
 @pytest.mark.parametrize("source", ["pcb_only", "pcb_only_root", "no_schematic"])
 def test_recover_native_only_legacy_assignments_before_initial_display(
     make_window: Callable[..., Any],

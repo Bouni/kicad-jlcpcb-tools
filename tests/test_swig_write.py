@@ -892,7 +892,9 @@ def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
     """The write stays, and the failed read is raised as the board having changed.
 
     The caller then works out no edit from what it read before the write,
-    which could undo it.
+    which could undo it. Nor can any other caller: the backend refuses every
+    later edit, the variant edits that reach the wrapper through it included,
+    even once the board reads again.
     """
     fp = Footprint("R1", {"LCSC": "C100"})
     board = swig_doubles.Board([fp])
@@ -915,6 +917,19 @@ def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
         f"{swig.api.BOARD_UNREAD} (footprint list unavailable)"
     )
     assert fp.fields["LCSC"].text == "C999"
+    monkeypatch.undo()
+    retry = [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
+    with pytest.raises(swig.api.BoardUnread):
+        backend.edits_needed(retry)
+    with pytest.raises(swig.api.BoardUnread):
+        backend.apply("again", retry)
+    calls: list[str] = []
+    with pytest.raises(swig.api.BoardUnread, match=swig.api.BOARD_UNREAD):
+        backend.legacy_variant_edit(
+            lambda: calls.append("apply"), lambda: not calls.append("needed")
+        )
+    assert calls == []
+    assert backend.snapshot().components
 
 
 @pytest.mark.parametrize(

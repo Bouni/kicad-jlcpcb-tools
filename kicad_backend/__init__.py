@@ -39,7 +39,9 @@ class BoardUnread(BoardChanged):
 
     What the caller read before the write no longer shows the board, and an
     edit worked out from it could undo the write, so the board is refused as
-    if it had changed.
+    if it had changed. The backend refuses every later edit, as it does once
+    a failed write could not be undone, so an editor holding a read of its
+    own, such as the variant matrix, cannot write from it either.
     """
 
 
@@ -82,8 +84,8 @@ BOARD_UNRESTORED = (
     "A board edit could not be restored. Inspect the PCB and reopen JLCPCB Tools."
 )
 BOARD_UNREAD = (
-    "A board edit was saved, but the board could not be read again. "
-    "Inspect the PCB and reopen JLCPCB Tools."
+    "A board edit was applied to the open PCB, but the PCB could not be read "
+    "again. Inspect the PCB and reopen JLCPCB Tools."
 )
 
 
