@@ -191,7 +191,13 @@ class VariantMainController:
         return self.cache.assembly_rows(snapshot, name)
 
     def _update_enabled(self) -> None:
-        ready = self.session.reliable and not self.session.generating
+        # The window's session counts too: once it refuses the board, a
+        # refresh that reads the board again must not bring the controls back.
+        ready = (
+            self.session.reliable
+            and self.dialog.session.reliable
+            and not self.session.generating
+        )
         available = self.session.output_variant in {
             item.name for item in self.session.snapshot.variants
         }
@@ -642,7 +648,12 @@ class VariantMainController:
             self.recompute()
 
     def begin_generation(self, corrections: Any) -> None:
-        """Freeze the explicit output source before preparing any fabrication data."""
+        """Freeze the explicit output source before preparing any fabrication data.
+
+        As for an edit, the window's own session is asked first, so a board
+        it refuses produces no fabrication data either.
+        """
+        self.dialog.session.check_board()
         snapshot, variant = self.session.begin_generation()
         self._publish_output()
         self.dialog.fabrication.begin_generation(

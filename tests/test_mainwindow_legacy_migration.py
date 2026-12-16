@@ -632,7 +632,8 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
 
     The window refuses the board, and the matrix, already open with a read
     from before the write, can't write either: the backend it writes through
-    refuses too.
+    refuses too. Opening the store again hands the window no store, even
+    with no recovery left to run.
     """
     footprint = LinkedFootprint(fields={})
     window = make_window(footprints=[footprint])
@@ -670,6 +671,10 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
             lambda: calls.append("apply"), lambda: not calls.append("needed")
         )
     assert calls == []
+    window._legacy_migration_completed = True
+    window.init_store()
+    assert window._project_storage_unavailable and window.store is None
+    controller.refresh.assert_not_called()
 
 
 @pytest.mark.parametrize("source", ["pcb_only", "pcb_only_root", "no_schematic"])

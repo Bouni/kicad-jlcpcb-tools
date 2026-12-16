@@ -1437,6 +1437,10 @@ class JLCPCBTools(wx.Frame):
         if controller := getattr(self, "_variant_controller", None):
             try:
                 controller.session._check_board()
+                # A board the window refuses gets no store, even when the
+                # matrix can still read it.
+                if not self.session.reliable:
+                    raise BoardChanged(self.session.refusal)
                 self.store = controller.cache
                 self._migrate_legacy_assignments()
                 if not self.session.reliable:

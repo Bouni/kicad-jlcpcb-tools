@@ -104,6 +104,41 @@ def test_once_the_window_refuses_the_board_the_next_toggle_opens_no_undo_step(
     window_ui.run(check)
 
 
+def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_nothing(
+    window_ui: Any,
+) -> None:
+    """A refresh that reads the board again leaves the matrix's controls off.
+
+    The matrix can still read the board, but the window refuses it, so
+    neither Refresh nor the timer brings the controls back, and generation
+    stops before it freezes an output.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        _choose_output(ui, "B")
+        _assert_editing(ui, True)
+        ui.dialog.session.reliable = False
+        ui.dialog.session.refusal = "The window refuses this board."
+        c.refresh()
+        c._on_timer(None)
+        assert c.session.reliable and not c.view._mutations_enabled
+        for control in (
+            c.output_choice,
+            ui.dialog.generate_button,
+            ui.dialog.right_toolbar,
+        ):
+            assert not control.IsEnabled()
+        with pytest.raises(
+            ui.mainwindow.BoardChanged, match="The window refuses this board."
+        ):
+            c.begin_generation(())
+        assert not c.session.generating
+        assert ui.messages == []
+
+    window_ui.run(check)
+
+
 def test_output_header_is_independent_of_selection_editing_and_refresh(
     window_ui: Any,
 ) -> None:

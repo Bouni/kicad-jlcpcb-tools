@@ -37,9 +37,7 @@ class PartUpdate:
     An assignment gives the number and the catalog's type, stock and
     parameters, with ``part``, the row as the store now reads it with its
     supplier facts. An exclusion change gives the two flags as the board now
-    holds them. ``repeated`` names the assignment fields the footprint holds
-    more than once, in its order; every field of those names now holds the
-    row's number, or is empty after a clear.
+    holds them.
     """
 
     reference: str
@@ -50,7 +48,6 @@ class PartUpdate:
     part: Optional[Mapping[str, Any]] = None  # noqa: UP045
     exclude_from_bom: Optional[bool] = None  # noqa: UP045
     exclude_from_pos: Optional[bool] = None  # noqa: UP045
-    repeated: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,14 +88,16 @@ def repeated_assignment_fields(component: ComponentRecord) -> tuple[str, ...]:
     )
 
 
-def _repeated_note(update: PartUpdate, holds: str) -> Message:
+def _repeated_note(reference: str, repeated: Sequence[str], holds: str) -> Message:
     """Say what every field of a repeated name now holds.
 
-    It is true whether the operation wrote them or they already held it.
+    ``repeated`` names the assignment fields the footprint holds more than
+    once, in its order. It is true whether the operation wrote them or they
+    already held it.
     """
-    named = " and more than one named ".join(f'"{name}"' for name in update.repeated)
+    named = " and more than one named ".join(f'"{name}"' for name in repeated)
     return Message.warning(
-        f"Footprint {update.reference} has more than one field named {named}; {holds}."
+        f"Footprint {reference} has more than one field named {named}; {holds}."
     )
 
 
@@ -272,11 +271,12 @@ class Assignments:
                 stock if stock is not None else "",
                 params,
                 current,
-                repeated=repeated_assignment_fields(footprint),
             )
             updates.append(update)
-            if update.repeated:
-                messages.append(_repeated_note(update, f"each now holds {lcsc}"))
+            if repeated := repeated_assignment_fields(footprint):
+                messages.append(
+                    _repeated_note(reference, repeated, f"each now holds {lcsc}")
+                )
             preferences.append(
                 (
                     library_item_name(footprint.footprint_lib_id),
@@ -351,19 +351,16 @@ class Assignments:
             [assignment_edit(footprint, "") for _reference, footprint in targets],
         ):
             return Outcome(False, messages=tuple(skipped))
-        updates = tuple(
-            PartUpdate(reference, repeated=repeated_assignment_fields(footprint))
-            for reference, footprint in targets
-        )
+        updates = tuple(PartUpdate(reference) for reference, _footprint in targets)
         return Outcome(
             True,
             updates,
             (
                 *skipped,
                 *(
-                    _repeated_note(update, "each is now empty")
-                    for update in updates
-                    if update.repeated
+                    _repeated_note(reference, repeated, "each is now empty")
+                    for reference, footprint in targets
+                    if (repeated := repeated_assignment_fields(footprint))
                 ),
             ),
         )

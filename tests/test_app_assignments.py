@@ -328,10 +328,7 @@ def test_every_field_of_a_repeated_name_is_written_and_each_row_says_so(
 
     assigned = session.assign({"R1": "C25804", "R2": "C25804"})
 
-    assert [(u.reference, u.repeated) for u in assigned.updates] == [
-        ("R1", ("LCSC",)),
-        ("R2", ()),
-    ]
+    assert [u.reference for u in assigned.updates] == ["R1", "R2"]
     assert copies("R1") == ["C25804", "C25804"]
     assert session.backend.snapshot().components[0].default.duplicate_names == (
         "LCSC",
@@ -346,10 +343,7 @@ def test_every_field_of_a_repeated_name_is_written_and_each_row_says_so(
 
     cleared = session.clear(["R1", "R2"])
 
-    assert [(u.reference, u.repeated) for u in cleared.updates] == [
-        ("R1", ("LCSC",)),
-        ("R2", ()),
-    ]
+    assert [u.reference for u in cleared.updates] == ["R1", "R2"]
     assert copies("R1") == ["", ""]
     assert [m.text for m in cleared.messages] == [
         'Footprint R1 has more than one field named "LCSC"; each is now empty.'
