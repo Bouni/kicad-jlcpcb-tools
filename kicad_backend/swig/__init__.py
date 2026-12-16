@@ -83,8 +83,9 @@ class SwigBackend:
         undo step, so a batch the board refuses, or one that changes
         nothing, opens none. Inside the step the footprints are checked
         again, since one can change in between. A read that fails once the
-        step is kept raises BoardUnread, and every later edit is refused, so
-        none is worked out from what was read before it.
+        step is kept, even because the editor no longer has the board, raises
+        BoardUnread, and every later edit is refused, so none is worked out
+        from what was read before it.
         """
         self._check_reliable()
         if not edits_needed(self._board(), self._dialect, edits):
@@ -103,8 +104,6 @@ class SwigBackend:
             self._commit(write)
         try:
             snapshot = self.snapshot()
-        except BoardChanged:
-            raise
         except Exception as error:
             self._unread = True
             raise BoardUnread(f"{BOARD_UNREAD} ({error})") from error

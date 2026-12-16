@@ -886,36 +886,44 @@ def test_writes_go_through_the_commit_and_the_editor_is_redrawn(
     )
 
 
+@pytest.mark.parametrize("failure", ["footprints", "board"])
 def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
-    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    """The write stays, and the failed read is raised as the board having changed.
+    """The write stays, and the failed read is raised as the board being unread.
 
-    The caller then works out no edit from what it read before the write,
-    which could undo it. Nor can any other caller: the backend refuses every
-    later edit, the variant edits that reach the wrapper through it included,
-    even once the board reads again.
+    So is a read that finds the editor without its board: the edit has
+    landed all the same. The caller then works out no edit from what it read
+    before the write, which could undo it. Nor can any other caller: the
+    backend refuses every later edit, the variant edits that reach the
+    wrapper through it included, even once the board reads again.
     """
     fp = Footprint("R1", {"LCSC": "C100"})
     board = swig_doubles.Board([fp])
+    pcbnew = swig_doubles.editor(board)
 
     def unreadable() -> list[Footprint]:
         raise RuntimeError("footprint list unavailable")
 
     def commit(write: Callable[[], None]) -> None:
         write()
-        monkeypatch.setattr(board, "GetFootprints", unreadable)
+        if failure == "footprints":
+            monkeypatch.setattr(board, "GetFootprints", unreadable)
+        else:
+            monkeypatch.setattr(pcbnew, "GetBoard", lambda: None)
 
-    backend = swig.SwigBackend(swig_doubles.editor(board), commit=commit)
+    backend = swig.SwigBackend(pcbnew, commit=commit)
     batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
 
     with pytest.raises(swig.api.BoardUnread) as raised:
         backend.apply("apply LCSC assignments", batch)
 
     assert isinstance(raised.value, swig.api.BoardChanged)
-    assert str(raised.value) == (
-        f"{swig.api.BOARD_UNREAD} (footprint list unavailable)"
-    )
+    reason = {
+        "footprints": "footprint list unavailable",
+        "board": "The PCB editor no longer has an open board",
+    }[failure]
+    assert str(raised.value) == f"{swig.api.BOARD_UNREAD} ({reason})"
     assert fp.fields["LCSC"].text == "C999"
     monkeypatch.undo()
     retry = [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
