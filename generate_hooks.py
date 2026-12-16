@@ -24,9 +24,11 @@ class HookRunResult:
 
 def parse_hook_timeout(timeout_seconds: Any) -> int:
     """Parse timeout value from settings and clamp to a sane minimum."""
+    if isinstance(timeout_seconds, bool):
+        return 30
     try:
         return max(1, int(timeout_seconds))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return 30
 
 
@@ -38,7 +40,7 @@ def format_hook_error(result: HookRunResult, max_output_chars: int = 2000) -> st
     else:
         parts.append(f"Hook exited with code {result.returncode}.")
 
-    output = (result.stderr or result.stdout).strip()
+    output = result.stderr.strip() or result.stdout.strip()
     if output:
         parts.append(f"Output:\n{output[:max_output_chars]}")
     return "\n\n".join(parts)
@@ -68,7 +70,7 @@ def run_hook_script(
             error_message=f"Hook script does not exist: {normalized_path}",
         )
 
-    timeout = max(1, int(timeout_seconds))
+    timeout = parse_hook_timeout(timeout_seconds)
     command = [normalized_path]
     env = os.environ.copy()
     env.update(env_updates)
@@ -82,6 +84,8 @@ def run_hook_script(
             env=env,
             capture_output=True,
             text=True,
+            encoding=locale.getpreferredencoding(False),
+            errors="replace",
             timeout=timeout,
         )
         result.succeeded = completed.returncode == 0
@@ -108,7 +112,8 @@ def run_configured_hook(
     logger: logging.Logger | None = None,
 ) -> HookRunResult:
     """Run a pre/post hook from settings and return a structured result."""
-    script_path = str(hooks_settings.get(f"{stage}_script", "")).strip()
+    raw_path = hooks_settings.get(f"{stage}_script", "")
+    script_path = raw_path.strip() if isinstance(raw_path, str) else ""
     if not script_path:
         return HookRunResult(succeeded=True, returncode=0)
 
