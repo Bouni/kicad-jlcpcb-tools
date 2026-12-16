@@ -15,6 +15,11 @@ pytestmark = pytest.mark.native_wx
 SCHEMATIC_ROOT = "00000000-0000-0000-0000-000000000001"
 
 
+def schematic_backup(path: Path) -> Path:
+    """Return where the plugin backs up a sheet in the project folder."""
+    return path.parent / "jlcpcb" / "schematic-backups" / f"{path.name}_old"
+
+
 def _schematic(ui: Any) -> Path:
     """Create actual UUID links and distinct Default/named-variant assignments."""
     path = ui.path / "autosave.kicad_sch"
@@ -139,7 +144,7 @@ def test_schematic_autosave_lock_reaches_parent_and_accepts_explicit_approval(
             with pytest.raises(safety.SchematicLockedError):
                 ui.controller.export_to_schematic([str(path)])
             assert path.read_bytes() == original
-            assert not path.with_name(path.name + "_old").exists()
+            assert not schematic_backup(path).exists()
             ui.controller.timer.Notify()
             model = ui.controller.model
             assert (
@@ -191,7 +196,7 @@ def test_schematic_autosave_refuses_unreliable_board_before_writing(
             ):
                 controller.export_to_schematic([str(path)])
             assert path.read_bytes() == original
-            assert not path.with_name(path.name + "_old").exists()
+            assert not schematic_backup(path).exists()
             assert not controller.session.reliable
             assert not controller.view._mutations_enabled
             assert not ui.dialog.generate_button.IsEnabled()

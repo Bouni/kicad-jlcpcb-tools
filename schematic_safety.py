@@ -7,6 +7,7 @@ zipped backups of a project's schematics.
 
 from collections.abc import Callable, Collection, Iterator
 import contextlib
+import errno
 import glob
 import json
 import logging
@@ -28,6 +29,9 @@ _SEXPR_TOKEN_RX = re.compile(
 
 # KiCad writes "Sheetfile" and still reads the older "Sheet file".
 _SHEET_FILE_PROPERTIES = ("sheetfile", "sheet file")
+
+# Folder inside a project's jlcpcb folder that holds pre-write backups
+SCHEMATIC_BACKUP_DIR = "schematic-backups"
 
 
 class SchematicLockedError(RuntimeError):
@@ -298,7 +302,7 @@ def assert_schematics_writable(schematic_paths: list[str]) -> None:
 
     KiCad will not save a read-only schematic, so exporting to one would
     leave a file KiCad cannot update. The file itself must be writable and
-    so must its folder, where the new contents and the backup are written.
+    so must its folder, where the new contents are written.
 
     Raises:
         PermissionError: Naming the first schematic that cannot be written.
@@ -439,6 +443,12 @@ def _copy_mode_and_times(source: str, target: str) -> None:
     os.utime(target, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
 
 
+def _temporary_path(path: str) -> str:
+    """Return a fresh name, beside path, for the file that will replace it."""
+    directory, name = os.path.split(path)
+    return os.path.join(directory, f".{name}.{uuid.uuid4().hex}.tmp")
+
+
 @contextlib.contextmanager
 def _replacing(
     path: str,
@@ -462,8 +472,7 @@ def _replacing(
     tempfile.mkstemp would force 0o600, and reading the umask with os.umask
     changes it for the whole process while worker threads may create files.
     """
-    directory, name = os.path.split(path)
-    temp_path = os.path.join(directory, f".{name}.{uuid.uuid4().hex}.tmp")
+    temp_path = _temporary_path(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(temp_path, flags, 0o666)
     try:
@@ -491,7 +500,11 @@ def _replacing(
         raise
 
 
-def atomic_write_schematic(path: str, content: str) -> None:
+def atomic_write_schematic(
+    path: str,
+    content: str,
+    backup_root: Optional[str] = None,  # noqa: UP045
+) -> None:
     """Atomically write content to a schematic file, safely creating a backup.
 
     Args:
@@ -499,10 +512,13 @@ def atomic_write_schematic(path: str, content: str) -> None:
             KiCad follows it when it saves: the file it points to is
             replaced and the link is kept.
         content: The text content to write, with its line endings preserved.
+        backup_root: Project folder whose backup folder holds the backup,
+            or None or empty to keep it beside the schematic.
 
-    An existing target is first copied to `<path>_old`, beside the file
-    itself rather than a link to it, and is not replaced unless that backup
-    is complete.
+    An existing target is first copied to its backup, and is not replaced
+    unless that backup is complete. Without backup_root the backup is
+    `<path>_old`, beside the file itself rather than a link to it; with
+    one it is at schematic_backup_path(path, backup_root).
 
     Raises:
         OSError: If backing up, writing or replacing fails.
@@ -514,9 +530,14 @@ def atomic_write_schematic(path: str, content: str) -> None:
     if os.path.exists(abs_path):
         with open(abs_path, "rb") as original:
             previous = original.read()
+        if not backup_root:
+            backup_path = f"{abs_path}_old"
+        else:
+            backup_path = schematic_backup_path(abs_path, backup_root)
+            os.makedirs(os.path.dirname(backup_path), exist_ok=True)
         # The backup also keeps the original's modification time
         with _replacing(
-            f"{abs_path}_old", abs_path, _copy_mode_and_times, mode="wb"
+            backup_path, abs_path, _copy_mode_and_times, mode="wb"
         ) as backup:
             backup.write(previous)
 
@@ -556,6 +577,154 @@ def _backup_member_name(path: str, project_path: str) -> str:
             *_path_parts(tail),
         ]
     return "/".join(part.replace("\\", "%5C") for part in parts)
+
+
+def schematic_backup_path(path: str, project_path: str) -> str:
+    """Return where the plugin backs up a schematic before writing it.
+
+    Backups live under `<project_path>/jlcpcb/schematic-backups`, named by
+    where the file really lives (links resolved) relative to the project,
+    with `_old` appended so KiCad does not list them as schematics. A file
+    outside the project goes under `outside-project/`, as in a zip backup.
+    """
+    member = _backup_member_name(os.path.realpath(path), os.path.realpath(project_path))
+    return (
+        os.path.join(project_path, "jlcpcb", SCHEMATIC_BACKUP_DIR, *member.split("/"))
+        + "_old"
+    )
+
+
+def _ignores_case(folder: str) -> bool:
+    """Tell whether folder's filesystem treats names that differ in case as one."""
+    swapped = os.path.join(os.path.dirname(folder), os.path.basename(folder).swapcase())
+    try:
+        return swapped != folder and os.path.samefile(folder, swapped)
+    except OSError:
+        return False
+
+
+def _backup_destination(backup: str) -> str:
+    """Return where a backup lands once links in its folders are followed.
+
+    The file itself is not followed: the write replaces a link there.
+    """
+    folder, name = os.path.split(backup)
+    return os.path.normcase(os.path.join(os.path.realpath(folder), name))
+
+
+def assert_distinct_schematic_backups(paths: list[str], project_path: str) -> None:
+    """Refuse two different sheets whose backups would collide.
+
+    An in-project copy of `outside-project/<path>` maps to the same backup
+    as the outside sheet at `<path>`, so a save of either would replace the
+    other's recovery copy. A sheet in a folder named after another sheet's
+    backup, such as `power.kicad_sch_old/child.kicad_sch` beside
+    `power.kicad_sch`, has its backup in a folder at the other's backup
+    name: the other's write cannot replace that folder, and a link there
+    it would replace, cutting the first sheet off from its backup.
+
+    Run it over every sheet of the hierarchy, those left unchanged
+    included, since their backups must survive the save. Aliases of one
+    file, through links or letter case, are one sheet. Backups are compared
+    where they would really land: links in the backup folders are followed,
+    and letter case is ignored when the backup folder's filesystem ignores
+    it.
+
+    Raises:
+        ValueError: Naming the two sheets and the backup they would share,
+            or the backup that would replace another's backup folder.
+
+    """
+    backups = os.path.join(project_path, "jlcpcb", SCHEMATIC_BACKUP_DIR)
+    fold_case = _ignores_case(backups)
+
+    def landing(backup: str) -> str:
+        destination = _backup_destination(backup)
+        return destination.lower() if fold_case else destination
+
+    owners: dict[str, tuple[str, object]] = {}
+    folders: dict[str, str] = {}
+    for path in paths:
+        named = schematic_backup_path(path, project_path)
+        backup = landing(named)
+        folder = os.path.dirname(named)
+        while len(folder) > len(backups):
+            folders.setdefault(landing(folder), path)
+            folder = os.path.dirname(folder)
+        file_stat = os.stat(path)
+        identity: object = (
+            (file_stat.st_dev, file_stat.st_ino)
+            if file_stat.st_ino
+            else os.path.normcase(os.path.realpath(path))
+        )
+        owner = owners.setdefault(backup, (path, identity))
+        if owner[1] != identity:
+            raise ValueError(
+                f"Sheets '{owner[0]}' and '{path}' would be backed up to the "
+                f"same file '{schematic_backup_path(path, project_path)}'"
+            )
+    for backup, (path, _identity) in owners.items():
+        if backup in folders:
+            raise ValueError(
+                f"Sheet '{path}' would be backed up to "
+                f"'{schematic_backup_path(path, project_path)}', the folder that "
+                f"holds the backup of '{folders[backup]}'"
+            )
+
+
+def prepare_schematic_backups(paths: list[str], project_path: str) -> None:
+    """Create the backup folders of the schematics about to be written.
+
+    Run before the first write, as the output folders are made before any
+    output, so a backup folder that cannot be made or written stops the
+    export before any sheet changes.
+
+    Each backup's temporary file is also created and removed under the name
+    the write will use, so a name or path too long for the filesystem fails
+    here rather than after other sheets have changed.
+
+    Once every folder exists, a backup whose name is taken by a folder,
+    which the write cannot replace, fails too. A link there is accepted:
+    the write replaces the link, not what it points to.
+
+    Raises:
+        OSError: If a backup folder cannot be created, or naming the first
+            schematic whose temporary backup file cannot be created.
+        IsADirectoryError: Naming the first schematic whose backup would
+            replace a folder.
+        PermissionError: Naming the first schematic whose backup folder
+            does not allow writing.
+
+    """
+    backups = []
+    for path in paths:
+        backup = schematic_backup_path(os.path.realpath(path), project_path)
+        backups.append((path, backup))
+        folder = os.path.dirname(backup)
+        os.makedirs(folder, exist_ok=True)
+        if not os.access(folder, os.W_OK):
+            raise PermissionError(
+                f"The backup folder of '{os.path.basename(path)}' does not allow "
+                f"writing: {folder}"
+            )
+        probe = _temporary_path(backup)
+        try:
+            os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        except OSError as error:
+            raise OSError(
+                error.errno,
+                f"The backup of '{os.path.basename(path)}' cannot be written: "
+                f"{error.strerror}",
+                probe,
+            ) from error
+        os.remove(probe)
+    for path, backup in backups:
+        if os.path.isdir(backup) and not os.path.islink(backup):
+            raise IsADirectoryError(
+                errno.EISDIR,
+                f"The backup of '{os.path.basename(path)}' would replace the folder",
+                backup,
+            )
 
 
 def backup_schematics(
