@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -466,6 +467,129 @@ def write_rotation_archive(path: str, pattern: str = "ARCHIVED") -> None:
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("CREATE TABLE rotation (regex, rotation)")
         connection.execute("INSERT INTO rotation VALUES (?, 180)", (pattern,))
+
+
+@pytest.fixture
+def project_library(
+    modules: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """Open a real metadata-only project and seed one distinct global rule."""
+    project = tmp_path / "project"
+    (project / "jlcpcb").mkdir(parents=True)
+    project_db = project / "jlcpcb" / "project.db"
+    with closing(sqlite3.connect(project_db)) as con, con:
+        con.execute("CREATE TABLE metadata (value)")
+        con.execute("INSERT INTO metadata VALUES ('keep')")
+    parent = SimpleNamespace(
+        project_path=str(project),
+        settings={"library": {"data_path": str(tmp_path / "catalog")}},
+    )
+    monkeypatch.setattr(
+        modules.library.Library, "_start_initial_remote_corrections", MagicMock()
+    )
+    monkeypatch.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
+    library = modules.library.Library(parent)
+    library.apply_corrections([("GLOBAL", 90, (0, 0))])
+    return library
+
+
+def test_transient_scope_lock_cannot_create_empty_local_corrections(
+    modules: SimpleNamespace, project_library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Release a real exclusive lock just after the first scope read fails."""
+    library_type = modules.library.Library
+    probe = library_type.uses_global_correction_database
+    with closing(sqlite3.connect(project_library.localcorrectionsdb_file)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+
+        def unlock_after_probe(library: Any) -> bool:
+            """Let all subsequent startup reads and writes succeed."""
+            try:
+                return probe(library)
+            finally:
+                lock.rollback()
+
+        with monkeypatch.context() as transient:
+            transient.setattr(
+                library_type, "uses_global_correction_database", unlock_after_probe
+            )
+            library = library_type(project_library.parent)
+
+        assert lock.execute("SELECT name FROM sqlite_master").fetchall() == [
+            ("metadata",)
+        ]
+        assert lock.execute("SELECT * FROM metadata").fetchall() == [("keep",)]
+    snapshot = library.read_correction_data()
+    assert snapshot.scope == "unknown"
+    assert snapshot.state is modules.library.CorrectionState.UNAVAILABLE
+    assert snapshot.corrections is None
+    assert "locked" in str(snapshot.issues)
+    assert library.localcorrectionsdb_file in str(snapshot.issues)
+    with pytest.raises(modules.library.CorrectionDataError, match="locked"):
+        library.apply_corrections([("WRONG", 180, (0, 0))])
+    dialog = manager(modules, library, monkeypatch)
+    assert dialog.global_corrections.GetValue() is True
+    assert reopened_rows(library) == [("GLOBAL", 90, (0.0, 0.0))]
+    reopened = library_type(project_library.parent)
+    assert reopened.correctionsdb_file == reopened.globalcorrectionsdb_file
+    assert raw_rows(reopened) == raw_rows(project_library)
+
+
+@pytest.mark.parametrize("scope", ["global", "local", "empty-local"])
+def test_locked_scope_refresh_blocks_edits_until_rechecked(
+    modules: SimpleNamespace,
+    project_library: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+) -> None:
+    """A retry after a lock preserves local overrides, even a deliberate empty set."""
+    library = project_library
+    if scope != "global":
+        library.switch_to_global_correction_database(False)
+        with closing(sqlite3.connect(library.localcorrectionsdb_file)) as con, con:
+            con.execute("DELETE FROM correction")
+        if scope == "local":
+            library.apply_corrections([("LOCAL", 270, (1, 2))])
+    expected_path = library.correctionsdb_file
+    expected_rows = raw_rows(library)
+    with closing(sqlite3.connect(library.localcorrectionsdb_file)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        assert library.refresh_library_config()
+        blocked = manager(modules, library, monkeypatch)
+        assert blocked.correction_snapshot.corrections is None
+        assert "global or local" in blocked.correction_status.value
+        assert "locked" in blocked.correction_status.value
+        assert "reopen Corrections Manager" in blocked.correction_status.value
+        assert blocked.global_corrections.enabled is False
+        assert blocked.update_button.enabled is False
+        assert blocked.import_button.enabled is False
+        assert blocked.export_button.enabled is False
+        set_inputs(blocked)
+        blocked.enable_toolbar_buttons()
+        assert blocked.save_button.enabled is False
+        lock.rollback()
+
+    export = tmp_path / "blocked.csv"
+    assert not blocked._export_corrections(export)
+    assert not export.exists()
+    with pytest.raises(modules.library.CorrectionDataError, match="locked"):
+        library.switch_to_global_correction_database(True)
+    if scope == "global":
+        assert library.refresh_library_config()
+    recovered = manager(modules, library, monkeypatch)
+    assert recovered.global_corrections.enabled is True
+    assert recovered.global_corrections.GetValue() is (scope == "global")
+    assert recovered.correction_snapshot.corrections is not None
+    assert library.correctionsdb_file == expected_path
+    assert raw_rows(library) == expected_rows
+    reopened = modules.library.Library(library.parent)
+    assert reopened.correctionsdb_file == expected_path
+    assert raw_rows(reopened) == expected_rows
+    global_rules = reopened.read_correction_data(reopened.globalcorrectionsdb_file)
+    assert [(rule.pattern, rule.rotation) for rule in global_rules.corrections] == [
+        ("GLOBAL", 90)
+    ]
 
 
 def test_manager_open_retries_global_archive_once_and_refresh_only_reads(

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Iterator
 from contextlib import closing
+from functools import partial
 import importlib
 import logging
 from pathlib import Path
@@ -531,6 +532,45 @@ def test_generation_blocks_unavailable_or_unmigrated_storage(
     window.store.increment_generation_count.assert_not_called()
     runtime.wx.EndBusyCursor.assert_called_once_with()
     window.generate_button.Enable.assert_called_with(True)
+
+
+def test_generation_waits_for_scope_retry_after_project_unlocks(
+    runtime: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Generate must not guess a scope when a prior project read failed."""
+    library = runtime.library
+    library.parent.settings = {"library": {"data_path": library.datadir}}
+    library.switch_to_global_correction_database(False)
+    library.apply_corrections([("LOCAL", 270, (1, 2))])
+    monkeypatch.setattr(sqlite3, "connect", partial(sqlite3.connect, timeout=0))
+    with closing(sqlite3.connect(library.localcorrectionsdb_file)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        assert library.refresh_library_config()
+        lock.rollback()
+
+    window, steps = _generation_window(runtime)
+    window.library = library
+    runtime.mainwindow.JLCPCBTools.generate_fabrication_data(window)
+    assert steps == ["Validating corrections"]
+    window.fabrication.begin_ordinary_generation.assert_not_called()
+    assert "global or local" in window.correction_status.label
+    assert library.localcorrectionsdb_file in window.correction_status.tooltip
+
+    direct = make_fabrication(runtime.modules, library, tmp_path)
+    destination = Path(direct.get_cpl_csv_path())
+    destination.write_bytes(b"previous complete CPL")
+    with pytest.raises(ValueError, match="global or local") as blocked:
+        direct.generate_cpl()
+    assert library.localcorrectionsdb_file in str(blocked.value)
+    assert "Open Corrections Manager" in str(blocked.value)
+    assert destination.read_bytes() == b"previous complete CPL"
+
+    assert library.refresh_library_config()
+    runtime.mainwindow.JLCPCBTools.generate_fabrication_data(window)
+    expected = (runtime.modules.data.Correction("LOCAL", 270, (1, 2)),)
+    assert library.get_all_correction_data() == expected
+    window.fabrication.begin_ordinary_generation.assert_called_once_with(expected)
+    assert not window.correction_status.IsShown()
 
 
 def test_unknown_archive_warnings_keep_healthy_display_and_generation_ready(

@@ -357,8 +357,6 @@ class CorrectionManagerDialog(wx.Dialog):
         self.global_corrections.Bind(
             wx.EVT_CHECKBOX, self.on_global_corrections_changed
         )
-        self.global_corrections.SetValue(self._uses_global_corrections())
-
         tool_sizer = wx.BoxSizer(wx.VERTICAL)
         tool_sizer.Add(self.save_button, 0, wx.ALL, 5)
         tool_sizer.Add(self.delete_button, 0, wx.ALL, 5)
@@ -382,9 +380,11 @@ class CorrectionManagerDialog(wx.Dialog):
         self.SetSizer(layout)
         self.Layout()
         self.Centre(wx.BOTH)
-        self.enable_toolbar_buttons()
-        if self._uses_global_corrections():
+        if self.parent.library.correction_scope_issues:
+            self.parent.library.initialize_correction_database()
+        elif self._uses_global_corrections():
             self.parent.library.retry_correction_migrations()
+        self.global_corrections.SetValue(self._uses_global_corrections())
         self.populate_corrections_list()
 
     def quit_dialog(self, *_: object) -> None:
@@ -393,6 +393,17 @@ class CorrectionManagerDialog(wx.Dialog):
 
     def enable_toolbar_buttons(self) -> None:
         """Control the state of all the buttons in toolbar on the right side."""
+        if self.parent.library.correction_scope_issues:
+            for control in (
+                self.save_button,
+                self.delete_button,
+                self.update_button,
+                self.import_button,
+                self.export_button,
+                self.global_corrections,
+            ):
+                control.Enable(False)
+            return
         if (
             self.regex.GetValue()
             and self.rotation.GetValue()
@@ -522,7 +533,9 @@ class CorrectionManagerDialog(wx.Dialog):
 
         warning = f"Using {snapshot.scope} corrections: {snapshot.db_path}"
         if snapshot.issues:
-            if any(row.issues for row in snapshot.rows):
+            if snapshot.scope == "unknown":
+                warning = "Could not determine whether this project uses global or local corrections. "
+            elif any(row.issues for row in snapshot.rows):
                 warning = (
                     f"{snapshot.scope.capitalize()} corrections need repair "
                     f"({len(snapshot.issues)} errors). "
@@ -812,9 +825,14 @@ class CorrectionManagerDialog(wx.Dialog):
             snapshot = self.parent.library.read_correction_data()
             corrections = snapshot.corrections
             if corrections is None:
+                reason = (
+                    "The correction scope is unknown."
+                    if snapshot.scope == "unknown"
+                    else f"The active {snapshot.scope} corrections are not ready."
+                )
                 self._show_error(
                     "Correction Export Error",
-                    f"{path}: The active {snapshot.scope} corrections are not ready. "
+                    f"{path}: {reason} "
                     "Resolve the errors shown in Corrections Manager before exporting.",
                 )
                 return False

@@ -2588,10 +2588,12 @@ class JLCPCBTools(wx.Frame):
                 if snapshot.state == CorrectionState.UNAVAILABLE
                 else "unresolved"
             )
-            label = (
-                f"Corrections {reason} in the active {snapshot.scope} database.\n"
-                "Open Corrections Manager to repair or retry loading before generating fabrication files."
+            problem = (
+                "Could not determine whether this project uses global or local corrections."
+                if snapshot.scope == "unknown"
+                else f"Corrections {reason} in the active {snapshot.scope} database."
             )
+            label = f"{problem}\nOpen Corrections Manager to repair or retry loading before generating fabrication files."
             details = str(snapshot.db_path)
         else:
             label = ""
@@ -2606,9 +2608,13 @@ class JLCPCBTools(wx.Frame):
         snapshot = self.library.read_correction_data()
         self.update_correction_status(snapshot)
         if snapshot.corrections is None:
+            problem = (
+                "The correction scope could not be determined"
+                if snapshot.scope == "unknown"
+                else f"Corrections are unresolved in the active {snapshot.scope} database"
+            )
             raise ValueError(
-                f"Corrections are unresolved in the active {snapshot.scope} "
-                f"database ({snapshot.db_path}). Open Corrections Manager "
+                f"{problem} ({snapshot.db_path}). Open Corrections Manager "
                 "to repair or retry loading before generating fabrication files."
             )
         return snapshot.corrections
