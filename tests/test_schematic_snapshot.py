@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -204,3 +205,108 @@ def test_live_whitespace_alias_preserves_schematic_and_explains_the_alias_proble
     assert result.skipped == ("pcb-1",)
     assert not result.retirement_eligible
     assert any("pcb-1" in text and "whitespace" in text for text in result.diagnostics)
+
+
+@pytest.mark.parametrize("version", [7, 8, 9, 10])
+def test_position_exclusion_tracks_default_across_reopening_in_supported_files(
+    modules: dict[str, Any], tmp_path: Path, version: int
+) -> None:
+    """The file format determines POS support even when running KiCad 10."""
+    fixture = Path(__file__).parent / "fixtures" / "user_paths" / f"kicad{version}"
+    path = tmp_path / "user_paths.kicad_sch"
+    original = (fixture / path.name).read_text(encoding="utf-8")
+    path.write_text(original, encoding="utf-8")
+    fake = modules["kicad_backend.fake"]
+    board = fake.FakeBackend()
+    parent = SimpleNamespace(
+        _read_board=board.snapshot,
+        board_name="user_paths.kicad_pcb",
+        project_path=str(tmp_path),
+    )
+    for exclude_pos in (True, False):
+        board.components = (
+            fake.component(
+                "R1",
+                fields={"LCSC": "C21189"},
+                schematic_path="/1b3c5d7e-9f1a-4b2c-8d3e-5f7a9b1c3d21",
+                exclude_from_bom=not exclude_pos,
+                exclude_from_pos=exclude_pos,
+            ),
+        )
+        exporter = modules["schematicexport"].SchematicExport(parent)
+        outcome = exporter.load_schematic([str(path)])
+        assert not outcome.diagnostics
+        # Preserve the library and unlinked R2 byte for byte. Only R1 changes.
+        before, first, second = original.split('(lib_id "UserPaths:R")')
+        first = first.replace('"C17414"', '"C21189"')
+        if not exclude_pos:
+            first = first.replace("(in_bom yes)", "(in_bom no)")
+        if version == 10 and exclude_pos:
+            first = first.replace("(in_pos_files yes)", "(in_pos_files no)")
+        expected = '(lib_id "UserPaths:R")'.join((before, first, second))
+        assert path.read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.parametrize(
+    "host,excluded,notify",
+    [
+        ("7.0.11", True, False),
+        ("8.0.9", True, False),
+        ("9.0.5", True, False),
+        ("10.0.7", False, False),
+        ("10.0.7", True, True),
+        ("11.0.0", True, True),
+    ],
+)
+def test_old_sheet_position_advice_depends_on_host_and_exclusion(
+    modules: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    host: str,
+    excluded: bool,
+    notify: bool,
+) -> None:
+    """An unsaved exclusion needs one actionable notice without blocking recovery."""
+    exporter = modules["schematicexport"]
+    monkeypatch.setattr(exporter, "GetBuildVersion", lambda: host)
+    root = tmp_path / "board.kicad_sch"
+    child = tmp_path / "power.kicad_sch"
+    root.write_text(
+        '(kicad_sch (version 20250114) (uuid "root") '
+        '(sheet (uuid "sheet") (property "Sheetfile" "power.kicad_sch")))',
+        encoding="utf-8",
+    )
+    child.write_text(
+        '(kicad_sch (version 20250114) (uuid "child") '
+        '(symbol (lib_id "Device:R") (uuid "symbol") (in_bom yes) '
+        '(property "Reference" "R1") (property "LCSC" "C900")))',
+        encoding="utf-8",
+    )
+    fake = modules["kicad_backend.fake"]
+    part = fake.component(
+        "R1",
+        fields={"LCSC": "C21189"},
+        exclude_from_pos=excluded,
+        schematic_path="/root/sheet/symbol",
+    )
+    parent = SimpleNamespace(
+        _read_board=fake.FakeBackend([part]).snapshot,
+        board_name="board.kicad_pcb",
+        project_path=str(tmp_path),
+    )
+    caplog.set_level(logging.INFO)
+    outcome = exporter.SchematicExport(parent).load_schematic([str(root)])
+    assert outcome.retirement_eligible and not outcome.diagnostics
+    assert outcome.saved == (part.uuid,)
+    written = child.read_text(encoding="utf-8")
+    assert "C21189" in written and "in_pos_files" not in written
+    assert ("POS" in caplog.text) is notify
+    if notify:
+        assert "power.kicad_sch" in caplog.text and "KiCad 10" in caplog.text
+        assert "save" in caplog.text.lower() and "retry" in caplog.text.lower()
+        child.write_text(written.replace("20250114", "20260306"), encoding="utf-8")
+        caplog.clear()
+        exporter.SchematicExport(parent).load_schematic([str(root)])
+        assert "(in_pos_files no)" in child.read_text(encoding="utf-8")
+        assert "POS" not in caplog.text

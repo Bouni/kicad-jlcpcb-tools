@@ -1785,8 +1785,9 @@ class JLCPCBTools(wx.Frame):
             return
         dialog = wx.MessageDialog(
             self,
-            "Closing JLCPCB Tools now saves LCSC assignments and supported BOM "
-            "settings into this project's schematics. That may overwrite "
+            "Closing JLCPCB Tools saves LCSC assignments and BOM exclusions to "
+            "this project's schematics. On KiCad 10 sheets it also saves "
+            "Exclude from position files (POS). This may overwrite "
             "fabrication attributes that were never written to the schematic, or "
             "that have not been saved there for a long time.\n\n"
             "The schematic is where these settings live from now on.\n\n"
@@ -4024,6 +4025,7 @@ class JLCPCBTools(wx.Frame):
                 diagnostics,
                 interactive=interactive,
                 schematic_saved=schematic_saved,
+                pos_advisories=getattr(outcome, "pos_advisories", ()),
             )
             self._show_pending_legacy_migration_audit(interactive=interactive)
             return True
@@ -4102,10 +4104,11 @@ class JLCPCBTools(wx.Frame):
         *,
         interactive: bool,
         schematic_saved: bool = True,
+        pos_advisories: Sequence[str] = (),
     ) -> None:
         """Keep the complete preservation report available after this window closes."""
         path = Path(self.project_path) / "jlcpcb" / "schematic-save-report.txt"
-        messages = tuple(dict.fromkeys(diagnostics))
+        messages = tuple(dict.fromkeys((*diagnostics, *pos_advisories)))
         if not messages:
             try:
                 path.unlink(missing_ok=True)
@@ -4114,7 +4117,7 @@ class JLCPCBTools(wx.Frame):
                     "Unable to remove the old schematic save report: %s", error
                 )
             return
-        for message in messages:
+        for message in dict.fromkeys(diagnostics):
             self.logger.warning("%s", message)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -4126,16 +4129,20 @@ class JLCPCBTools(wx.Frame):
             path.write_text(
                 "Assignment recovery and save report\n\n"
                 + result_text
-                + " The following assignments or recovery data need review:\n\n"
+                + " The following settings or recovery data need review:\n\n"
                 + "\n".join(messages)
                 + "\n",
                 encoding="utf-8",
             )
-            notice = (
-                result_text
-                + " Some assignments or legacy recovery data need review.\n\n"
-                f"The complete report is saved in:\n{path}"
-            )
+            notice = ""
+            if diagnostics:
+                notice = (
+                    result_text
+                    + " Some assignments or legacy recovery data need review.\n\n"
+                )
+            if pos_advisories:
+                notice += pos_advisories[0] + "\n\n"
+            notice += f"The complete report is saved in:\n{path}"
         except OSError as error:
             self.logger.warning(
                 "Unable to save the schematic assignment report: %s", error
@@ -4150,11 +4157,16 @@ class JLCPCBTools(wx.Frame):
                 + "\n".join(messages)
             )
         if interactive:
+            only_pos = not diagnostics and bool(pos_advisories)
             dialog = wx.GenericMessageDialog(
                 self,
                 notice,
-                "Schematic assignments preserved",
-                wx.OK | wx.ICON_WARNING | wx.CENTER,
+                "Position file exclusions"
+                if only_pos
+                else "Schematic assignments preserved",
+                wx.OK
+                | (wx.ICON_INFORMATION if only_pos else wx.ICON_WARNING)
+                | wx.CENTER,
             )
             try:
                 dialog.ShowModal()

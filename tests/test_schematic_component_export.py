@@ -146,6 +146,151 @@ def _reused_component(tmp_path: Path) -> tuple[Path, Path]:
     return root, child
 
 
+@pytest.mark.parametrize("other", ["agree", "disagree", "unknown", "absent"])
+def test_position_consensus_covers_every_unit_of_a_reused_sheet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    """Independent POS decisions require complete links and matching Default flags."""
+    root, child = _reused_component(tmp_path)
+    original = child.read_text(encoding="utf-8").replace("20250114", "20260306")
+    original = original.replace("(in_bom yes)", "(in_bom yes) (in_pos_files yes)")
+    child.write_text(original, encoding="utf-8")
+    left = _row("left", "/root/left/unit1")
+    left["exclude_from_pos"] = True
+    rows = [left]
+    if other != "absent":
+        right = _row("right", "/root/right/unit3", excluded=other != "agree")
+        if other != "unknown":
+            right["exclude_from_pos"] = other == "agree"
+        rows.append(right)
+
+    outcome = _export(tmp_path, monkeypatch, [root], rows)
+
+    written = child.read_text(encoding="utf-8")
+    expected = "no" if other == "agree" else "yes"
+    assert re.findall(r"\(in_pos_files (yes|no)\)", written) == [expected] * 3
+    assert _values(child) == ["C6961" if other == "absent" else "C900"] * 3
+    assert _bom(child) == ["yes" if other in {"agree", "absent"} else "no"] * 3
+    assert not outcome.retirement_eligible
+    if other in {"disagree", "unknown"}:
+        assert all(
+            any(f"[{fp}]" in item and "POS" in item for item in outcome.diagnostics)
+            for fp in ("left", "right")
+        )
+
+
+def test_missing_position_flag_is_added_only_to_the_linked_default_symbol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A named variant's own flag cannot replace or redirect the Default edit."""
+    root = tmp_path / "board.kicad_sch"
+    override = '(variant (name "A") (in_pos_files yes) (in_bom no))'
+    original = (
+        '(kicad_sch (version 20260306) (uuid "root") '
+        '(symbol (lib_id "Device:R") (uuid "id") (property "Reference" "R1") '
+        '(in_bom yes) (instances (project "board" (path "/root" '
+        f'(reference "R1") (unit 1) {override})))))'
+    )
+    root.write_text(original, encoding="utf-8")
+    row = _row("fp", "/root/id", excluded=False)
+    row["exclude_from_pos"] = True
+    _export(tmp_path, monkeypatch, [root], [row])
+    written = root.read_text(encoding="utf-8")
+    assert "(in_pos_files no)" in written.split("(instances")[0]
+    assert override in written
+    # Legacy explicit rows omit POS. A second save must leave it alone.
+    del row["exclude_from_pos"]
+    _export(tmp_path, monkeypatch, [root], [row])
+    assert root.read_text(encoding="utf-8") == written
+
+
+@pytest.mark.parametrize(
+    ("excluded", "prior"), [(True, "yes"), (False, "yes"), (False, "no")]
+)
+def test_mixed_format_component_does_not_save_only_some_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, excluded: bool, prior: str
+) -> None:
+    """A KiCad 10 root cannot inject POS into a KiCad 9 child or split a package."""
+    child = _write(
+        tmp_path / "child.kicad_sch",
+        "child",
+        _symbol("b", 2, records=_records(("/root/placed", "U104", 2))),
+    )
+    root = _write(
+        tmp_path / "root.kicad_sch",
+        "root",
+        _symbol("a", 1, records=_records(("/root", "U104", 1))),
+        _sheet("placed", child.name),
+    )
+    original = root.read_text(encoding="utf-8").replace("20250114", "20260306")
+    root.write_text(
+        original.replace("(in_bom yes)", f"(in_bom yes) (in_pos_files {prior})"),
+        encoding="utf-8",
+    )
+    row = _row("fp", "/root/a")
+    row["exclude_from_pos"] = excluded
+
+    outcome = _export(tmp_path, monkeypatch, [root], [row])
+
+    assert "(in_pos_files yes)" in root.read_text(encoding="utf-8")
+    assert "in_pos_files" not in child.read_text(encoding="utf-8")
+    assert _bom(root) == _bom(child) == ["no"]
+    if excluded:
+        assert any("POS" in item for item in outcome.diagnostics)
+        assert not outcome.retirement_eligible
+        (advice,) = outcome.pos_advisories
+        assert child.name in advice and root.name not in advice
+        assert "KiCad 10" in advice and "retry" in advice
+    else:
+        # Older sheets already include this unit by default.
+        assert not outcome.pos_advisories and not outcome.diagnostics
+        assert outcome.retirement_eligible
+
+
+@pytest.mark.parametrize(
+    ("flag", "label"), [("in_pos_files", "POS"), ("in_bom", "BOM")]
+)
+@pytest.mark.parametrize("value", ["maybe", '"yes"', "yes (unexpected x)", "duplicate"])
+def test_invalid_assembly_flag_aborts_before_writing_any_sheet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str, label: str, value: str
+) -> None:
+    """Each edited flag must contain exactly one unquoted yes or no atom."""
+    root, child = _reused_component(tmp_path)
+    original = child.read_text(encoding="utf-8").replace("20250114", "20260306")
+    invalid = (
+        f"({flag} yes) ({flag} no)" if value == "duplicate" else f"({flag} {value})"
+    )
+    original = original.replace("(in_bom yes)", invalid, 1)
+    child.write_text(original, encoding="utf-8")
+    rows = [_row("left", "/root/left/unit1"), _row("right", "/root/right/unit3")]
+    for row in rows:
+        row["exclude_from_pos"] = True
+
+    with pytest.raises(ValueError, match=label):
+        _export(tmp_path, monkeypatch, [root], rows)
+    assert child.read_text(encoding="utf-8") == original
+    assert not root.with_name(root.name + "_old").exists()
+    assert not child.with_name(child.name + "_old").exists()
+
+
+def test_valid_assembly_flags_retain_comments_and_whitespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full-line comment in either flag cannot supply a value or a child."""
+    root, child = _reused_component(tmp_path)
+    original = child.read_text(encoding="utf-8").replace("20250114", "20260306")
+    comment = '\n  # "yes" (unexpected x)\n\t'
+    flags = f"(in_bom{comment}yes) (in_pos_files{comment}yes)"
+    original = original.replace("(in_bom yes)", flags)
+    child.write_text(original, encoding="utf-8")
+    rows = [_row("left", "/root/left/unit1"), _row("right", "/root/right/unit3")]
+    for row in rows:
+        row["exclude_from_pos"] = True
+    _export(tmp_path, monkeypatch, [root], rows)
+    expected = original.replace("C6961", "C900").replace("\tyes)", "\tno)")
+    assert child.read_text(encoding="utf-8") == expected
+
+
 @pytest.mark.parametrize("second", ["C900", "C901"])
 def test_reused_component_assignment_consensus_is_independent_of_bom(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: str

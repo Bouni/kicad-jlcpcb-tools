@@ -65,6 +65,9 @@ class ExportOutcome:
     retirement_eligible: bool = False
     advisory: tuple[str, ...] = ()
     information: tuple[str, ...] = ()
+    # Unlike routine assignment advice, an unsaved exclusion needs a visible
+    # reminder. It does not affect whether an LCSC assignment is durable.
+    pos_advisories: tuple[str, ...] = ()
 
 
 class SchematicExport:
@@ -163,8 +166,8 @@ class SchematicExport:
         """Write safe linked assignments and report every preserved PCB assignment.
 
         Links contain the real root UUID, sheet UUIDs, and placed-symbol UUID.
-        All instances of a physical symbol must agree, independently for LCSC
-        and BOM. Missing fields preserve; only explicit empty fields clear.
+        All instances of a physical symbol must agree independently for LCSC,
+        BOM and POS. Missing fields preserve; only explicit empty fields clear.
         Parsing, locks and permissions are checked for the whole hierarchy
         before the first write. Existing atomic backups remain in force.
         """
@@ -187,13 +190,18 @@ class SchematicExport:
         assert_schematics_not_locked(lock_paths, approved_locks)
         assert_schematics_writable(encountered)
 
-        outcome, assignments, bom_states = self._decisions(index, captured)
+        version = GetBuildVersion()
+        major = version.partition(".")[0]
+        outcome, assignments, bom_states, pos_states = self._decisions(
+            index, captured, host_syncs_pos=major.isdecimal() and int(major) >= 10
+        )
         rendered = {
             path: update_symbol_fields(
                 text,
                 assignments.get(path, {}),
                 bom_states.get(path, {}),
-                version7=is_version7(GetBuildVersion()),
+                pos_states=pos_states.get(path, {}),
+                version7=is_version7(version),
             )
             for path, text in index.texts.items()
         }
@@ -211,7 +219,11 @@ class SchematicExport:
                 written.add(identity)
         for diagnostic in outcome.diagnostics:
             self.logger.warning("%s", diagnostic)
-        for message in (*outcome.advisory, *outcome.information):
+        for message in (
+            *outcome.advisory,
+            *outcome.pos_advisories,
+            *outcome.information,
+        ):
             self.logger.info("%s", message)
         return outcome
 
@@ -219,7 +231,14 @@ class SchematicExport:
     def _decisions(
         index: SchematicIndex,
         snapshot: DefaultSchematicSnapshot,
-    ) -> tuple[ExportOutcome, dict[str, dict[str, str]], dict[str, dict[str, bool]]]:
+        *,
+        host_syncs_pos: bool,
+    ) -> tuple[
+        ExportOutcome,
+        dict[str, dict[str, str]],
+        dict[str, dict[str, bool]],
+        dict[str, dict[str, bool]],
+    ]:
         """Require complete connected components before planning physical writes.
 
         A reused unit can connect otherwise separate packages. Consensus must
@@ -232,6 +251,7 @@ class SchematicExport:
         diagnostics = list(index.issues)
         blocked = bool(index.issues)
         advisory: list[str] = []
+        old_pos_sheets: set[str] = set()
         information: list[str] = []
         saved: list[str] = []
         preserved: list[str] = []
@@ -240,6 +260,7 @@ class SchematicExport:
         bom_saved: list[str] = []
         assignments: dict[str, dict[str, str]] = {}
         bom_states: dict[str, dict[str, bool]] = {}
+        pos_states: dict[str, dict[str, bool]] = {}
         for part in snapshot.parts:
             if part.schematic_path in {"", "/"}:
                 preserved.append(part.component_id)
@@ -262,7 +283,7 @@ class SchematicExport:
                 diagnostics.append(
                     f"{part.label}: schematic link {part.schematic_path!r} is "
                     f"unresolved ({'; '.join(component.issues)}); "
-                    "assignment and BOM preserved."
+                    "assignment, BOM and POS preserved."
                 )
             else:
                 keys = {member.target.key for member in component.members}
@@ -311,7 +332,7 @@ class SchematicExport:
                 for part in group:
                     skipped.append(part.component_id)
                     diagnostics.append(
-                        f"{part.label}: {reason}; assignment and BOM preserved."
+                        f"{part.label}: {reason}; assignment, BOM and POS preserved."
                     )
                 continue
             values = {part.value for part in group}
@@ -393,6 +414,37 @@ class SchematicExport:
                     diagnostics.append(
                         f"{part.label}: schematic instances disagree; BOM preserved."
                     )
+
+            # Older sheets without a POS flag already imply inclusion. An
+            # exclusion must be representable on every unit of the package.
+            exclusions = {part.exclude_from_pos for part in group}
+            if exclusions == {None}:
+                continue
+            writable = [target for target in targets if target.supports_pos]
+            if host_syncs_pos and True in exclusions:
+                old_pos_sheets.update(
+                    target.file_path for target in targets if not target.supports_pos
+                )
+            if not writable:
+                continue
+            if len(writable) != len(targets) and True in exclusions:
+                reason = "some units use an older schematic format"
+            elif None in exclusions:
+                reason = "missing position setting for a shared instance"
+            elif len(exclusions) != 1:
+                reason = "schematic instances disagree"
+            else:
+                excluded = exclusions.pop()
+                assert excluded is not None
+                for target in writable:
+                    pos_states.setdefault(target.file_path, {})[target.symbol_uuid] = (
+                        excluded
+                    )
+                continue
+            blocked = True
+            diagnostics.extend(
+                f"{part.label}: {reason}; POS preserved." for part in group
+            )
         if not index.texts:
             diagnostics.append("No schematic files selected; no assignments saved.")
         outcome = ExportOutcome(
@@ -405,5 +457,11 @@ class SchematicExport:
             bool(index.texts) and not blocked,
             tuple(dict.fromkeys(advisory)),
             tuple(dict.fromkeys(information)),
+            pos_advisories=tuple(
+                f"POS exclusions could not be saved to the older sheet {path}. "
+                "Save it in KiCad 10 or later and close Schematic Editor. "
+                "To retry, reopen and close JLCPCB Tools before updating the PCB."
+                for path in sorted(old_pos_sheets)
+            ),
         )
-        return outcome, assignments, bom_states
+        return outcome, assignments, bom_states, pos_states

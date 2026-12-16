@@ -173,6 +173,7 @@ def test_notice_shown_for_preexisting_project_db_and_acked(
     title = mainwindow_module.wx.MessageDialog.call_args.args[2]
     message = mainwindow_module.wx.MessageDialog.call_args.args[1]
     assert title == "Schematic storage"
+    assert "position files" in message and "KiCad 10" in message
     assert "settings live from now on" in message
     assert mainwindow_module.SCHEMATIC_PRE_WRITE_BACKUP_ZIP in message
     assert store.is_schematic_storage_notice_acked()

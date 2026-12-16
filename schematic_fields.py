@@ -3,6 +3,7 @@
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 import re
+from typing import Optional
 
 from .part_assignments import is_assignment_alias
 
@@ -178,6 +179,7 @@ def update_symbol_fields(
     bom_states: Mapping[str, bool],
     *,
     version7: bool,
+    pos_states: Optional[Mapping[str, bool]] = None,  # noqa: UP045
 ) -> str:
     """Apply prevalidated UUID-targeted base fields, retaining all other bytes.
 
@@ -230,22 +232,35 @@ def update_symbol_fields(
                         _new_field(text, reference, value, version7),
                     )
                 )
-        if symbol_uuid in bom_states:
-            desired = "no" if bom_states[symbol_uuid] else "yes"
-            states = [form for form in children if form.name == "in_bom"]
+        for name, label, exclusions in (
+            ("in_bom", "BOM", bom_states),
+            ("in_pos_files", "POS", pos_states),
+        ):
+            if exclusions is None or symbol_uuid not in exclusions:
+                continue
+            desired = "no" if exclusions[symbol_uuid] else "yes"
+            states = [form for form in children if form.name == name]
+            if len(states) > 1:
+                raise ValueError(f"Duplicate {label} state on symbol {symbol_uuid}")
             if states:
-                for form in states:
-                    args = _arguments(text, form)
-                    if len(args) != 1 or args[0].text not in {"yes", "no"}:
-                        raise ValueError(f"Invalid BOM state on symbol {symbol_uuid}")
-                    edits.append((args[0].start, args[0].end, desired))
+                # Read every raw token. _arguments decodes quoted values and
+                # stops at a child, neither of which a KiCad flag permits.
+                form = states[0]
+                tokens = [
+                    token
+                    for token in _TOKEN.finditer(text, form.start + 1, form.end - 1)
+                    if token.group("comment") is None
+                ]
+                if len(tokens) != 2 or tokens[1].group() not in {"yes", "no"}:
+                    raise ValueError(f"Invalid {label} state on symbol {symbol_uuid}")
+                edits.append((tokens[1].start(), tokens[1].end(), desired))
             else:
                 newline, indent = _insertion_layout(text, children[0].start)
                 edits.append(
                     (
                         children[0].end,
                         children[0].end,
-                        f"{newline}{indent}(in_bom {desired})",
+                        f"{newline}{indent}({name} {desired})",
                     )
                 )
     pieces = []

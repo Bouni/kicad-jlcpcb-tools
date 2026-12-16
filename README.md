@@ -194,10 +194,18 @@ The part selector helps the same way: search for one LCSC number, and if the res
 
 ### Automatic schematic saving
 
-Closing JLCPCB Tools saves its LCSC assignments and supported BOM settings to
-the project's schematics. The manual **Export to schematic** button has been
-removed. On boards with design variants, this always saves **Default**;
-selecting a named variant for fabrication does not change the schematic source.
+Closing JLCPCB Tools saves LCSC assignments and **Exclude from BOM** to the
+project's schematics. On KiCad 10 schematics it also saves **Exclude from
+position files** (POS), so **Update PCB from Schematic** retains that setting.
+The plugin does not add a POS field to older sheets. If KiCad 10 cannot
+store an exclusion on such a sheet, JLCPCB Tools lists it in
+`jlcpcb/schematic-save-report.txt`. Save the affected sheet in KiCad 10 or
+later, close Schematic Editor and reopen and close JLCPCB Tools before
+updating the PCB.
+
+The manual **Export to schematic** button has been removed. On boards with
+design variants, closing always saves **Default**. Selecting a named variant
+for fabrication leaves its schematic overrides unchanged.
 
 A missing assignment field preserves the schematic's existing part number;
 an explicit empty assignment clears it. Invalid or conflicting assignments are
