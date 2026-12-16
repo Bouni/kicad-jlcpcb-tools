@@ -2045,6 +2045,79 @@ def test_too_long_backup_name_stops_the_export_before_any_sheet_changes(
     assert not _backup(first, tmp_path).exists()
 
 
+# power.kicad_sch's backup name is the folder of child.kicad_sch's backup
+_FOLDER_COLLISION_SHEETS = (
+    "first.kicad_sch",
+    "power.kicad_sch",
+    "power.kicad_sch_old/child.kicad_sch",
+)
+
+
+def _three_sheet_project(
+    tmp_path: Path, version: int, names: Sequence[str]
+) -> tuple[Path, str, str, list[dict[str, object]]]:
+    """Write a root over the named sheets, each with an R1 that gets a new LCSC."""
+    root = tmp_path / "board.kicad_sch"
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    sheets = "".join(
+        _sheet(version, name, f"sheet-{index}") for index, name in enumerate(names)
+    )
+    root_text = '(kicad_sch\n  (uuid "root")\n' + sheets + ")\n"
+    root.write_text(root_text, encoding="utf-8")
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(original, encoding="utf-8")
+    rows = [
+        {
+            **_part("R1", f"C{index + 100}", False),
+            "component_id": f"fp-{index}",
+            "schematic_path": f"/root/sheet-{index}/symbol-R1",
+        }
+        for index in range(len(names))
+    ]
+    return root, root_text, original, rows
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_backup_that_would_replace_a_folder_stops_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A sheet's backup name that is another sheet's backup folder fails first."""
+    names = _FOLDER_COLLISION_SHEETS
+    root, root_text, original, rows = _three_sheet_project(tmp_path, version, names)
+
+    with pytest.raises(OSError, match="would replace the folder"):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    assert root.read_text(encoding="utf-8") == root_text
+    for name in names:
+        assert (tmp_path / name).read_text(encoding="utf-8") == original
+        assert not _backup(tmp_path / name, tmp_path).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks need privileges on Windows")
+@pytest.mark.parametrize("version", [7, 8])
+def test_backup_that_would_replace_a_linked_backup_folder_stops_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A link the write would replace may not carry another sheet's backup."""
+    names = _FOLDER_COLLISION_SHEETS
+    root, root_text, original, rows = _three_sheet_project(tmp_path, version, names)
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    link = _backup(tmp_path / "power.kicad_sch", tmp_path)
+    link.parent.mkdir(parents=True)
+    link.symlink_to(kept, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="holds the backup"):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    assert root.read_text(encoding="utf-8") == root_text
+    for name in names:
+        assert (tmp_path / name).read_text(encoding="utf-8") == original
+    assert link.is_symlink()
+
+
 @pytest.mark.parametrize("version", [7, 8])
 @pytest.mark.parametrize("locally_modified", [False, True])
 @pytest.mark.parametrize("unit_two_placed", [False, True])

@@ -24,6 +24,7 @@ from schematic_safety import (
     check_schematic_lock,
     collect_schematic_hierarchy,
     get_schematic_lock_path,
+    prepare_schematic_backups,
     project_schematic_path,
     resolve_project_schematics,
     schematic_backup_path,
@@ -1101,6 +1102,61 @@ def test_distinct_backups_accept_two_names_of_one_sheet(tmp_path: Path) -> None:
     alias.symlink_to(sheet)
 
     assert_distinct_schematic_backups([str(sheet), str(alias)], str(project))
+
+
+@pytest.mark.parametrize("folder", ["power.kicad_sch_old", "POWER.kicad_sch_old"])
+def test_distinct_backups_refuse_a_backup_at_another_backups_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    """A sheet's backup name may not be the folder of another sheet's backup."""
+    project = tmp_path / "board"
+    power = project / "power.kicad_sch"
+    child = project / folder / "child.kicad_sch"
+    child.parent.mkdir(parents=True)
+    for sheet in (power, child):
+        sheet.write_text(f"(kicad_sch) {sheet.name}\n", encoding="utf-8")
+    monkeypatch.setattr(schematic_safety, "_ignores_case", lambda folder: True)
+
+    with pytest.raises(ValueError, match="holds the backup"):
+        assert_distinct_schematic_backups([str(power), str(child)], str(project))
+    with pytest.raises(ValueError, match="holds the backup"):
+        assert_distinct_schematic_backups([str(child), str(power)], str(project))
+
+
+def test_prepare_backups_refuses_a_folder_at_a_backup_name(tmp_path: Path) -> None:
+    """A folder where a backup goes, left from an earlier sheet, fails first."""
+    project = tmp_path / "board"
+    project.mkdir()
+    sheet = project / "power.kicad_sch"
+    sheet.write_text("(kicad_sch)\n", encoding="utf-8")
+    leftover = Path(schematic_backup_path(str(sheet), str(project)))
+    (leftover / "gone.kicad_sch_old").parent.mkdir(parents=True)
+    (leftover / "gone.kicad_sch_old").write_text("kept\n", encoding="utf-8")
+
+    with pytest.raises(IsADirectoryError, match="would replace the folder"):
+        prepare_schematic_backups([str(sheet)], str(project))
+    assert (leftover / "gone.kicad_sch_old").read_text(encoding="utf-8") == "kept\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks need privileges on Windows")
+def test_prepare_backups_accepts_a_link_at_a_backup_name(tmp_path: Path) -> None:
+    """The write replaces a link at the backup name and leaves its target alone."""
+    project = tmp_path / "board"
+    project.mkdir()
+    sheet = project / "power.kicad_sch"
+    sheet.write_text("original\n", encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = Path(schematic_backup_path(str(sheet), str(project)))
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target, target_is_directory=True)
+
+    prepare_schematic_backups([str(sheet)], str(project))
+    atomic_write_schematic(str(sheet), "new content\n", str(project))
+
+    assert not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "original\n"
+    assert target.is_dir() and not list(target.iterdir())
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX absolute paths")
