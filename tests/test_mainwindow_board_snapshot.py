@@ -653,3 +653,37 @@ def test_a_read_back_that_finds_another_board_stops_further_edits(
 
     assert window.session.reliable is False
     assert window._project_storage_unavailable is True
+
+
+def test_a_read_back_that_fails_after_the_edit_is_kept_stops_further_edits(
+    make_window: Callable[..., Any], mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A toggle whose board can't be read again leaves no row to toggle back.
+
+    The flag stays on the board, and the parts list, which no longer shows
+    it, is taken away with every action, saying why.
+    """
+    window = make_window(footprints=[Footprint("R1")])
+    board = window.pcbnew.GetBoard()
+
+    def unreadable() -> list[Any]:
+        raise RuntimeError("footprint list unavailable")
+
+    def run_then_fail_reads(apply: Callable[[], None]) -> None:
+        apply()
+        monkeypatch.setattr(board, "GetFootprints", unreadable)
+
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, commit=run_then_fail_reads
+    )
+
+    window._toggle_exclusions(bom=True, pos=False)
+
+    assert board.footprints["R1"].GetAttributes() == 8
+    assert window.session.reliable is False
+    window.partlist_data_model.set_bom_pos.assert_not_called()
+    assert window._project_storage_unavailable is True
+    assert window.project_storage_status.SetToolTip.call_args.args[0] == (
+        "A board edit was saved, but the board could not be read again. "
+        "Inspect the PCB and reopen JLCPCB Tools. (footprint list unavailable)"
+    )

@@ -8,7 +8,13 @@ from collections.abc import Callable, Sequence
 import logging
 from typing import Any, Optional
 
-from .. import EDIT_RECOVERY_FAILED, BoardChanged, EditRecoveryFailed
+from .. import (
+    BOARD_UNREAD,
+    EDIT_RECOVERY_FAILED,
+    BoardChanged,
+    BoardUnread,
+    EditRecoveryFailed,
+)
 from ..records import BoardInfo, BoardSnapshot, ComponentEdit
 from .dialects import select
 from .read import read_info, read_snapshot
@@ -70,7 +76,9 @@ class SwigBackend:
         The whole batch is checked against the board before KiCad opens an
         undo step, so a batch the board refuses, or one that changes
         nothing, opens none. Inside the step the footprints are checked
-        again, since one can change in between.
+        again, since one can change in between. A read that fails once the
+        step is kept raises BoardUnread, so no edit is worked out from what
+        was read before it.
         """
         self._check_reliable()
         if not edits_needed(self._board(), self._dialect, edits):
@@ -87,7 +95,12 @@ class SwigBackend:
             write()
         else:
             self._commit(write)
-        snapshot = self.snapshot()
+        try:
+            snapshot = self.snapshot()
+        except BoardChanged:
+            raise
+        except Exception as error:
+            raise BoardUnread(f"{BOARD_UNREAD} ({error})") from error
         # A failed redraw cannot undo a write that was checked and kept.
         try:
             self._pcbnew.Refresh()

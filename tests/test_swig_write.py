@@ -886,6 +886,37 @@ def test_writes_go_through_the_commit_and_the_editor_is_redrawn(
     )
 
 
+def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write stays, and the failed read is raised as the board having changed.
+
+    The caller then works out no edit from what it read before the write,
+    which could undo it.
+    """
+    fp = Footprint("R1", {"LCSC": "C100"})
+    board = swig_doubles.Board([fp])
+
+    def unreadable() -> list[Footprint]:
+        raise RuntimeError("footprint list unavailable")
+
+    def commit(write: Callable[[], None]) -> None:
+        write()
+        monkeypatch.setattr(board, "GetFootprints", unreadable)
+
+    backend = swig.SwigBackend(swig_doubles.editor(board), commit=commit)
+    batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
+
+    with pytest.raises(swig.api.BoardUnread) as raised:
+        backend.apply("apply LCSC assignments", batch)
+
+    assert isinstance(raised.value, swig.api.BoardChanged)
+    assert str(raised.value) == (
+        f"{swig.api.BOARD_UNREAD} (footprint list unavailable)"
+    )
+    assert fp.fields["LCSC"].text == "C999"
+
+
 @pytest.mark.parametrize(
     ("has_commit", "needed", "expected"),
     [
