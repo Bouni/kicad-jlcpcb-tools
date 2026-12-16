@@ -15,6 +15,7 @@ from .schematic_fields import update_symbol_fields
 from .schematic_links import SchematicIndex
 from .schematic_safety import (
     SchematicLockedError,
+    assert_distinct_schematic_backups,
     assert_schematics_not_locked,
     assert_schematics_writable,
     atomic_write_schematic,
@@ -216,7 +217,9 @@ class SchematicExport:
             for path in encountered
             if rendered[index.file_paths[path]] != index.texts[index.file_paths[path]]
         ]
-        if backup_root is not None:
+        if backup_root is not None and changed:
+            # Unchanged sheets count too: their backups must survive the save
+            assert_distinct_schematic_backups(encountered, backup_root)
             prepare_schematic_backups(changed, backup_root)
         # Preserve every independently named hardlink, but write symlink aliases
         # only once so a second write cannot replace its original backup.

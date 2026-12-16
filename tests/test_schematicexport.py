@@ -1956,6 +1956,53 @@ def test_blocked_backup_folder_stops_the_export_before_any_sheet_changes(
     assert not _backup(first, tmp_path).exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX absolute paths")
+@pytest.mark.parametrize("version", [7, 8])
+def test_backup_collision_with_an_unchanged_sheet_stops_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A changed sheet may not replace the backup an unchanged sheet relies on."""
+    root = tmp_path / "board.kicad_sch"
+    outside = tmp_path.parent / f"{tmp_path.name}-shared" / "power.kicad_sch"
+    outside.parent.mkdir()
+    mirror = tmp_path.joinpath("outside-project", *outside.parts[1:])
+    mirror.parent.mkdir(parents=True)
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    outside.write_text(original, encoding="utf-8")
+    mirror.write_text(original, encoding="utf-8")
+    root_text = (
+        '(kicad_sch\n  (uuid "root")\n'
+        + _sheet(version, os.path.relpath(outside, tmp_path), "sheet-outside")
+        + _sheet(version, os.path.relpath(mirror, tmp_path), "sheet-mirror")
+        + ")\n"
+    )
+    root.write_text(root_text, encoding="utf-8")
+    kept_backup = _backup(outside, tmp_path)
+    kept_backup.parent.mkdir(parents=True)
+    kept_backup.write_text("the outside sheet's recovery copy", encoding="utf-8")
+    rows = [
+        {
+            **_part("R1", "", False),
+            "component_id": "fp-outside",
+            "schematic_path": "/root/sheet-outside/symbol-R1",
+        },
+        {
+            **_part("R1", "C200", False),
+            "component_id": "fp-mirror",
+            "schematic_path": "/root/sheet-mirror/symbol-R1",
+        },
+    ]
+
+    with pytest.raises(ValueError, match="same file"):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    for path in (outside, mirror):
+        assert path.read_text(encoding="utf-8") == original
+    assert kept_backup.read_text(encoding="utf-8") == (
+        "the outside sheet's recovery copy"
+    )
+
+
 @pytest.mark.parametrize("version", [7, 8])
 @pytest.mark.parametrize("locally_modified", [False, True])
 @pytest.mark.parametrize("unit_two_placed", [False, True])

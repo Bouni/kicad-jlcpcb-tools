@@ -14,6 +14,7 @@ import pytest
 
 from schematic_safety import (
     SchematicLockedError,
+    assert_distinct_schematic_backups,
     assert_schematics_not_locked,
     assert_schematics_writable,
     atomic_write_schematic,
@@ -1031,6 +1032,36 @@ def test_backup_member_names_never_split_a_posix_backslash(tmp_path: Path) -> No
         assert "\\" not in name
         assert not name.startswith("/")
         assert ".." not in name.split("/")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX absolute paths")
+def test_distinct_backups_refuse_an_in_project_mirror_of_an_outside_sheet(
+    tmp_path: Path,
+) -> None:
+    """outside-project/<path> inside the project shares the outside sheet's backup."""
+    project = tmp_path / "board"
+    outside = tmp_path / "shared" / "power.kicad_sch"
+    outside.parent.mkdir(parents=True)
+    outside.write_text("(kicad_sch)\n", encoding="utf-8")
+    mirror = project.joinpath("outside-project", *outside.parts[1:])
+    mirror.parent.mkdir(parents=True)
+    mirror.write_text("(kicad_sch)\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="same file"):
+        assert_distinct_schematic_backups([str(outside), str(mirror)], str(project))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks need privileges on Windows")
+def test_distinct_backups_accept_two_names_of_one_sheet(tmp_path: Path) -> None:
+    """A link to a sheet is the same sheet, so sharing its backup is no collision."""
+    project = tmp_path / "board"
+    project.mkdir()
+    sheet = project / "power.kicad_sch"
+    sheet.write_text("(kicad_sch)\n", encoding="utf-8")
+    alias = project / "alias.kicad_sch"
+    alias.symlink_to(sheet)
+
+    assert_distinct_schematic_backups([str(sheet), str(alias)], str(project))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX absolute paths")

@@ -588,6 +588,36 @@ def schematic_backup_path(path: str, project_path: str) -> str:
     )
 
 
+def assert_distinct_schematic_backups(paths: list[str], project_path: str) -> None:
+    """Refuse two different sheets that would share one backup file.
+
+    An in-project copy of `outside-project/<path>` maps to the same backup
+    as the outside sheet at `<path>`, so a save of either would replace the
+    other's recovery copy. Run it over every sheet of the hierarchy, those
+    left unchanged included, since their backups must survive the save.
+    Aliases of one file, through links or letter case, are one sheet.
+
+    Raises:
+        ValueError: Naming the two sheets and the backup they would share.
+
+    """
+    owners: dict[str, tuple[str, object]] = {}
+    for path in paths:
+        backup = os.path.normcase(schematic_backup_path(path, project_path))
+        file_stat = os.stat(path)
+        identity: object = (
+            (file_stat.st_dev, file_stat.st_ino)
+            if file_stat.st_ino
+            else os.path.normcase(os.path.realpath(path))
+        )
+        owner = owners.setdefault(backup, (path, identity))
+        if owner[1] != identity:
+            raise ValueError(
+                f"Sheets '{owner[0]}' and '{path}' would be backed up to the "
+                f"same file '{schematic_backup_path(path, project_path)}'"
+            )
+
+
 def prepare_schematic_backups(paths: list[str], project_path: str) -> None:
     """Create the backup folders of the schematics about to be written.
 
