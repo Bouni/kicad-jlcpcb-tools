@@ -218,9 +218,9 @@ class SchematicExport:
             if rendered[index.file_paths[path]] != index.texts[index.file_paths[path]]
         ]
         if backup_root is not None and changed:
+            prepare_schematic_backups(changed, backup_root)
             # Unchanged sheets count too: their backups must survive the save
             assert_distinct_schematic_backups(encountered, backup_root)
-            prepare_schematic_backups(changed, backup_root)
         # Preserve every independently named hardlink, but write symlink aliases
         # only once so a second write cannot replace its original backup.
         written: set[tuple[int, int]] = set()

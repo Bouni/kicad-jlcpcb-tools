@@ -12,6 +12,7 @@ import zipfile
 
 import pytest
 
+import schematic_safety
 from schematic_safety import (
     SchematicLockedError,
     assert_distinct_schematic_backups,
@@ -1049,6 +1050,44 @@ def test_distinct_backups_refuse_an_in_project_mirror_of_an_outside_sheet(
 
     with pytest.raises(ValueError, match="same file"):
         assert_distinct_schematic_backups([str(outside), str(mirror)], str(project))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Symlinks need privileges on Windows")
+def test_distinct_backups_follow_links_in_the_backup_folders(tmp_path: Path) -> None:
+    """Two sheets whose backup folders are one folder through a link collide."""
+    project = tmp_path / "board"
+    sheets = []
+    for folder in ("a", "b"):
+        sheet = project / folder / "power.kicad_sch"
+        sheet.parent.mkdir(parents=True)
+        sheet.write_text(f"(kicad_sch) {folder}\n", encoding="utf-8")
+        sheets.append(str(sheet))
+    backups = project / "jlcpcb" / "schematic-backups"
+    (backups / "a").mkdir(parents=True)
+    (backups / "b").symlink_to(backups / "a", target_is_directory=True)
+
+    with pytest.raises(ValueError, match="same file"):
+        assert_distinct_schematic_backups(sheets, str(project))
+
+
+def test_distinct_backups_ignore_case_where_the_backup_folder_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sheets named apart only by case share a backup on a case-blind backup disk."""
+    project = tmp_path / "board"
+    upper = project / "A" / "power.kicad_sch"
+    lower = project / "a" / "power.kicad_sch"
+    upper.parent.mkdir(parents=True)
+    if lower.parent.exists():
+        pytest.skip("This filesystem ignores case, so the sheets would be one file")
+    lower.parent.mkdir()
+    for sheet in (upper, lower):
+        sheet.write_text(f"(kicad_sch) {sheet.parent.name}\n", encoding="utf-8")
+
+    assert_distinct_schematic_backups([str(upper), str(lower)], str(project))
+    monkeypatch.setattr(schematic_safety, "_ignores_case", lambda folder: True)
+    with pytest.raises(ValueError, match="same file"):
+        assert_distinct_schematic_backups([str(upper), str(lower)], str(project))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Symlinks need privileges on Windows")

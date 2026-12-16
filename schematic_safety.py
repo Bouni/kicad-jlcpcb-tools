@@ -442,6 +442,12 @@ def _copy_mode_and_times(source: str, target: str) -> None:
     os.utime(target, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
 
 
+def _temporary_path(path: str) -> str:
+    """Return a fresh name, beside path, for the file that will replace it."""
+    directory, name = os.path.split(path)
+    return os.path.join(directory, f".{name}.{uuid.uuid4().hex}.tmp")
+
+
 @contextlib.contextmanager
 def _replacing(
     path: str,
@@ -465,8 +471,7 @@ def _replacing(
     tempfile.mkstemp would force 0o600, and reading the umask with os.umask
     changes it for the whole process while worker threads may create files.
     """
-    directory, name = os.path.split(path)
-    temp_path = os.path.join(directory, f".{name}.{uuid.uuid4().hex}.tmp")
+    temp_path = _temporary_path(path)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(temp_path, flags, 0o666)
     try:
@@ -588,6 +593,24 @@ def schematic_backup_path(path: str, project_path: str) -> str:
     )
 
 
+def _ignores_case(folder: str) -> bool:
+    """Tell whether folder's filesystem treats names that differ in case as one."""
+    swapped = os.path.join(os.path.dirname(folder), os.path.basename(folder).swapcase())
+    try:
+        return swapped != folder and os.path.samefile(folder, swapped)
+    except OSError:
+        return False
+
+
+def _backup_destination(backup: str) -> str:
+    """Return where a backup lands once links in its folders are followed.
+
+    The file itself is not followed: the write replaces a link there.
+    """
+    folder, name = os.path.split(backup)
+    return os.path.normcase(os.path.join(os.path.realpath(folder), name))
+
+
 def assert_distinct_schematic_backups(paths: list[str], project_path: str) -> None:
     """Refuse two different sheets that would share one backup file.
 
@@ -596,14 +619,21 @@ def assert_distinct_schematic_backups(paths: list[str], project_path: str) -> No
     other's recovery copy. Run it over every sheet of the hierarchy, those
     left unchanged included, since their backups must survive the save.
     Aliases of one file, through links or letter case, are one sheet.
+    Backups are compared where they would really land: links in the backup
+    folders are followed, and letter case is ignored when the backup
+    folder's filesystem ignores it.
 
     Raises:
         ValueError: Naming the two sheets and the backup they would share.
 
     """
+    backups = os.path.join(project_path, "jlcpcb", SCHEMATIC_BACKUP_DIR)
+    fold_case = _ignores_case(backups)
     owners: dict[str, tuple[str, object]] = {}
     for path in paths:
-        backup = os.path.normcase(schematic_backup_path(path, project_path))
+        backup = _backup_destination(schematic_backup_path(path, project_path))
+        if fold_case:
+            backup = backup.lower()
         file_stat = os.stat(path)
         identity: object = (
             (file_stat.st_dev, file_stat.st_ino)
@@ -625,8 +655,13 @@ def prepare_schematic_backups(paths: list[str], project_path: str) -> None:
     output, so a backup folder that cannot be made or written stops the
     export before any sheet changes.
 
+    Each backup's temporary file is also created and removed under the name
+    the write will use, so a name or path too long for the filesystem fails
+    here rather than after other sheets have changed.
+
     Raises:
-        OSError: If a backup folder cannot be created.
+        OSError: If a backup folder cannot be created, or naming the first
+            schematic whose temporary backup file cannot be created.
         PermissionError: Naming the first schematic whose backup folder
             does not allow writing.
 
@@ -640,6 +675,17 @@ def prepare_schematic_backups(paths: list[str], project_path: str) -> None:
                 f"The backup folder of '{os.path.basename(path)}' does not allow "
                 f"writing: {folder}"
             )
+        probe = _temporary_path(backup)
+        try:
+            os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        except OSError as error:
+            raise OSError(
+                error.errno,
+                f"The backup of '{os.path.basename(path)}' cannot be written: "
+                f"{error.strerror}",
+                probe,
+            ) from error
+        os.remove(probe)
 
 
 def backup_schematics(

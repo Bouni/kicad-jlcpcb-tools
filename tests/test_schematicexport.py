@@ -2003,6 +2003,48 @@ def test_backup_collision_with_an_unchanged_sheet_stops_the_export(
     )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Backslashes in POSIX file names")
+@pytest.mark.parametrize("version", [7, 8])
+def test_too_long_backup_name_stops_the_export_before_any_sheet_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """A backup name escaped past the name limit fails before the first write."""
+    root = tmp_path / "board.kicad_sch"
+    first = tmp_path / "first.kicad_sch"
+    # Fits as a sheet and as its own temporary file, but each backslash is
+    # stored as %5C, so its backup's temporary file is too long a name
+    second = tmp_path / ("s" * 110 + "\\" * 45 + ".kicad_sch")
+    original = _schematic(version, "yes", ("R1",), reference="R1")
+    for path in (first, second):
+        path.write_text(original, encoding="utf-8")
+    root_text = (
+        '(kicad_sch\n  (uuid "root")\n'
+        + _sheet(version, first.name, "sheet-first")
+        + _sheet(version, second.name.replace("\\", "\\\\"), "sheet-second")
+        + ")\n"
+    )
+    root.write_text(root_text, encoding="utf-8")
+    rows = [
+        {
+            **_part("R1", "C100", True),
+            "component_id": "fp-first",
+            "schematic_path": "/root/sheet-first/symbol-R1",
+        },
+        {
+            **_part("R1", "C200", False),
+            "component_id": "fp-second",
+            "schematic_path": "/root/sheet-second/symbol-R1",
+        },
+    ]
+
+    with pytest.raises(OSError, match="cannot be written"):
+        _load_schematic(tmp_path, monkeypatch, version, [root], rows)
+
+    for path in (first, second):
+        assert path.read_text(encoding="utf-8") == original
+    assert not _backup(first, tmp_path).exists()
+
+
 @pytest.mark.parametrize("version", [7, 8])
 @pytest.mark.parametrize("locally_modified", [False, True])
 @pytest.mark.parametrize("unit_two_placed", [False, True])
