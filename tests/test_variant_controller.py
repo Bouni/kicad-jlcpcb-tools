@@ -70,6 +70,40 @@ def test_modeless_variant_edits_use_the_native_action_boundary(window_ui: Any) -
     window_ui.run(check)
 
 
+def test_once_the_window_refuses_the_board_the_next_toggle_opens_no_undo_step(
+    window_ui: Any,
+) -> None:
+    """A toggle opens one undo step; after the window refuses the board, none.
+
+    The window refuses it once a legacy recovery's write is kept but the board
+    can't be read again, and the matrix still holds its read from before.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        backend = ui.dialog.backend
+        commit = backend._commit
+        steps: list[bool] = []
+
+        def counted(write: Any) -> None:
+            steps.append(True)
+            commit(write)
+
+        with patch.object(backend, "_commit", counted):
+            focus(ui, "A", "bom")
+            c.toggle(("bom",))
+            assert steps == [True]
+            assert not _state(ui, "A").bom
+            ui.dialog.session.reliable = False
+            ui.dialog.session.refusal = "The window refuses this board."
+            c.toggle(("bom",))
+        assert steps == [True]
+        assert not _state(ui, "A").bom
+        assert ui.messages == ["The window refuses this board."]
+
+    window_ui.run(check)
+
+
 def test_output_header_is_independent_of_selection_editing_and_refresh(
     window_ui: Any,
 ) -> None:

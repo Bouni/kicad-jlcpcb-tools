@@ -484,7 +484,13 @@ class VariantMainController:
         )
 
     def _apply(self, edits: Sequence[Any]) -> None:
-        """Apply captured edits within the editor's native action transaction."""
+        """Apply captured edits within the editor's native action transaction.
+
+        The window's own session is asked first. Once it refuses the board,
+        as after a write it could not read back, the matrix opens no undo
+        step either, though its read is from before that write.
+        """
+        self.dialog.session.check_board()
         try:
             self.dialog.backend.legacy_variant_edit(
                 lambda: self.session.apply(edits),
