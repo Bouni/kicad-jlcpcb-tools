@@ -269,8 +269,8 @@ def test_invalid_assembly_flag_aborts_before_writing_any_sheet(
     with pytest.raises(ValueError, match=label):
         _export(tmp_path, monkeypatch, [root], rows)
     assert child.read_text(encoding="utf-8") == original
-    assert not root.with_name(root.name + "_old").exists()
-    assert not child.with_name(child.name + "_old").exists()
+    assert not _backup(root, tmp_path).exists()
+    assert not _backup(child, tmp_path).exists()
 
 
 def test_valid_assembly_flags_retain_comments_and_whitespace(

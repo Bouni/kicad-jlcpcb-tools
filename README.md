@@ -234,7 +234,7 @@ the plugin also keeps a permanent zip at
 sheets if needed.
 
 The plugin uses the project's associated schematics and writes only the sheets
-whose assignments changed. Before replacing a sheet it keeps its previous
+whose LCSC, BOM or POS settings changed. Before replacing a sheet it keeps its previous
 version as an `_old` backup under `jlcpcb/schematic-backups`, laid out like the
 project's own folders. Earlier versions kept that backup beside each sheet; the
 plugin no longer updates those `<sheet>.kicad_sch_old` files, so you can delete
