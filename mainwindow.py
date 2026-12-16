@@ -741,6 +741,10 @@ class JLCPCBTools(wx.Frame):
 
         table_sizer.Add(self.footprint_list, 20, wx.ALL | wx.EXPAND, 5)
 
+        # Auto select alike can turn one click into hundreds of rows (#933).
+        self.selection_count_label = wx.StaticText(self.content_panel, label="")
+        self.update_selection_count(0)
+
         self.footprint_list.Bind(
             dv.EVT_DATAVIEW_SELECTION_CHANGED, self.OnFootprintSelected
         )
@@ -827,6 +831,7 @@ class JLCPCBTools(wx.Frame):
             5,
         )
         layout.Add(table_sizer, 20, wx.ALL | wx.EXPAND, 5)
+        layout.Add(self.selection_count_label, 0, wx.LEFT | wx.RIGHT | wx.EXPAND, 10)
         layout.Add(self.logbox, 0, wx.ALL | wx.EXPAND, 5)
         layout.Add(self.gauge, 0, wx.ALL | wx.EXPAND, 5)
 
@@ -1069,6 +1074,7 @@ class JLCPCBTools(wx.Frame):
         for row in after:
             if row[PartListDataModel.columns["REF_COL"]] in selected:
                 self.footprint_list.Select(self.partlist_data_model.ObjectToItem(row))
+        self.update_selection_count()
 
     def _apply_board_change(
         self,
@@ -1899,6 +1905,7 @@ class JLCPCBTools(wx.Frame):
             if tooltip is not None:
                 tooltip.dismiss()
             self.partlist_data_model.RemoveAll()
+            self.update_selection_count()
             self.assembly_lookup.invalidate()
             impedance = getattr(self, "_impedance", None)
             if impedance is not None:
@@ -2627,16 +2634,20 @@ class JLCPCBTools(wx.Frame):
             tooltip.dismiss()
         if controller := getattr(self, "_variant_controller", None):
             return controller.refresh()
+        # A reset drops the selection without an event on every port, so the
+        # count is shown again after each rebuild.
         if not self.store:
             if not self._project_storage_unavailable and self.is_catalog_available():
                 self.init_store()
             else:
                 self.partlist_data_model.RemoveAll()
+            self.update_selection_count()
             return
         try:
             self._populate_footprint_rows()
         except (sqlite3.Error, OSError, BoardChanged) as error:
             self._set_project_storage_error(error)
+        self.update_selection_count()
 
     def _populate_footprint_rows(self) -> None:
         """Read a complete project view, allowing the caller to recover storage errors."""
@@ -2777,11 +2788,10 @@ class JLCPCBTools(wx.Frame):
 
     def OnFootprintSelected(self, *_: object) -> None:
         """Enable the toolbar buttons when a selection was made."""
-        if (
-            self.select_alike_in_progress
-            or getattr(self, "_closing", False)
-            or getattr(self, "_project_storage_unavailable", False)
-        ):
+        if self.select_alike_in_progress or getattr(self, "_closing", False):
+            return
+        self.update_selection_count()
+        if getattr(self, "_project_storage_unavailable", False):
             return
         try:
             board = self._held_board()
@@ -2824,6 +2834,19 @@ class JLCPCBTools(wx.Frame):
             ID_PART_DETAILS,
         ):
             self.right_toolbar.EnableTool(button, state)
+
+    def update_selection_count(self, count: Optional[int] = None) -> None:
+        """Show how many components are selected, by default in the footprint list."""
+        # A window assembled without the full layout has no label to update.
+        label = getattr(self, "selection_count_label", None)
+        if label is None:
+            return
+        if count is None:
+            if getattr(self, "_variant_controller", None):
+                # The matrix replaces the list and reports its own count.
+                return
+            count = self.footprint_list.GetSelectedItemsCount()
+        label.SetLabel(f"Selected components: {count}")
 
     def toggle_bom_pos(self, *_: object) -> None:
         """Toggle the exclude from BOM/POS attribute of a footprint."""
@@ -2967,6 +2990,8 @@ class JLCPCBTools(wx.Frame):
                 self.footprint_list.SetCurrentItem(focused_item)
         finally:
             self.select_alike_in_progress = False
+            # The expansion's own selection events were ignored above.
+            self.update_selection_count()
 
     def toggle_select_alike(self, e: Any) -> None:
         """Toggle auto-selecting alike parts on selection."""

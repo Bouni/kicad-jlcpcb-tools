@@ -450,6 +450,7 @@ class VariantMainController:
         if self.closed:
             return
         self._on_target(self.view.selected_target)
+        self.dialog.update_selection_count(len(component_ids))
         pcbnew = self.dialog.pcbnew
         try:
             board = pcbnew.GetBoard()
