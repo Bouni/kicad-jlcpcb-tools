@@ -1,6 +1,7 @@
-"""Part Details falls back across picture sources and guards wx.Image decoding."""
+"""Part Details shows its record immediately, then falls back and decodes pictures."""
 
 import io
+import threading
 from typing import Any, Optional
 from unittest.mock import Mock
 
@@ -37,7 +38,10 @@ def _dialog() -> Any:
     """Return a Part Details dialog double with recording controls."""
     dialog = object.__new__(PartDetailsDialog)
     dialog.part = "C25804"
+    dialog.parent = None
     dialog.scale_factor = 1.5
+    dialog._closed = threading.Event()
+    dialog.Destroy = Mock()
     dialog.logger = Mock()
     dialog.data_list = Mock()
     dialog.image = Mock()
@@ -46,6 +50,20 @@ def _dialog() -> Any:
     dialog.savepdf_button = Mock()
     dialog.lcsc_api = Mock()
     return dialog
+
+
+def _capture_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[Any, tuple[Any, ...]]]:
+    """Capture ``wx.CallAfter`` callbacks as ``(fn, args)`` pairs."""
+    calls: list[tuple[Any, tuple[Any, ...]]] = []
+    monkeypatch.setattr(
+        partdetails.wx,
+        "CallAfter",
+        lambda fn, *args: calls.append((fn, args)),
+        raising=False,
+    )
+    return calls
 
 
 class _LogNull:
@@ -62,29 +80,66 @@ class _LogNull:
         return False
 
 
-def test_fetch_tries_900x900_first_and_stops_on_success(
+def test_fetch_applies_record_before_downloading_picture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A working 900x900 URL returns immediately without trying fallbacks."""
+    """The part record is posted via CallAfter before any bitmap download starts."""
     stream = io.BytesIO(b"\x89PNG\r\n\x1a\nok")
-    dialog = _dialog()
-    dialog.lcsc_api.get_part_data.return_value = _record(
-        minImage=THUMB, productBigImageAccessId="8579706381320323072"
+    record = _record(
+        componentCode="C25804",
+        minImage=THUMB,
+        productBigImageAccessId="8579706381320323072",
     )
-    dialog.lcsc_api.download_bitmap.return_value = stream
-    applied: list[tuple[Any, Any]] = []
+    dialog = _dialog()
+    trace: list[tuple[Any, ...]] = []
+    dialog.lcsc_api.get_part_data.return_value = record
+
+    def fake_download(url: str) -> io.BytesIO:
+        trace.append(("download_bitmap", url))
+        return stream
+
+    dialog.lcsc_api.download_bitmap.side_effect = fake_download
     monkeypatch.setattr(
         partdetails.wx,
         "CallAfter",
-        lambda _fn, result, image_bytes: applied.append((result, image_bytes)),
+        lambda fn, *args: trace.append(("CallAfter", fn, *args)),
         raising=False,
     )
 
     dialog._fetch_part_data()
 
-    dialog.lcsc_api.download_bitmap.assert_called_once_with(FULL)
-    assert applied[0][1] is stream
+    assert trace == [
+        ("CallAfter", dialog._apply_part_data, record),
+        ("download_bitmap", FULL),
+        ("CallAfter", dialog._apply_part_image, stream),
+    ]
     dialog.logger.warning.assert_not_called()
+
+
+def test_fetch_skips_picture_when_record_fetch_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed or raised get_part_data posts only the error record without images."""
+    dialog = _dialog()
+    calls = _capture_calls(monkeypatch)
+    failure = {"success": False, "msg": "not found"}
+    dialog.lcsc_api.get_part_data.return_value = failure
+
+    dialog._fetch_part_data()
+
+    dialog.lcsc_api.download_bitmap.assert_not_called()
+    assert calls == [(dialog._apply_part_data, (failure,))]
+
+    dialog2 = _dialog()
+    calls2 = _capture_calls(monkeypatch)
+    dialog2.lcsc_api.get_part_data.side_effect = RuntimeError("timeout")
+
+    dialog2._fetch_part_data()
+
+    dialog2.lcsc_api.download_bitmap.assert_not_called()
+    assert calls2 == [
+        (dialog2._apply_part_data, ({"success": False, "msg": "timeout"},))
+    ]
 
 
 def test_fetch_falls_back_to_jlc_file_service_then_thumbnail(
@@ -93,37 +148,36 @@ def test_fetch_falls_back_to_jlc_file_service_then_thumbnail(
     """Failed 900x900 tries JLCPCB's big image, then falls back to the 96x96 URL."""
     jlc_stream = io.BytesIO(b"\x89PNG\r\n\x1a\njlc")
     thumb_stream = io.BytesIO(b"\x89PNG\r\n\x1a\nthumb")
-    applied: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        partdetails.wx,
-        "CallAfter",
-        lambda _fn, result, image_bytes: applied.append((result, image_bytes)),
-        raising=False,
-    )
+    calls = _capture_calls(monkeypatch)
 
     dialog = _dialog()
-    dialog.lcsc_api.get_part_data.return_value = _record(
-        minImage=THUMB, productBigImageAccessId="8579706381320323072"
-    )
+    record = _record(minImage=THUMB, productBigImageAccessId="8579706381320323072")
+    dialog.lcsc_api.get_part_data.return_value = record
     dialog.lcsc_api.download_bitmap.side_effect = [None, jlc_stream]
     dialog._fetch_part_data()
 
     assert [
         call.args[0] for call in dialog.lcsc_api.download_bitmap.call_args_list
     ] == [FULL, JLC_IMAGE]
-    assert applied[-1][1] is jlc_stream
+    assert calls == [
+        (dialog._apply_part_data, (record,)),
+        (dialog._apply_part_image, (jlc_stream,)),
+    ]
 
+    calls.clear()
     dialog2 = _dialog()
-    dialog2.lcsc_api.get_part_data.return_value = _record(
-        minImage=THUMB, productBigImageAccessId="8579706381320323072"
-    )
+    record2 = _record(minImage=THUMB, productBigImageAccessId="8579706381320323072")
+    dialog2.lcsc_api.get_part_data.return_value = record2
     dialog2.lcsc_api.download_bitmap.side_effect = [None, None, thumb_stream]
     dialog2._fetch_part_data()
 
     assert [
         call.args[0] for call in dialog2.lcsc_api.download_bitmap.call_args_list
     ] == [FULL, JLC_IMAGE, THUMB]
-    assert applied[-1][1] is thumb_stream
+    assert calls == [
+        (dialog2._apply_part_data, (record2,)),
+        (dialog2._apply_part_image, (thumb_stream,)),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -136,43 +190,36 @@ def test_fetch_ignores_placeholder_min_image_and_uses_jlc_file_id(
     """Non-HTTP minImage placeholders do not block productBigImageAccessId."""
     stream = io.BytesIO(b"\x89PNG\r\n\x1a\njlc")
     dialog = _dialog()
-    dialog.lcsc_api.get_part_data.return_value = _record(
+    record = _record(
         minImage=placeholder, productBigImageAccessId="8579706381320323072"
     )
+    dialog.lcsc_api.get_part_data.return_value = record
     dialog.lcsc_api.download_bitmap.return_value = stream
-    applied: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        partdetails.wx,
-        "CallAfter",
-        lambda _fn, result, image_bytes: applied.append((result, image_bytes)),
-        raising=False,
-    )
+    calls = _capture_calls(monkeypatch)
 
     dialog._fetch_part_data()
 
     dialog.lcsc_api.download_bitmap.assert_called_once_with(JLC_IMAGE)
-    assert applied[0][1] is stream
+    assert calls == [
+        (dialog._apply_part_data, (record,)),
+        (dialog._apply_part_image, (stream,)),
+    ]
 
 
 def test_fetch_deduplicates_plain_min_image_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A minImage without 96x96 is only requested once even when it returns None."""
+    """A minImage without 96x96 is only requested once and skips image callback on miss."""
     dialog = _dialog()
-    dialog.lcsc_api.get_part_data.return_value = _record(minImage=PLAIN)
+    record = _record(minImage=PLAIN)
+    dialog.lcsc_api.get_part_data.return_value = record
     dialog.lcsc_api.download_bitmap.return_value = None
-    applied: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        partdetails.wx,
-        "CallAfter",
-        lambda _fn, result, image_bytes: applied.append((result, image_bytes)),
-        raising=False,
-    )
+    calls = _capture_calls(monkeypatch)
 
     dialog._fetch_part_data()
 
     dialog.lcsc_api.download_bitmap.assert_called_once_with(PLAIN)
-    assert applied[0][1] is None
+    assert calls == [(dialog._apply_part_data, (record,))]
     dialog.logger.warning.assert_called_once()
 
 
@@ -182,25 +229,75 @@ def test_fetch_continues_after_candidate_exception(
     """An exception from the first image source is logged and falls back cleanly."""
     stream = io.BytesIO(b"\x89PNG\r\n\x1a\nfallback")
     dialog = _dialog()
-    dialog.lcsc_api.get_part_data.return_value = _record(
-        minImage=THUMB, productBigImageAccessId="8579706381320323072"
-    )
+    record = _record(minImage=THUMB, productBigImageAccessId="8579706381320323072")
+    dialog.lcsc_api.get_part_data.return_value = record
     dialog.lcsc_api.download_bitmap.side_effect = [RuntimeError("reset"), stream]
-    applied: list[tuple[Any, Any]] = []
-    monkeypatch.setattr(
-        partdetails.wx,
-        "CallAfter",
-        lambda _fn, result, image_bytes: applied.append((result, image_bytes)),
-        raising=False,
-    )
+    calls = _capture_calls(monkeypatch)
 
     dialog._fetch_part_data()
 
     assert [
         call.args[0] for call in dialog.lcsc_api.download_bitmap.call_args_list
     ] == [FULL, JLC_IMAGE]
-    assert applied[0][1] is stream
+    assert calls == [
+        (dialog._apply_part_data, (record,)),
+        (dialog._apply_part_image, (stream,)),
+    ]
     dialog.logger.warning.assert_called_once()
+
+
+def test_fetch_stops_picture_fallbacks_after_dialog_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing during the first candidate fetch stops fallback image requests."""
+    dialog = _dialog()
+    record = _record(minImage=THUMB, productBigImageAccessId="8579706381320323072")
+    dialog.lcsc_api.get_part_data.return_value = record
+
+    def close_on_first(_url: str) -> None:
+        dialog._on_close(None)
+
+    dialog.lcsc_api.download_bitmap.side_effect = close_on_first
+    calls = _capture_calls(monkeypatch)
+
+    dialog._fetch_part_data()
+
+    dialog.lcsc_api.download_bitmap.assert_called_once_with(FULL)
+    assert calls == [(dialog._apply_part_data, (record,))]
+    dialog.logger.warning.assert_not_called()
+
+
+def test_fetch_skips_callbacks_if_closed_during_fetch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing while get_part_data or download_bitmap is in flight skips stale CallAfters."""
+    dialog = _dialog()
+    calls = _capture_calls(monkeypatch)
+
+    def close_during_record(_part: str) -> dict[str, Any]:
+        dialog._on_close(None)
+        return _record(minImage=THUMB)
+
+    dialog.lcsc_api.get_part_data.side_effect = close_during_record
+    dialog._fetch_part_data()
+
+    assert calls == []
+    dialog.lcsc_api.download_bitmap.assert_not_called()
+
+    dialog2 = _dialog()
+    calls2 = _capture_calls(monkeypatch)
+    record2 = _record(minImage=THUMB)
+    dialog2.lcsc_api.get_part_data.return_value = record2
+    stream = io.BytesIO(b"\x89PNG\r\n\x1a\nok")
+
+    def close_during_image(_url: str) -> io.BytesIO:
+        dialog2._on_close(None)
+        return stream
+
+    dialog2.lcsc_api.download_bitmap.side_effect = close_during_image
+    dialog2._fetch_part_data()
+
+    assert calls2 == [(dialog2._apply_part_data, (record2,))]
 
 
 @pytest.mark.parametrize(
@@ -246,7 +343,7 @@ def test_apply_part_data_silences_wx_log_and_skips_invalid_image(
 def test_apply_part_data_scales_and_sets_valid_image(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A valid image is decoded under wx.LogNull, scaled, and set on the dialog."""
+    """A valid image is decoded under wx.LogNull, scaled, and set via _apply_part_image."""
     silenced: list[bool] = []
     scaled_image = Mock()
     fake_image = Mock()
@@ -270,7 +367,10 @@ def test_apply_part_data_scales_and_sets_valid_image(
 
     dialog = _dialog()
     payload = io.BytesIO(b"\x89PNG\r\n\x1a\nvalid")
-    dialog._apply_part_data(_record(componentCode="C25804"), payload)
+    dialog._apply_part_data(_record(componentCode="C25804"))
+    dialog.image.SetBitmap.assert_not_called()
+
+    dialog._apply_part_image(payload)
 
     assert silenced == [True]
     assert not _LogNull.active
@@ -281,3 +381,27 @@ def test_apply_part_data_scales_and_sets_valid_image(
     bitmap_ctor.assert_called_once_with(scaled_image)
     dialog.image.SetBitmap.assert_called_once_with(expected_bitmap)
     dialog.logger.warning.assert_not_called()
+
+
+def test_apply_part_image_ignores_closed_or_destroyed_dialog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queued UI callbacks do nothing once the dialog is closed or being deleted."""
+    image_ctor = Mock()
+    monkeypatch.setattr(partdetails.wx, "Image", image_ctor, raising=False)
+
+    closed_dialog = _dialog()
+    closed_dialog._on_close(None)
+    closed_dialog._apply_part_data(_record(componentCode="C25804"))
+    closed_dialog._apply_part_image(io.BytesIO(b"\x89PNG\r\n\x1a\nvalid"))
+
+    deleting_dialog = _dialog()
+    deleting_dialog.IsBeingDeleted = Mock(return_value=True)
+    deleting_dialog._apply_part_data(_record(componentCode="C25804"))
+    deleting_dialog._apply_part_image(io.BytesIO(b"\x89PNG\r\n\x1a\nvalid"))
+
+    image_ctor.assert_not_called()
+    closed_dialog.data_list.DeleteAllItems.assert_not_called()
+    closed_dialog.image.SetBitmap.assert_not_called()
+    deleting_dialog.data_list.DeleteAllItems.assert_not_called()
+    deleting_dialog.image.SetBitmap.assert_not_called()
