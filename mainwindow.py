@@ -2148,6 +2148,11 @@ class JLCPCBTools(wx.Frame):
     def _show_assignments(self, outcome: Outcome, *, notify: bool = True) -> list[str]:
         """Show an assignment's rows and log lines, then refresh what depends on them."""
         for update in outcome.updates:
+            try:
+                part = self.store.get_part(update.reference)
+            except BoardChanged as error:
+                self._set_project_storage_error(error)
+                return []
             self.partlist_data_model.set_lcsc(
                 update.reference,
                 update.lcsc,
@@ -2157,11 +2162,11 @@ class JLCPCBTools(wx.Frame):
             )
             # Assigning clears the row's old facts. A cached code needs no
             # supplier callback, so publish its current facts immediately.
-            if update.part is not None:
+            if part is not None:
                 self.partlist_data_model.set_assembly_metadata(
                     update.reference,
-                    update.part,
-                    pending=update.part["lcsc"] in self.assembly_lookup.pending,
+                    part,
+                    pending=part["lcsc"] in self.assembly_lookup.pending,
                 )
         self._log_messages(outcome.messages)
         assigned = outcome.references

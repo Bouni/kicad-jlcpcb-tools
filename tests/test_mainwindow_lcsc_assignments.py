@@ -844,3 +844,34 @@ def test_switching_data_folder_moves_the_store_to_its_saved_facts(
         "",
         None,
     )
+
+
+def test_an_assignment_shows_the_parts_cached_assembly_facts_at_once(
+    make_window: Callable[..., Any],
+) -> None:
+    """A number whose supplier facts are cached is shown with them, unasked.
+
+    The window reads the row from its own store once the edit lands, so the
+    application layer never reaches the store or the window.
+    """
+    window = make_window(
+        footprints=[Footprint("R1", lcsc="C100"), Footprint("R2", lcsc="C200")]
+    )
+    assert window.store.set_assembly_metadata("R2", "SMT", 2)
+
+    window.assign_parts(
+        SimpleNamespace(references=["R1"], lcsc="C200", type="Basic", stock=27)
+    )
+
+    (call,) = [
+        call
+        for call in window.partlist_data_model.set_assembly_metadata.call_args_list
+        if call.args[0] == "R1"
+    ]
+    part = call.args[1]
+    assert (part["lcsc"], part["assembly_process"], part["component_product_type"]) == (
+        "C200",
+        "SMT",
+        2,
+    )
+    assert call.kwargs == {"pending": False}

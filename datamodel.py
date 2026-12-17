@@ -19,8 +19,9 @@ from .dataview_highlight import (
     expand_footprint,
     expand_value,
 )
-from .helpers import apply_side_cell_style, loadIconScaled, natural_sort_key
+from .helpers import apply_side_cell_style, loadIconScaled
 from .lcsc import normalize_lcsc
+from .natural_sort import natural_sort_key
 from .partselector_columns import COLUMN_INDEX, MODEL_COLUMN_TYPES
 from .stock_display import format_stock, stock_sort_key
 

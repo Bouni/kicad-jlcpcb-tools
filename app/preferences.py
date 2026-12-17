@@ -7,15 +7,38 @@ from what is remembered; opening the plugin fills empty assignments once.
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import replace
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
 
-from ..board_parts import find_component, occupied_assignment
-from ..kicad_backend import BoardChanged
+from ..board_parts import find_component, is_listed, occupied_assignment, part_facts
+from ..kicad_backend import BoardSnapshot
+from ..natural_sort import natural_sort_key
 from .assignments import Outcome, cannot_tell_apart
 from .notify import Message
 
 if TYPE_CHECKING:
     from .session import PluginSession
+
+
+def _listed_part(board: BoardSnapshot, reference: str) -> Optional[dict[str, Any]]:  # noqa: UP045
+    """Return the parts-list facts of a listed reference, as this read holds them.
+
+    They come from the board the operation read, not the window's store,
+    which reads the board through the window.
+    """
+    component = find_component(board, reference) if is_listed(reference) else None
+    return part_facts(component) if component is not None else None
+
+
+def _listed_parts(board: BoardSnapshot) -> list[dict[str, Any]]:
+    """Return the parts-list facts of every listed footprint, ordered by reference."""
+    return sorted(
+        (
+            part_facts(component)
+            for component in board.components
+            if is_listed(component.reference)
+        ),
+        key=lambda part: natural_sort_key(part["reference"]),
+    )
 
 
 class Preferences:
@@ -70,15 +93,11 @@ class Preferences:
             return Outcome(False)
         parts = []
         skipped = []
-        try:
-            for reference in dict.fromkeys(references):
-                if len(board.by_reference(reference)) > 1:
-                    skipped.append(cannot_tell_apart(reference, "reference"))
-                else:
-                    parts.append(session.store.get_part(reference))
-        except BoardChanged as error:
-            session.report(error)
-            return Outcome(False)
+        for reference in dict.fromkeys(references):
+            if len(board.by_reference(reference)) > 1:
+                skipped.append(cannot_tell_apart(reference, "reference"))
+            else:
+                parts.append(_listed_part(board, reference))
         preferences = [
             (part["footprint"], part["value"], part["lcsc"]) for part in parts if part
         ]
@@ -104,7 +123,7 @@ class Preferences:
                 if len(board.by_reference(reference)) > 1:
                     skipped.append(cannot_tell_apart(reference, "reference"))
                     continue
-                part = session.store.get_part(reference)
+                part = _listed_part(board, reference)
                 if part is None:
                     continue
                 footprint, value = part["footprint"], part["value"]
@@ -112,9 +131,6 @@ class Preferences:
                     preference = session.catalog.part_preference(footprint, value)
                     if preference:
                         assignments[reference] = preference
-        except BoardChanged as error:
-            session.report(error)
-            return Outcome(False)
         except sqlite3.Error as error:
             session.report(error, f"Unable to apply part preferences: {error}")
             return Outcome(False)
@@ -150,7 +166,7 @@ class Preferences:
         remembered = {}
         assignments = {}
         try:
-            for part in session.store.rows(board):
+            for part in _listed_parts(board):
                 # Each row holds its own footprint's facts, whatever its reference.
                 if (
                     part["lcsc"]
@@ -186,9 +202,6 @@ class Preferences:
             if not assignments:
                 return Outcome(False, messages=tuple(messages))
             outcome = session.assignments.assign(assignments)
-        except BoardChanged as error:
-            session.report(error)
-            return Outcome(False, messages=tuple(messages))
         except sqlite3.Error as error:
             session.report(
                 error, f"Unable to fill assignments from part preferences: {error}"

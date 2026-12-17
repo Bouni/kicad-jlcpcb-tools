@@ -81,7 +81,7 @@ class TestTheAssignmentEdit:
 def test_an_assignment_returns_its_rows_and_remembers_its_parts(
     app: SimpleNamespace,
 ) -> None:
-    """Each row carries the catalog's facts and the store's row after the edit."""
+    """Each row carries the catalog's facts; the board holds the number."""
     session = app.session(
         app.fake.component("R1", value="10k", footprint="Lib:R_0603"),
         app.fake.component("R2", value="10k", footprint="Lib:R_0603"),
@@ -98,7 +98,6 @@ def test_an_assignment_returns_its_rows_and_remembers_its_parts(
         27,
         "10k 0603",
     )
-    assert update.part["lcsc"] == "C25804"
     assert lcsc(session, "R1") == lcsc(session, "R2") == "C25804"
     assert session.catalog.saved == [[("R_0603", "10k", "C25804")] * 2]
     assert [message.text for message in outcome.messages] == [

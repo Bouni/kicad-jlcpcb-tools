@@ -15,13 +15,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..board_parts import find_component, find_components, library_item_name, value_text
 from ..derive_params import params_for_part
-from ..kicad_backend import (
-    BoardChanged,
-    BoardSnapshot,
-    ComponentEdit,
-    ComponentRecord,
-    default_edit,
-)
+from ..kicad_backend import BoardSnapshot, ComponentEdit, ComponentRecord, default_edit
 from ..lcsc import Lcsc, is_lcsc_part, normalize_lcsc
 from ..part_assignments import is_assignment_alias
 from .notify import Message
@@ -35,8 +29,7 @@ class PartUpdate:
     """One parts-list row an operation changed, with its facts afterwards.
 
     An assignment gives the number and the catalog's type, stock and
-    parameters, with ``part``, the row as the store now reads it with its
-    supplier facts. An exclusion change gives the two flags as the board now
+    parameters. An exclusion change gives the two flags as the board now
     holds them.
     """
 
@@ -45,7 +38,6 @@ class PartUpdate:
     part_type: str = ""
     stock: Any = ""
     params: str = ""
-    part: Optional[Mapping[str, Any]] = None  # noqa: UP045
     exclude_from_bom: Optional[bool] = None  # noqa: UP045
     exclude_from_pos: Optional[bool] = None  # noqa: UP045
 
@@ -250,11 +242,6 @@ class Assignments:
         updates = []
         preferences = []
         for reference, footprint in footprints.items():
-            try:
-                current = session.store.get_part(reference)
-            except BoardChanged as error:
-                session.report(error)
-                return Outcome(False, messages=tuple(messages))
             lcsc = str(parts[reference])
             row, params = catalog[parts[reference]]
             stock = row.get("stock")
@@ -264,7 +251,6 @@ class Assignments:
                 row.get("type", ""),
                 stock if stock is not None else "",
                 params,
-                current,
             )
             updates.append(update)
             if repeated := repeated_assignment_fields(footprint):

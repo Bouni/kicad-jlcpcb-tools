@@ -323,3 +323,33 @@ def test_nothing_remembered_reads_the_board_once(
 
     assert not outcome.ok and outcome.messages == ()
     assert session.backend.reads == 1 and session.backend.applied == []
+
+
+def test_the_operations_read_parts_from_the_board_not_the_store(
+    app: SimpleNamespace,
+) -> None:
+    """Each operation only asks whether project storage is open.
+
+    The window's store reads the board through the window, and its module
+    imports wx, so the application layer takes every part's facts from the
+    board it read instead.
+    """
+    session = app.session(
+        _resistor(app, "R1", fields={"LCSC": "C25804"}),
+        _resistor(app, "R2"),
+        _resistor(app, "R3"),
+        catalog=app.Catalog(LISTED, {TEN_K: "C25804"}),
+    )
+    session.store = object()
+
+    assert session.save_preferences(["R1"]).ok
+    assert session.apply_preferences(["R2"]).ok
+    assert session.fill_empty_assignments().ok
+    assert session.assign({"R1": "C21190"}).ok
+
+    assert session.catalog.saved == [[("R_0603", "10k", "C25804")]]
+    assert [lcsc(session, r) for r in ("R1", "R2", "R3")] == [
+        "C21190",
+        "C25804",
+        "C25804",
+    ]
