@@ -53,6 +53,12 @@ def test_version_key_matches_kicads_parse():
     assert rv.version_key("2026") == (2026, 0, 0)
 
 
+def test_a_kicad_maximum_fills_missing_parts_with_999():
+    """KiCad reads a maximum of 10.0 as 10.0.999, so it includes 10.0.1."""
+    assert rv.version_key("10.0", 999) == (10, 0, 999)
+    assert rv.version_key("10.0.0", 999) == (10, 0, 0)
+
+
 def test_every_nightly_sorts_above_every_release_of_its_year():
     """No YYYY.MM.NN release of a year can outrank a nightly of the same year."""
     year = 2026
@@ -90,6 +96,9 @@ def test_kicad_range_covers_only_what_it_holds_in_full():
     assert not rv.KicadRange("7.0", "9.0").covers(_KICAD)
     assert rv.KicadRange("7.0", None).covers(_KICAD)
     assert not _KICAD.covers(rv.KicadRange("7.0", None))
+    # A maximum of 10.0.0 stops short of KiCad 10.0.1, which a maximum of 10.0 includes.
+    assert not rv.KicadRange("7.0", "10.0.0").covers(_KICAD)
+    assert _KICAD.covers(rv.KicadRange("7.0", "10.0.5"))
 
 
 def test_kicad_range_reads_the_unfilled_template():
@@ -194,8 +203,32 @@ def test_next_release_starts_a_month_at_01():
 def test_next_release_refuses_the_newest_nightly():
     """Users who keep up with nightlies must already have something newer."""
     tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
-    with pytest.raises(rv.ReleaseError, match="newest nightly"):
+    with pytest.raises(
+        rv.ReleaseError, match="No nightly newer than nightly-2026-12-16"
+    ):
         _next_release("nightly-2026-12-16", tags)
+
+
+def test_next_release_needs_a_newer_nightly_in_the_plugin_manager():
+    """A newer tag whose build never reached the plugin manager gave nightly users nothing."""
+    tags = ["nightly-2026-12-14", "nightly-2026-12-15", "nightly-2026-12-16"]
+    published = _published("2026.1214")  # 15 and 16 failed to publish
+    with pytest.raises(
+        rv.ReleaseError, match="No nightly newer than nightly-2026-12-15"
+    ):
+        _next_release("nightly-2026-12-15", tags, published)
+    published += _published("2026.1216")
+    assert _next_release("nightly-2026-12-15", tags, published) == "2026.12.01"
+
+
+def test_next_release_needs_the_newer_nightly_for_the_same_kicad_versions():
+    """A newer nightly that dropped KiCad 7 gives KiCad 7's nightly users nothing newer."""
+    tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
+    published = _published("2026.1214") + _published(
+        "2026.1216", kicad=rv.KicadRange("8.0", "10.0")
+    )
+    with pytest.raises(rv.ReleaseError, match="for KiCad 7.0 to 10.0"):
+        _next_release("nightly-2026-12-14", tags, published)
 
 
 def test_next_release_refuses_a_missing_or_malformed_nightly():

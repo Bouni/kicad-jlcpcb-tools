@@ -568,8 +568,9 @@ same year, so nightly users stay on nightlies.
 1. The workflow tags the same commit with the next number of the month, say `2026.12.11`, creates a GitHub release
    with generated notes, and publishes it.
 
-The workflow refuses the newest nightly, so that nightly users already have something newer than the release, and a
-nightly older than the last release, which would offer stable users older code. At the start of a year it also refuses
+The workflow refuses a nightly unless a newer one is in the plugin manager, so that nightly users already have
+something newer than the release, and a nightly older than the last release, which would offer stable users older
+code. At the start of a year it also refuses
 until that year's first nightly is in the plugin manager, because until then a release would be newer than every
 nightly and nightly users would be moved to it. That nightly must install on every KiCad version the release does, or
 users of the others would still be moved. The 'Nightly build' workflow makes the year's first nightly on its first

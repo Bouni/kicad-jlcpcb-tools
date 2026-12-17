@@ -53,9 +53,13 @@ class NoNightly(Exception):
     """Tonight gets no nightly build, with the reason to show."""
 
 
-def version_key(version: str) -> tuple[int, int, int]:
-    """Sort key KiCad uses: each part as a number, a missing part as 0."""
-    parts = [int(part) for part in version.split(".")] + [0, 0]
+def version_key(version: str, missing: int = 0) -> tuple[int, int, int]:
+    """Sort key KiCad uses: each part as a number, a missing part as ``missing``.
+
+    That is 0 for a package version and for the minimum of a KiCad range, and
+    999 for the maximum: a maximum of 10.0 includes KiCad 10.0.1.
+    """
+    parts = [int(part) for part in version.split(".")] + [missing, missing]
     return parts[0], parts[1], parts[2]
 
 
@@ -71,9 +75,9 @@ class KicadRange(NamedTuple):
             return False
         if self.maximum is None:
             return True
-        return other.maximum is not None and version_key(self.maximum) >= version_key(
-            other.maximum
-        )
+        return other.maximum is not None and version_key(
+            self.maximum, 999
+        ) >= version_key(other.maximum, 999)
 
     def __str__(self) -> str:
         """Name the range as a sentence would."""
@@ -126,6 +130,14 @@ def newest_release(tags: list[str]) -> Optional[str]:
     return max(releases, key=version_key) if releases else None
 
 
+def newest_covering(
+    kicad: KicadRange, nightlies: list[tuple[str, KicadRange]]
+) -> Optional[str]:
+    """Return the newest nightly that installs on every KiCad version in ``kicad``."""
+    covering = [nightly for nightly, range_ in nightlies if range_.covers(kicad)]
+    return max(covering, key=version_key) if covering else None
+
+
 def check_release(
     version: str, kicad: KicadRange, nightlies: list[tuple[str, KicadRange]]
 ) -> None:
@@ -140,8 +152,7 @@ def check_release(
     """
     if not nightlies:
         return
-    covering = [nightly for nightly, range_ in nightlies if range_.covers(kicad)]
-    newest = max(covering, key=version_key) if covering else None
+    newest = newest_covering(kicad, nightlies)
     if newest is not None and version_key(newest) > version_key(version):
         return
     above = (
@@ -166,9 +177,11 @@ def next_release(
 ) -> str:
     """Return the tag for releasing a nightly: the next YYYY.MM.NN for today's month.
 
-    The nightly must exist and must not be the newest one, so that users who
-    keep up with nightlies already have a newer build than the one released.
-    It must be or follow the newest release, or stable users would be offered
+    The nightly must exist, and a newer one for the same KiCad versions must
+    be in the plugin manager, so that users who keep up with nightlies already
+    have a newer build than the one released: a newer tag whose publication
+    failed does not count. It must be or follow the newest release, or stable
+    users would be offered
     older code. ``nightlies`` are the development versions in the plugin
     manager with their KiCad versions, ``descends(tag, ancestor)`` says whether
     one tag's commit is or follows another's, and ``kicad(tag)`` gives the
@@ -178,10 +191,13 @@ def next_release(
         raise ReleaseError(f"{nightly!r} is not a nightly tag (nightly-YYYY-MM-DD)")
     if nightly not in tags:
         raise ReleaseError(f"There is no tag {nightly}")
-    if nightly == newest_nightly(tags):
+    range_ = kicad(nightly)
+    newer = newest_covering(range_, nightlies)
+    if newer is None or version_key(newer) <= version_key(pcm_version(nightly)[0]):
         raise ReleaseError(
-            f"{nightly} is the newest nightly. Release one that a newer nightly has "
-            "followed, so that nightly users stay on nightlies."
+            f"No nightly newer than {nightly} is in the plugin manager for {range_}, "
+            "so nightly users have nothing newer than the release. Release an "
+            "older nightly, or wait until a newer one is published."
         )
     release = newest_release(tags)
     if release is not None and not descends(nightly, release):
@@ -197,7 +213,7 @@ def next_release(
         and version_key(tag)[:2] == (today.year, today.month)
     ]
     tag = f"{today.year:04d}.{today.month:02d}.{max(numbers, default=0) + 1:02d}"
-    check_release(tag, kicad(nightly), nightlies)
+    check_release(tag, range_, nightlies)
     return tag
 
 
