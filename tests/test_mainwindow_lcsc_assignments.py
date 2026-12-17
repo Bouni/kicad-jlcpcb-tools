@@ -50,7 +50,10 @@ def test_native_refresh_failure_still_publishes_successful_assignment(
 def test_board_replacement_after_assignment_disables_stale_feedback(
     make_window: Callable[..., Any],
 ) -> None:
-    """A native redraw switching boards cannot publish the old board's cached facts."""
+    """A native redraw switching boards cannot publish the old board's cached facts.
+
+    The assignment was written all the same, so its log lines still appear.
+    """
     window = make_window()
     window.store.cache_lcsc_metadata("C200", "SMT", 2)
     original = window.pcbnew.GetBoard()
@@ -72,6 +75,8 @@ def test_board_replacement_after_assignment_disables_stale_feedback(
     assert window.test_rows == {}
     window.footprint_list.Enable.assert_called_with(False)
     window.start_assembly_enrichment.assert_not_called()
+    logged = [call.args[0] for call in window.logger.info.call_args_list]
+    assert any(text.startswith("Saved 1 part preference(s).") for text in logged)
 
 
 @pytest.mark.parametrize("lcsc", ["C200", ""])

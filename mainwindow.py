@@ -2147,6 +2147,9 @@ class JLCPCBTools(wx.Frame):
 
     def _show_assignments(self, outcome: Outcome, *, notify: bool = True) -> list[str]:
         """Show an assignment's rows and log lines, then refresh what depends on them."""
+        # Log first: the operation is done, so a store that can no longer
+        # read the board must not lose its lines.
+        self._log_messages(outcome.messages)
         for update in outcome.updates:
             try:
                 part = self.store.get_part(update.reference)
@@ -2168,7 +2171,6 @@ class JLCPCBTools(wx.Frame):
                     part,
                     pending=part["lcsc"] in self.assembly_lookup.pending,
                 )
-        self._log_messages(outcome.messages)
         assigned = outcome.references
         if assigned and notify:
             self.start_assembly_enrichment(assigned)
