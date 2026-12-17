@@ -101,6 +101,11 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
     session.set_output_variant("A")
 
     window, _steps = _make_window(window_module, [])
+    window._catalog_get_part_details.return_value = {
+        "category": "Resistors",
+        "subcategory": "Chip Resistor - Surface Mount",
+        "description": "10kΩ ±1%",
+    }
     window.store = store
     exporter = modules.fabrication.Fabrication(window, board)
     window.fabrication = exporter
@@ -480,6 +485,26 @@ def _published(generation: Generation) -> dict[str, Any]:
         "bom_csv": generation.paths["bom_csv"].read_bytes(),
         "cpl_csv": generation.paths["cpl_csv"].read_bytes(),
     }
+
+
+def test_catalog_review_uses_the_output_variant_assignment(
+    generation: Generation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Variant A assigns C200 while Default uses C100 for the same resistor."""
+    pane = review_pane(generation.wx.ID_CANCEL)
+    monkeypatch.setattr(generation.module, "GenerationReviewDialog", pane)
+    lookup = generation.window._catalog_get_part_details
+    lookup.return_value["description"] = "100kΩ ±1%"
+
+    generation.run()
+
+    lookup.assert_called_once_with("C200", refresh_rows=False)
+    (shown,) = pane.instances
+    (finding,) = shown.findings
+    assert finding.references == ("R1",)
+    assert "C200" in finding.title
+    generation.assert_previous_outputs()
+    generation.assert_released()
 
 
 def test_cancel_at_review_writes_nothing_and_releases_publication(

@@ -7,6 +7,7 @@ from typing import Optional
 
 import pytest
 
+from bom_csv import BomGroup
 from copper_zones import EmptyCopperZone
 
 from .wx_harness import load_siblings
@@ -51,6 +52,78 @@ def test_value_mismatch_names_every_reference_of_each_number(
     ]
     assert "C14663" in findings[0].detail
     assert review.value_mismatch_findings({}) == []
+
+
+_RESISTOR = ("Resistors", "Chip Resistor - Surface Mount")
+_CAPACITOR = ("Capacitors", "Multilayer Ceramic Capacitors MLCC - SMD/SMT")
+_INDUCTOR = ("Inductors, Coils, Chokes", "Inductors (SMD)")
+
+
+@pytest.mark.parametrize(
+    ("part", "ref", "value", "description", "expected"),
+    [
+        (_RESISTOR, "R1", "4K7", "4.7kΩ 62.5mW ±1%", None),
+        (_RESISTOR, "R1", "1MΩ", "1mΩ ±1%", "WARNING"),
+        (_RESISTOR, "R1", "100k", "10kΩ -55℃~+155℃ ±1%", "WARNING"),
+        (_CAPACITOR, "C1", "0.1µF", "25V 100nF X7R ±5%", None),
+        (_CAPACITOR, "C1", "2n2", "16V 22nF X5R", "WARNING"),
+        (_INDUCTOR, "L1", "1u", "1µH 2A 30mΩ 6GHz", None),
+        (_INDUCTOR, "L1", "1u", "1mH 200mΩ", "WARNING"),
+        (_RESISTOR, "R1", "10k", "1kΩ 2kΩ", "INFO"),
+        (_RESISTOR, "R1", "10k", "1kΩ~2kΩ", "INFO"),
+        (_RESISTOR, "R1", "1k", "1 ~ 10kΩ", "INFO"),
+        (_RESISTOR, "R1", "1k", "10kΩ - 20", "INFO"),
+        (
+            ("Inductors/Coils/Transformers", "Inductors (SMD)"),
+            "L1",
+            "1u",
+            "2mH",
+            "INFO",
+        ),
+        (_CAPACITOR, "C1", "47n", "10nF 22nf", "INFO"),
+        (_RESISTOR, "R1", "10k", "0603 ±1%", "INFO"),
+        (_RESISTOR, "R1", "DNI", "1kΩ", "INFO"),
+        (_CAPACITOR, "R1", "100n", "47nF", "INFO"),
+        (("Resistors", "Resistor Networks & Arrays"), "RN1", "1k", "10kΩ", "INFO"),
+    ],
+)
+def test_passive_review_requires_one_comparable_nominal(
+    review: ModuleType,
+    part: tuple[str, str],
+    ref: str,
+    value: str,
+    description: str,
+    expected: Optional[str],
+) -> None:
+    """Only positive evidence of a different nominal value needs a decision."""
+    group = BomGroup(value, (ref,), "0603", "C100")
+    record = {"category": part[0], "subcategory": part[1], "description": description}
+    findings = review.passive_value_findings([group], lambda _: record)
+    assert [f.severity.name for f in findings] == (
+        [] if expected is None else [expected]
+    )
+    assert review.needs_review(findings) == (expected == "WARNING")
+
+
+def test_passive_review_only_checks_assigned_passives(review: ModuleType) -> None:
+    """One missing-data summary identifies every unverified passive in this BOM."""
+    groups = [
+        BomGroup("10k", ("R1", "R2"), "0603", "C100"),
+        BomGroup("100n", ("C1",), "0603", "C200"),
+        BomGroup("1k", ("R3",), "0603", ""),
+        BomGroup("LED", ("LD1",), "0603", "C300"),
+    ]
+    seen = []
+
+    def missing(number: str) -> dict[str, str]:
+        """Record catalog requests while simulating a missing entry."""
+        seen.append(number)
+        return {}
+
+    (finding,) = review.passive_value_findings(groups, missing)
+    assert seen == ["C100", "C200"]
+    assert finding.severity == review.Severity.INFO
+    assert finding.references == ("R1", "R2", "C1")
 
 
 def test_detail_lists_each_value_with_its_parts(review: ModuleType) -> None:

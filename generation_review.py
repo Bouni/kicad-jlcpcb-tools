@@ -7,12 +7,24 @@ any of them needs one. Nothing here prompts or imports wx.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import enum
 import logging
+import re
 
+from .bom_csv import BomGroup
 from .copper_zones import EmptyCopperZone
+from .value_normalize import (
+    CAPACITANCE,
+    INDUCTANCE,
+    RESISTANCE,
+    Quantity,
+    canonicalize,
+    fold_signs,
+    quantity_for_reference,
+    whole_value,
+)
 
 
 class Severity(enum.IntEnum):
@@ -77,6 +89,101 @@ def value_mismatch_findings(
                 "so at least one of them is probably assigned the wrong part."
                 f"\n\n{by_value}",
                 tuple(ref for references in values.values() for ref in references),
+            )
+        )
+    return findings
+
+
+# Broad categories also contain arrays, adjustable parts and transformers.
+# Restrict comparisons to catalog classes with one fixed nominal value.
+_PASSIVE_CLASSES = {
+    ("Resistors", "Chip Resistor - Surface Mount"): RESISTANCE,
+    ("Resistors", "Through Hole Resistors"): RESISTANCE,
+    ("Resistors", "Current Sense Resistors / Shunt Resistors"): RESISTANCE,
+    ("Capacitors", "Multilayer Ceramic Capacitors MLCC - SMD/SMT"): CAPACITANCE,
+    ("Capacitors", "Multilayer Ceramic Capacitors MLCC - Leaded"): CAPACITANCE,
+    ("Capacitors", "Aluminum Electrolytic Capacitors - SMD"): CAPACITANCE,
+    ("Capacitors", "Aluminum Electrolytic Capacitors - Leaded"): CAPACITANCE,
+    ("Capacitors", "Tantalum Capacitors"): CAPACITANCE,
+    ("Inductors, Coils, Chokes", "Inductors (SMD)"): INDUCTANCE,
+    ("Inductors, Coils, Chokes", "Power Inductors"): INDUCTANCE,
+    ("Inductors, Coils, Chokes", "Molding Power Inductors"): INDUCTANCE,
+}
+
+
+def _catalog_nominal(description: str, quantity: Quantity) -> str | None:
+    """Require a single, standalone catalog value with an explicit unit."""
+    # Look for competing values before parsing. A range or tolerance must
+    # never make a second number look like the nominal. Hz is not henries.
+    text = fold_signs(description)
+    tokens = [
+        token
+        for token in text.split()
+        if re.search(rf"{quantity.symbol}(?![A-Za-z])", token, re.IGNORECASE)
+    ]
+    if len(tokens) != 1 or not whole_value(tokens[0]):
+        return None
+    before, _, after = text.partition(tokens[0])
+    # A following negative temperature rating is independent of the value.
+    if re.search(r"(?:[~～–—±/<>≤≥-]|\bto)\s*$", before, re.IGNORECASE) or re.match(
+        r"\s*(?:[~～–—/<>≤≥]|-(?!\d+(?:℃|°C))|to\b)", after, re.IGNORECASE
+    ):
+        return None
+    return canonicalize(tokens[0], quantity)
+
+
+def passive_value_findings(
+    groups: Sequence[BomGroup], lookup: Callable[[str], Mapping[str, str]]
+) -> list[Finding]:
+    """Compare the actual output variant with the local catalog, even for one part."""
+    findings = []
+    unchecked = []
+    for group in groups:
+        if not group.lcsc:
+            continue
+        refs = [ref for ref in group.references if quantity_for_reference(ref)]
+        if not refs:
+            continue
+        details = lookup(group.lcsc)
+        quantity = _PASSIVE_CLASSES.get(
+            (details.get("category"), details.get("subcategory"))
+        )
+        description = details.get("description")
+        if quantity is None or not isinstance(description, str):
+            unchecked.extend(refs)
+            continue
+        catalog = _catalog_nominal(description, quantity)
+        board = canonicalize(group.comment, quantity)
+        if catalog is None or board is None:
+            unchecked.extend(refs)
+            continue
+        matched = []
+        for ref in refs:
+            if quantity_for_reference(ref) == quantity:
+                matched.append(ref)
+            else:
+                unchecked.append(ref)
+        if matched and board != catalog:
+            findings.append(
+                Finding(
+                    Severity.WARNING,
+                    "Part values",
+                    f"{group.lcsc}: BOM {board}, catalog {catalog} on {', '.join(matched)}",
+                    f"The BOM specifies {board}. The local catalog lists {group.lcsc} "
+                    f"as {catalog}. Cancel to check the value or choose a different "
+                    "part. Generate anyway keeps the current assignment.",
+                    tuple(matched),
+                )
+            )
+    if unchecked:
+        findings.append(
+            Finding(
+                Severity.INFO,
+                "Part values",
+                f"Unchecked passive values on {', '.join(unchecked)}",
+                "The board value or local catalog entry could not be compared "
+                "reliably. Check these assignments before ordering.",
+                tuple(unchecked),
             )
         )
     return findings
