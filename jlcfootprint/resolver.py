@@ -20,7 +20,7 @@ compared with the KiCad courtyard.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 from typing import Optional
 
@@ -30,6 +30,7 @@ from .fit import (
     align,
     anchor,
     assess_fit,
+    count_centreless_pairs,
     courtyard_excess,
     fits,
     fits_clearly_better,
@@ -145,9 +146,18 @@ class Verdict:
         """Return JLC's package origin in the footprint frame, or None.
 
         Only a verdict the resolver settled as green or yellow carries one: a red,
-        unknown or unfinished verdict has no placement a CPL may trust.
+        unknown or unfinished verdict has no placement a CPL may trust.  Nor does a
+        placement that paired a number with a centreless pad (``fit.centreless``,
+        counted by ``fit.count_centreless_pairs``): it may have been solved on that
+        pad's anchor or record point, which need not be where its copper is (the
+        #901 PG-TSDSON-8-FL's corner anchors move JLC's origin 0.12 mm), so the pad
+        box stands.
         """
-        if self.placement is None or self.status not in APPLIED_STATUSES:
+        if (
+            self.placement is None
+            or self.status not in APPLIED_STATUSES
+            or self.placement.centreless_pairs
+        ):
             return None
         return package_origin(self.placement)
 
@@ -347,13 +357,20 @@ def _two_pad_pairing(
     The terminals are the two pads, or :func:`_terminals` of a drawing that splits
     one.  ``kicad_copper`` and ``jlc_copper`` are then the real pads: each
     terminal's largest pad pairs, and the rest of a split terminal's pads are graded
-    against the nearest KiCad copper, as on the multi-pin path.
+    against the nearest KiCad copper, as on the multi-pin path.  They are also
+    what ``centreless_pairs`` counts, so that a centreless pad in a split terminal
+    counts: the terminal sits at the anchor of its pads, not at the one that
+    pairs.  The solve itself is on the two terminals alone.
     """
     placement = align(kicad, jlc)
     if kicad_copper is None or jlc_copper is None:
         return placement, assess_fit(
             kicad, jlc, list(kicad.values()), [], placement, 2, 2
         )
+    placement = replace(
+        placement,
+        centreless_pairs=count_centreless_pairs(kicad, jlc, kicad_copper, jlc_copper),
+    )
     real_k = {key: _largest(kicad_copper, pad.number) for key, pad in kicad.items()}
     real_j = {key: _largest(jlc_copper, pad.number) for key, pad in jlc.items()}
     chosen = {id(pad) for pad in real_j.values()}
