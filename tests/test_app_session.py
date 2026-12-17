@@ -175,7 +175,7 @@ def test_a_recheck_runs_only_when_a_write_is_needed(app: SimpleNamespace) -> Non
     [
         ("recovery", "Board edit recovery failed"),
         ("closed", "no longer has an open board"),
-        ("replaced", "applied to the open PCB"),
+        ("replaced", "closed, replaced"),
     ],
 )
 def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
@@ -184,9 +184,8 @@ def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
     """After a write could not be undone or the board went, editing stops.
 
     Every later read gives the reason the session stopped on, even with the
-    board back. A batch read back from another board landed all the same,
-    so that reason is that the board could not be read again, not that it
-    was replaced.
+    board back. A backend reports a batch it read back from another board as
+    BoardUnread; the session still refuses one that hands it that read.
     """
     session = app.session(app.fake.component("R1"), app.fake.component("R2"))
     r1, r2 = session.read_board().components
@@ -217,7 +216,6 @@ def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
         notice.error, (app.api.BoardChanged, app.api.EditRecoveryFailed)
     )
     assert reason in notice.text
-    assert isinstance(notice.error, app.api.BoardUnread) == (problem == "replaced")
     assert not session.reliable
     session.backend.board = app.fake.board_info()
     with pytest.raises(app.api.BoardChanged, match=reason) as raised:

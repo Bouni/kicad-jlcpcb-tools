@@ -14,13 +14,10 @@ from typing import Any, Optional, Protocol
 
 from ..kicad_backend import (
     BOARD_REPLACED,
-    BOARD_REPLACED_REASON,
-    BOARD_UNREAD,
     BOARD_UNRESTORED,
     BoardBackend,
     BoardChanged,
     BoardSnapshot,
-    BoardUnread,
     ComponentEdit,
     EditRecoveryFailed,
 )
@@ -171,9 +168,8 @@ class PluginSession:
         every write it wraps. ``recheck``, if given, runs once a write is
         known to be needed, and stops it by raising. Problems are reported
         to the notifier, worded by ``label``. A board error, or a write that
-        could not be undone, stops the session with that error as its
-        refusal. A batch read back from another board has landed all the
-        same, so it is reported as a board that could not be read again.
+        could not be undone or read back, stops the session with that error
+        as its refusal.
         """
         try:
             self.check_board()
@@ -183,14 +179,7 @@ class PluginSession:
                 return True
             if recheck is not None:
                 recheck()
-            snapshot = self.backend.apply(label, edits)
-            if (
-                self.board_token is not None
-                and snapshot.info.board_token != self.board_token
-            ):
-                # The batch landed on this board; what was read is another's.
-                raise BoardUnread(f"{BOARD_UNREAD} ({BOARD_REPLACED_REASON})")
-            self._hold(snapshot)
+            self._hold(self.backend.apply(label, edits))
         except (BoardChanged, EditRecoveryFailed) as error:
             self.reliable = False
             self.refusal = str(error)

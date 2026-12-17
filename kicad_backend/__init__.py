@@ -124,7 +124,8 @@ class BoardBackend(Protocol):
         write that fails is undone. Raise EditRejected or StaleTarget with
         nothing written, EditRecoveryFailed when a failed write could not be
         undone, and BoardUnread when the write was kept but the board could
-        not be read again.
+        not be read again, which includes finding another board, or none, in
+        its place: the batch landed all the same.
         """
         ...
 
