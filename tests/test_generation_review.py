@@ -224,6 +224,13 @@ def test_passive_review_only_checks_assigned_passives(review: ModuleType) -> Non
     assert seen == ["C100", "C200"]
     assert finding.severity == review.Severity.INFO
     assert finding.references == ("R1", "R2", "C1")
+    assert "R1, R2, C1" in finding.title
+
+    (offline,) = review.passive_value_findings(groups, lambda _: None)
+    assert offline.severity == review.Severity.INFO
+    assert "catalog is unavailable" in offline.title
+    assert "R1" not in offline.title
+    assert offline.references == finding.references
 
 
 def test_detail_lists_each_value_with_its_parts(review: ModuleType) -> None:

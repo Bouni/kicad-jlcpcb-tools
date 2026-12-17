@@ -367,6 +367,8 @@ parts catalog for supported fixed resistors, capacitors and inductors. For
 example, if R1 changes to 100 kΩ but its LCSC number still identifies a 10 kΩ
 resistor, the review shows both values. **Cancel** lets you correct the part.
 **Generate anyway** leaves the assignment intact and checks it again next time.
+An intentional substitute keeps triggering the warning until the footprint's
+Value matches the assigned part. Reselecting the same part does not silence it.
 
 The review also warns when a reference suggests a different part type, such as
 a resistor assigned a capacitor. Zero-ohm resistors used as jumpers in other
@@ -381,8 +383,10 @@ current or series resistance.
 The comparison uses the current BOM and catalog even on the first export.
 It recognizes equivalent values such as `4K7` and `4.7kΩ`. Assigned passives
 with missing or ambiguous data are listed as unchecked in the log and in the
-review if it opens. This check covers nominal values only. Verify the package,
-tolerance and other specifications separately.
+review if it opens. If the catalog is unavailable, the log explains why the
+check could not finish. Cached parts can still be checked during an update.
+Run **Generate** again after downloading or updating the catalog. Verify the
+package, tolerance and other specifications separately.
 
 A footprint's CPL `Mid X`/`Mid Y` is the center of the bounding box of its soldered pads: NPTH holes and paste-only pads are left out, and a footprint without soldered pads uses its own position.
 

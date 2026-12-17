@@ -50,6 +50,7 @@ def test_clean_board_generates_straight_through_without_extra_work(
         "Validating corrections",
         "Preparing placement data",
         "Checking part consistency",
+        "Checking passive part values",
         "Filling copper zones",
         "Running pre-export DRC check",
         "Counting order/serial placeholders",

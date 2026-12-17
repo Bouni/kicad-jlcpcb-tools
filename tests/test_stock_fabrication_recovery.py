@@ -297,7 +297,7 @@ def assert_ready(context: SimpleNamespace) -> None:
 
 
 def assert_generate_reaches_review(
-    context: SimpleNamespace, *, unchecked: bool = False
+    context: SimpleNamespace, *, unchecked: str = ""
 ) -> None:
     """Run real generation preflight and verify placements before the deliberate stop."""
     window = context.window
@@ -314,7 +314,7 @@ def assert_generate_reaches_review(
         (finding,) = window.review_generation_findings.call_args.args[0]
         assert finding.severity.name == "INFO"
         assert finding.references == ("R1",)
-        assert "Unchecked" in finding.title
+        assert unchecked in finding.title
     else:
         window.review_generation_findings.assert_called_once_with([])
     assert window.store.get_generation_count() == generation_count
@@ -462,7 +462,38 @@ def test_settings_recovery_to_unfetched_catalog_preserves_generation(
     assert getattr(window, "fabrication", None) is not None
     assert_ready(context)
     assert len(context.constructors) == 1
-    assert_generate_reaches_review(context, unchecked=True)
+    assert_generate_reaches_review(context, unchecked="catalog is unavailable")
+
+
+def test_catalog_update_preserves_cached_warnings_and_explains_uncached_values(
+    generation_window: Callable[..., SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An update blocks new reads until it finishes, even if the download fails."""
+    context = generation_window(value="100k")
+    window = context.window
+    assert window._catalog_get_part_details("C100")
+    monkeypatch.setattr(window.library, "download", lambda: False)
+    window.update_library()
+    assert window.library.is_download_running()
+    window.generate_fabrication_data()
+    (cached,) = window.review_generation_findings.call_args.args[0]
+    assert cached.severity.name == "WARNING"
+
+    window._invalidate_catalog_details()
+    window.generate_fabrication_data()
+    (unavailable,) = window.review_generation_findings.call_args.args[0]
+    assert unavailable.severity.name == "INFO"
+    assert "catalog is unavailable" in unavailable.title
+    assert "R1" not in unavailable.title
+    assert "update" in unavailable.detail
+
+    (download,) = context.workers
+    download()
+    assert not window.library.is_download_running()
+    window.generate_fabrication_data()
+    (recovered,) = window.review_generation_findings.call_args.args[0]
+    assert recovered == cached
 
 
 def test_resistor_with_a_capacitor_assignment_reaches_review(
@@ -495,7 +526,7 @@ def test_uncached_incomplete_catalog_record_does_not_block_generation(
     with closing(sqlite3.connect(context.path)) as database, database:
         database.execute('UPDATE parts SET "Description" = NULL')
     context.window._invalidate_catalog_details()
-    assert_generate_reaches_review(context, unchecked=True)
+    assert_generate_reaches_review(context, unchecked="Unchecked passive values on R1")
 
 
 def test_population_read_failure_survives_recovery_until_storage_retry_succeeds(

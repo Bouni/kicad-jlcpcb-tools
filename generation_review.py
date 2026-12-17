@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import enum
 import logging
 import re
+from typing import Optional
 
 from .bom_csv import BomGroup
 from .copper_zones import EmptyCopperZone
@@ -121,7 +122,7 @@ _PASSIVE_CLASSES = {
 }
 
 
-def _catalog_nominal(description: str, quantity: Quantity) -> str | None:
+def _catalog_nominal(description: str, quantity: Quantity) -> Optional[str]:
     """Require a single, standalone catalog value with an explicit unit."""
     # Look for competing values before parsing. A range or tolerance must
     # never make a second number look like the nominal. Hz is not henries.
@@ -143,11 +144,12 @@ def _catalog_nominal(description: str, quantity: Quantity) -> str | None:
 
 
 def passive_value_findings(
-    groups: Sequence[BomGroup], lookup: Callable[[str], Mapping[str, str]]
+    groups: Sequence[BomGroup], lookup: Callable[[str], Optional[Mapping[str, str]]]
 ) -> list[Finding]:
-    """Compare the actual output variant with the local catalog, even for one part."""
+    """Compare the output BOM. A lookup returns None for an unavailable catalog."""
     findings = []
     unchecked = []
+    unavailable = []
     for group in groups:
         if not group.lcsc:
             continue
@@ -159,6 +161,9 @@ def passive_value_findings(
         if not refs:
             continue
         details = lookup(group.lcsc)
+        if details is None:
+            unavailable.extend(refs)
+            continue
         quantity = _PASSIVE_CLASSES.get(
             (details.get("category"), details.get("subcategory"))
         )
@@ -204,6 +209,17 @@ def passive_value_findings(
                     matched,
                 )
             )
+    if unavailable:
+        findings.append(
+            Finding(
+                Severity.INFO,
+                "Part values",
+                "The parts catalog is unavailable. Some passive values were not checked.",
+                "Download the parts catalog or wait for its update to finish, "
+                "then run Generate again.",
+                tuple(unavailable),
+            )
+        )
     if unchecked:
         findings.append(
             Finding(
