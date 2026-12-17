@@ -19,7 +19,8 @@ from ..enrichment.cache import AssemblyMetadataCache
 from .generation_counter import generation_count_transaction, publication_guard
 
 if TYPE_CHECKING:
-    from .native import BoardVariantSnapshot
+    from ..kicad_backend import BoardBackend
+    from .assembly import BoardVariantSnapshot
 
 
 class VariantSnapshotError(ValueError):
@@ -33,7 +34,7 @@ class VariantStore:
     only for the existing generation counter.
     Supplier facts are shared by LCSC through the cache the window supplies,
     which saves them in global.db; the default cache keeps them only as long as
-    this store.
+    this store. The board's file is read through ``backend``.
     """
 
     GENERATION_COUNT_KEY = "generation_count"
@@ -45,11 +46,11 @@ class VariantStore:
         self,
         parent: Any,
         project_path: str,
-        board: Any,
+        backend: "BoardBackend",
         *,
         assembly_metadata: Optional[AssemblyMetadataCache] = None,
     ) -> None:
-        filename = str(board.GetFileName())
+        filename = backend.info().file_name
         if not filename.strip():
             raise VariantSnapshotError("Save the PCB before opening the JLCPCB plugin.")
         self.board_path = Path(filename).resolve()
@@ -60,7 +61,7 @@ class VariantStore:
             raise VariantSnapshotError("Save the PCB before opening the JLCPCB plugin.")
         self.parent = parent
         self.project_path = project_path
-        self.board = board
+        self.backend = backend
         self.datadir = os.path.join(project_path, "jlcpcb")
         self.dbfile = os.path.join(self.datadir, "project.db")
         self.board_id = str(uuid4())
@@ -81,8 +82,13 @@ class VariantStore:
         self._assembly_metadata = cache
 
     def ensure_current_board(self) -> None:
-        """Require reopening after Save As without persisting a board registry."""
-        filename = str(self.board.GetFileName())
+        """Require reopening after Save As without persisting a board registry.
+
+        A board the editor no longer has raises BoardChanged and trips the
+        board's lock, as any failed board check does.
+        """
+        with self.backend.lock.watch():
+            filename = self.backend.info().file_name
         if not filename or Path(filename).resolve() != self.board_path:
             raise VariantSnapshotError(
                 "The PCB filename changed; reopen the JLCPCB plugin."

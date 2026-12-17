@@ -183,9 +183,10 @@ def test_native_project_variables_remain_separate(
         board.SetCurrentVariant("B")
         saved, saved_project = filename.read_bytes(), project.read_bytes()
         identity = int(board.GetProject())
-        adapter = type(runtime.session.adapter)(board, f"project-{token}")
         exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), board)
-        exporter.begin_generation(adapter.snapshot(), "A", (), lambda: None)
+        exporter.begin_generation(
+            runtime.read(board, f"project-{token}"), "A", (), lambda: None
+        )
         try:
             clone = exporter._get_plot_board()
             assert int(clone.GetProject()) == identity

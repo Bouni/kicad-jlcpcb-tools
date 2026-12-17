@@ -16,19 +16,14 @@ from tests.wx_harness import load_siblings, wx_stubs
 # for unrelated tests that need native grid geometry.
 with load_siblings(
     "store_pad_tests",
-    ("store", "footprint_metadata", "board_parts", "kicad_backend.fake"),
+    ("store", "board_parts", "kicad_backend.fake"),
     wx_stubs(),
 ) as _modules:
     store_module = _modules["store"]
-    footprint_metadata_module = _modules["footprint_metadata"]
     board_parts = _modules["board_parts"]
     fake = _modules["kicad_backend.fake"]
 
 Store = store_module.Store
-count_pad = footprint_metadata_module.count_pad
-get_footprint_pad_count = footprint_metadata_module.get_footprint_pad_count
-get_footprint_pads = footprint_metadata_module.get_footprint_pads
-footprint_has_tht = footprint_metadata_module.footprint_has_tht
 
 
 class _Pad:
@@ -54,14 +49,6 @@ class _FootprintPads:
         self._pads = pads
 
     def Pads(self) -> list[_Pad]:
-        return self._pads
-
-
-class _FootprintGetPads:
-    def __init__(self, pads: list[_Pad]) -> None:
-        self._pads = pads
-
-    def GetPads(self) -> list[_Pad]:
         return self._pads
 
 
@@ -181,47 +168,6 @@ def _part_state(store: Any) -> tuple[Any, ...]:
         part["assembly_process"],
         part["component_product_type"],
     )
-
-
-@pytest.mark.parametrize(
-    "attribute,expected", [(0, True), (1, True), (2, True), (3, False)]
-)
-def test_count_pad_uses_native_numeric_attributes(
-    attribute: int, expected: bool
-) -> None:
-    """PAD_ATTRIB is PTH=0, SMD=1, CONN=2, NPTH=3, not an enum name string."""
-    assert count_pad(_Pad(attribute)) is expected
-
-
-@pytest.mark.parametrize(
-    "pads,expected",
-    [
-        ([], (0, False)),
-        ([_Pad(3, True), _Pad(3, True)], (0, False)),
-        ([_Pad(1), _Pad(1), _Pad(3, True)], (2, False)),
-        ([_Pad(0, True), _Pad(0, True)], (2, True)),
-        ([_Pad(0, True), _Pad(1), _Pad(2), _Pad(3, True)], (3, True)),
-    ],
-    ids=["empty", "npth-only", "smd-with-mounting-hole", "pth", "mixed"],
-)
-def test_pad_metadata_excludes_mechanical_holes(
-    pads: list[_Pad], expected: tuple[int, bool]
-) -> None:
-    """Physical mounting holes contribute neither solder joints nor THT status."""
-    footprint = _FootprintPads(pads)
-    assert (
-        get_footprint_pad_count(footprint),
-        footprint_has_tht(footprint),
-    ) == expected
-    assert footprint_metadata_module.get_footprint_pad_metadata(footprint) == expected
-
-
-def test_get_footprint_pads_supports_getpads_fallback() -> None:
-    """Footprint pad collection supports the GetPads API variant."""
-    pads = [_Pad(), _Pad()]
-    fp = _FootprintGetPads(pads)
-
-    assert list(get_footprint_pads(fp)) == pads
 
 
 def test_live_pad_metadata_reflects_board_edits_and_reopening(

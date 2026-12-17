@@ -18,7 +18,7 @@ from tests.variant_model_test_support import (
     matrix as m,
     snapshot,
 )
-from tests.variant_native_support import native
+from tests.variant_native_support import assembly
 from tests.wx_harness import load_siblings
 
 __all__ = ["matching_snapshot", "snapshot"]
@@ -43,12 +43,12 @@ def assert_blocks(model: m.MatrixModel, component: str, expected: set[str]) -> N
 
 
 def test_named_matches_provenance_and_catalog_capture(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     source = replace(
         snapshot,
         variants=tuple(
-            native.VariantDefinition(name, label)
+            assembly.VariantDefinition(name, label)
             for name, label in (("", "Default"), ("A", "Economy"), ("B", "Premium"))
         ),
     )
@@ -92,7 +92,7 @@ def test_named_matches_provenance_and_catalog_capture(
     ],
 )
 def test_known_native_change_and_restore(
-    matching_snapshot: native.BoardVariantSnapshot, field: Optional[str], value: Any
+    matching_snapshot: assembly.BoardVariantSnapshot, field: Optional[str], value: Any
 ) -> None:
     source = (
         changed(matching_snapshot, component="id1", variants=("B",), **{field: value})
@@ -137,7 +137,7 @@ def test_known_native_change_and_restore(
     ],
 )
 def test_catalog_changes_outline_without_changing_engineering_filter(
-    matching_snapshot: native.BoardVariantSnapshot, field: str, base: Any, other: Any
+    matching_snapshot: assembly.BoardVariantSnapshot, field: str, base: Any, other: Any
 ) -> None:
     facts = catalog(
         matching_snapshot, {"": {field: base}, "A": {field: other}, "B": {field: base}}
@@ -153,7 +153,7 @@ def test_catalog_changes_outline_without_changing_engineering_filter(
 @pytest.mark.parametrize("variants", [("",), ("A",), ("A", "B")])
 @pytest.mark.parametrize("status", ["invalid", "conflict"])
 def test_invalid_native_assignment_remains_neutral_and_visible(
-    matching_snapshot: native.BoardVariantSnapshot,
+    matching_snapshot: assembly.BoardVariantSnapshot,
     variants: tuple[str, ...],
     status: str,
 ) -> None:
@@ -177,7 +177,7 @@ def test_invalid_native_assignment_remains_neutral_and_visible(
 
 @pytest.mark.parametrize("pop,outline", [(True, set()), (False, {"A"})])
 def test_invalid_assignment_keeps_independent_pop_difference(
-    matching_snapshot: native.BoardVariantSnapshot, pop: bool, outline: set[str]
+    matching_snapshot: assembly.BoardVariantSnapshot, pop: bool, outline: set[str]
 ) -> None:
     model = m.MatrixModel(
         changed(
@@ -193,7 +193,7 @@ def test_invalid_assignment_keeps_independent_pop_difference(
 
 @pytest.mark.parametrize("status", ["pending", "missing", "unknown", "error"])
 def test_catalog_unknown_baseline_never_compares_peers(
-    matching_snapshot: native.BoardVariantSnapshot, status: str
+    matching_snapshot: assembly.BoardVariantSnapshot, status: str
 ) -> None:
     facts = catalog(
         matching_snapshot,
@@ -295,7 +295,7 @@ def test_ignoring_std_preserves_other_fields(field: str, value: Any) -> None:
 @pytest.mark.parametrize("output", ["", "A", "B"])
 @pytest.mark.parametrize("source", ["val", "lcsc"])
 def test_exact_output_correction_details_and_copy(
-    matching_snapshot: native.BoardVariantSnapshot,
+    matching_snapshot: assembly.BoardVariantSnapshot,
     correction_data: ModuleType,
     output: str,
     source: str,
@@ -334,7 +334,7 @@ def test_exact_output_correction_details_and_copy(
 
 
 def test_deleted_output_does_not_present_a_supplied_correction_as_current(
-    matching_snapshot: native.BoardVariantSnapshot,
+    matching_snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     """A retained output choice cannot borrow Default's otherwise valid angle."""
     model = m.MatrixModel(
@@ -357,7 +357,7 @@ def test_deleted_output_does_not_present_a_supplied_correction_as_current(
     ],
 )
 def test_unavailable_corrections_preserve_matches(
-    matching_snapshot: native.BoardVariantSnapshot,
+    matching_snapshot: assembly.BoardVariantSnapshot,
     values: Optional[dict[str, Any]],
     status: str,
 ) -> None:
@@ -388,7 +388,7 @@ def test_unavailable_corrections_preserve_matches(
     [(False, ["id10", "id2", "id1"]), (True, ["id1", "id2", "id10"])],
 )
 def test_correction_sort_preserves_precision_and_unknowns_last(
-    matching_snapshot: native.BoardVariantSnapshot,
+    matching_snapshot: assembly.BoardVariantSnapshot,
     unavailable: bool,
     descending: bool,
     expected: list[str],

@@ -15,6 +15,7 @@ PACKAGE = "_variant_test"
 package = sys.modules.setdefault(PACKAGE, ModuleType(PACKAGE))
 package.__path__ = [str(Path(__file__).resolve().parents[1])]
 native = importlib.import_module(f"{PACKAGE}.variant.native")
+assembly = importlib.import_module(f"{PACKAGE}.variant.assembly")
 backend_api = importlib.import_module(f"{PACKAGE}.kicad_backend")
 
 # Verified against KiCad 10's native constants, independently of the adapter.
@@ -232,14 +233,14 @@ class Board(swig_doubles.Board):
 
 def assignment(
     status: str = "valid", inherited: bool = False
-) -> native.ResolvedAssignment:
+) -> assembly.ResolvedAssignment:
     """Keep assignment validity and native provenance independently configurable."""
-    return native.ResolvedAssignment(status, inherited, ())
+    return assembly.ResolvedAssignment(status, inherited, ())
 
 
 def State(
     component_id: str, reference: str, variant_name: str, **changes: Any
-) -> native.ComponentVariantState:
+) -> assembly.ComponentVariantState:
     """Build real immutable component state with ordinary resistor defaults."""
     defaults = {
         "value": "10k",
@@ -255,22 +256,21 @@ def State(
         "y_mm": 0.0,
         "pad_count": 2,
         "has_tht": False,
-        "attributes": 0,
         "source_revision": "r1",
         "footprint_field": "Resistor_SMD:R_0603",
     }
     defaults.update(changes)
     if "assignment" not in changes:
         defaults["assignment"] = assignment("valid" if defaults["lcsc"] else "empty")
-    return native.ComponentVariantState(
+    return assembly.ComponentVariantState(
         component_id, reference, variant_name, **defaults
     )
 
 
 def Snapshot(
-    states: tuple[native.ComponentVariantState, ...],
+    states: tuple[assembly.ComponentVariantState, ...],
     names: Optional[tuple[str, ...]] = None,
-) -> native.BoardVariantSnapshot:
+) -> assembly.BoardVariantSnapshot:
     """Use production identity lookups and captured native targets in every test."""
     if names is None:
         names = tuple(dict.fromkeys(state.variant_name for state in states)) or (
@@ -278,11 +278,11 @@ def Snapshot(
             "A",
             "B",
         )
-    return native.BoardVariantSnapshot(
+    return assembly.BoardVariantSnapshot(
         "board-one",
         "live-board-one",
         "source-one",
-        tuple(native.VariantDefinition(name, name or "Default") for name in names),
+        tuple(assembly.VariantDefinition(name, name or "Default") for name in names),
         states,
         tuple(dict.fromkeys(state.component_id for state in states)),
         "",

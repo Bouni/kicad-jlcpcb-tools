@@ -1,6 +1,6 @@
 """Share compatible native bindings and one owned wx application per test."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import json
 import os
 from pathlib import Path
@@ -177,6 +177,57 @@ def _native_board(
     return board
 
 
+class Editor:
+    """A pcbnew module whose editor has ``board`` open, for a board no editor holds."""
+
+    def __init__(self, pcbnew: Any, board: Any) -> None:
+        self._pcbnew = pcbnew
+        self.board = board
+
+    def GetBoard(self) -> Any:  # noqa: N802
+        """Return the open board."""
+        return self.board
+
+    def __getattr__(self, name: str) -> Any:
+        """Reach every other pcbnew function."""
+        return getattr(self._pcbnew, name)
+
+
+VARIANT_SESSION_MODULES = (
+    "kicad_backend",
+    "kicad_backend.swig",
+    "app.session",
+    "variant.assembly",
+    "variant.native",
+    "variant.store",
+    "variant.session",
+)
+
+
+def variant_session(
+    load: Callable[[str], ModuleType],
+    pcbnew: Any,
+    board: Any,
+    parent: Any,
+    project_path: str,
+) -> Any:
+    """Open the variant matrix's session on ``board``, as the main window opens it.
+
+    ``load`` returns each of ``VARIANT_SESSION_MODULES`` by name. The board
+    is read through the SWIG backend as if the editor had it open.
+    """
+    backend = load("kicad_backend.swig").SwigBackend(
+        Editor(pcbnew, board), lock=load("kicad_backend").BoardLock()
+    )
+    plugin = load("app.session").PluginSession(
+        backend, SimpleNamespace(), SimpleNamespace()
+    )
+    plugin.check_board()
+    cache = load("variant.store").VariantStore(parent, project_path, backend)
+    adapter = load("variant.native").VariantNativeAdapter(board, lock=plugin.lock)
+    return load("variant.session").VariantSession(plugin, cache, adapter)
+
+
 @pytest.fixture
 def native_runtime(
     native_bindings: SimpleNamespace, tmp_path: Path
@@ -186,9 +237,7 @@ def native_runtime(
         "_variant_fabrication_native_test",
         (
             "fabrication",
-            "variant.native",
-            "variant.store",
-            "variant.session",
+            *VARIANT_SESSION_MODULES,
             "correction_data",
             "core.settings_persistence",
         ),
@@ -211,15 +260,22 @@ def native_runtime(
             parent.settings.update(saved)
 
         parent.save_settings = save_settings
-        cache = modules["variant.store"].VariantStore(parent, str(tmp_path), board)
-        adapter = modules["variant.native"].VariantNativeAdapter(board, cache.board_id)
-        session = modules["variant.session"].VariantSession(
-            adapter, cache, get_board=lambda: board
+        session = variant_session(
+            modules.__getitem__, pcbnew, board, parent, str(tmp_path)
         )
+
+        def read(other: Any, board_id: str) -> Any:
+            """Read another board as the matrix interprets it."""
+            backend = modules["kicad_backend.swig"].SwigBackend(Editor(pcbnew, other))
+            return modules["variant.assembly"].assembly_snapshot(
+                backend.snapshot(), board_id
+            )
+
         yield SimpleNamespace(
             pcbnew=pcbnew,
             board=board,
             session=session,
+            read=read,
             fabrication=modules["fabrication"],
             correction_data=modules["correction_data"],
         )

@@ -365,12 +365,12 @@ def test_variant_definitions_have_one_home(backend: SimpleNamespace) -> None:
     """The variant adapter reuses the record type instead of declaring its own."""
     with load_siblings(
         "_kicad_backend_variant_tests",
-        ("variant.native", "kicad_backend.records"),
+        ("variant.assembly", "kicad_backend.records"),
         {},
     ) as loaded:
-        native: ModuleType = loaded["variant.native"]
+        assembly: ModuleType = loaded["variant.assembly"]
         records: ModuleType = loaded["kicad_backend.records"]
-        assert native.VariantDefinition is records.VariantDefinition
+        assert assembly.VariantDefinition is records.VariantDefinition
 
 
 def test_an_edit_holds_its_operations_as_tuples(backend: SimpleNamespace) -> None:

@@ -60,7 +60,12 @@ import zlib
 
 import pytest
 
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from tests.native_kicad_support import (
+    VARIANT_SESSION_MODULES,
+    native_bindings,
+    requires_native_plotting,
+    variant_session,
+)
 from tests.wx_harness import load_siblings
 
 __all__ = ["native_bindings"]
@@ -390,9 +395,7 @@ def golden_modules(native_bindings: SimpleNamespace) -> Iterator[SimpleNamespace
             "kicad_backend.swig.read",
             "store",
             "correction_data",
-            "variant.native",
-            "variant.store",
-            "variant.session",
+            *VARIANT_SESSION_MODULES,
             "core.settings_persistence",
         ),
         {},
@@ -449,10 +452,12 @@ def export_variants(
         parent.settings.update(saved)
 
     parent.save_settings = save_settings
-    cache = modules.variant_store.VariantStore(parent, str(board_path.parent), board)
-    adapter = modules.variant_native.VariantNativeAdapter(board, cache.board_id)
-    session = modules.variant_session.VariantSession(
-        adapter, cache, get_board=lambda: board
+    session = variant_session(
+        lambda name: getattr(modules, name.replace(".", "_")),
+        modules.pcbnew,
+        board,
+        parent,
+        str(board_path.parent),
     )
     fabrication = modules.fabrication.Fabrication(parent, board)
     corrections = _corrections(modules.correction_data)

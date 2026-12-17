@@ -227,7 +227,7 @@ def test_display_gestures_reuse_prepared_snapshot_without_native_or_catalog_read
         snapshot = c.session.snapshot
         with (
             patch.object(
-                c.session.adapter,
+                c.session.board_session.backend,
                 "snapshot",
                 side_effect=AssertionError("display read native data"),
             ),
@@ -276,9 +276,7 @@ def test_native_boundaries_observe_changes_without_display_validation_loops(
 
         with (
             patch.object(ui.wx, "MessageBox", show_error),
-            patch.object(
-                c.session.adapter, "snapshot", wraps=c.session.adapter.snapshot
-            ) as read,
+            patch.object(c.session, "read", wraps=c.session.read) as read,
         ):
             c._update_enabled()
             assert c.view._mutations_enabled and read.call_count == 0
@@ -330,7 +328,7 @@ def test_supplier_completion_joins_captured_lcsc_without_native_snapshot_fanout(
             ]
         )
         with patch.object(
-            c.session.adapter,
+            c.session.board_session.backend,
             "snapshot",
             side_effect=AssertionError("supplier reread native data"),
         ):
@@ -346,9 +344,7 @@ def test_supplier_completion_joins_captured_lcsc_without_native_snapshot_fanout(
                     for row in ui.cache.assembly_rows(snapshot, variant.name)
                 )
         assert ui.cache.get_missing_metadata(snapshot) == set()
-        with patch.object(
-            c.session.adapter, "snapshot", wraps=c.session.adapter.snapshot
-        ) as read:
+        with patch.object(c.session, "read", wraps=c.session.read) as read:
             c.refresh()
         read.assert_called_once()
         row = next(
@@ -372,7 +368,7 @@ def test_supplier_completion_joins_captured_lcsc_without_native_snapshot_fanout(
         ui.supplier.fetch_iter.return_value = iter([("C900", {})])
         c.timer.Stop()
         with patch.object(
-            c.session.adapter,
+            c.session.board_session.backend,
             "snapshot",
             side_effect=AssertionError("supplier reread native data"),
         ):

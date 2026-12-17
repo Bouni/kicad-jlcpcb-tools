@@ -1,153 +1,35 @@
-"""Explicit, immutable assembly views over KiCad's native variant records.
+"""Write design-variant edits through KiCad's SWIG variant API.
 
-The adapter never selects a global editor variant or reads assignments from a
-database. Its mutation boundary validates captured targets, preserves unrelated
-native state, verifies read-back, and compensates partial failures. ``SetModified``
-marks native items; editor undo/save lifecycle remains the action plugin's job.
+The variant matrix reads the board through the backend (``assembly``); its
+edits still reach the board here until they move behind the backend. The
+adapter never selects a global editor variant or reads assignments from a
+database. Its mutation boundary validates captured targets against a fresh
+read, preserves unrelated native state, verifies read-back, and compensates
+partial failures. ``SetModified`` marks native items; editor undo/save
+lifecycle remains the action plugin's job.
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
-import hashlib
-import json
-from types import MappingProxyType
-from typing import Any, Optional, Union
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Optional
 
-from ..footprint_metadata import get_footprint_pad_metadata
 from ..kicad_backend import BOARD_UNRESTORED, BoardLock
-from ..kicad_backend.records import VariantDefinition
 from ..lcsc import is_lcsc_part, normalize_lcsc
-from ..part_assignments import (
-    AssignmentAlias,  # noqa: F401 -- Retain the public native adapter import.
-    ResolvedAssignment,
-    assignment_names as _assignment_names,
-    resolve_assignment,
+from ..part_assignments import assignment_names as _assignment_names
+from .assembly import (
+    BoardVariantSnapshot,
+    NativeVariantError,
+    StaleVariantTarget,
+    VariantEdit,
 )
 
-FieldValue = Union[str, bool]
 EDITABLE_FIELDS = frozenset(("value", "lcsc", "bom", "pos", "pop"))
 # KiCad footprint attributes: EXCLUDE_FROM_BOM, EXCLUDE_FROM_POS_FILES, DNP.
 # Bit 32 is FP_JUST_ADDED, not population state.
 FLAG_MASKS = {"bom": 8, "pos": 4, "pop": 64}
 
-
-class NativeVariantError(RuntimeError):
-    """Native state could not be read or changed safely."""
-
-
-class StaleVariantTarget(NativeVariantError):
-    """A captured board, component, or source revision is no longer current."""
-
-
-@dataclass(frozen=True)
-class VariantTarget:
-    """Captured component/variant identity and its native source revision."""
-
-    board_id: str
-    board_token: str
-    component_id: str
-    variant_name: str
-    source_revision: str
-
-
-@dataclass(frozen=True)
-class VariantEdit:
-    """A finite explicit field update or request to restore field inheritance."""
-
-    target: VariantTarget
-    changes: tuple[tuple[str, FieldValue], ...] = ()
-    use_base: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class ComponentVariantState:
-    """Effective assembly data and shared placement for one physical component."""
-
-    component_id: str
-    reference: str
-    variant_name: str
-    value: str
-    lcsc: str
-    assignment: ResolvedAssignment
-    bom: bool
-    pos: bool
-    pop: bool
-    footprint: str
-    side: str
-    pcb_angle: float
-    x_mm: float
-    y_mm: float
-    pad_count: int
-    has_tht: bool
-    attributes: int
-    source_revision: str
-    footprint_field: str
-
-
-@dataclass(frozen=True)
-class BoardVariantSnapshot:
-    """One complete, immutable board inventory across all native variants."""
-
-    board_id: str
-    board_token: str
-    source_token: str
-    variants: tuple[VariantDefinition, ...]
-    components: tuple[ComponentVariantState, ...]
-    inventory: tuple[str, ...]
-    native_variant_name: str
-
-    _index: Mapping[tuple[str, str], ComponentVariantState] = field(
-        init=False, repr=False, compare=False
-    )
-
-    def __post_init__(self) -> None:
-        """Index a complete native inventory once, rejecting ambiguous targets."""
-        names = tuple(variant.name for variant in self.variants)
-        if not names or names[0] != "" or len(set(names)) != len(names):
-            raise NativeVariantError(
-                "The complete native variant inventory is required"
-            )
-        if len(set(self.inventory)) != len(self.inventory) or not all(self.inventory):
-            raise NativeVariantError("The native component inventory is ambiguous")
-        index = {(s.component_id, s.variant_name): s for s in self.components}
-        if len(index) != len(self.components) or set(index) != {
-            (component, name) for component in self.inventory for name in names
-        }:
-            raise NativeVariantError("Read every component and variant together")
-        references = {(s.variant_name, s.reference) for s in self.components}
-        if len(references) != len(self.components) or any(
-            not s.reference or not s.source_revision for s in self.components
-        ):
-            raise NativeVariantError("Native references or revisions are ambiguous")
-        object.__setattr__(self, "_index", MappingProxyType(index))
-
-    def get(self, component_id: str, variant_name: str) -> ComponentVariantState:
-        """Return an exact target, rejecting missing or renamed components."""
-        try:
-            return self._index[(component_id, variant_name)]
-        except KeyError:
-            raise StaleVariantTarget(
-                f"Component/variant is unavailable: {component_id}/{variant_name}"
-            ) from None
-
-    def for_variant(self, variant_name: str) -> tuple[ComponentVariantState, ...]:
-        """Return one variant's complete physical inventory, including DNPs."""
-        if variant_name not in {variant.name for variant in self.variants}:
-            raise StaleVariantTarget(f"Variant is unavailable: {variant_name}")
-        return tuple(
-            self._index[(component, variant_name)] for component in self.inventory
-        )
-
-    def target(self, component_id: str, variant_name: str) -> VariantTarget:
-        """Capture an edit target without relying on a visible row index."""
-        state = self.get(component_id, variant_name)
-        return VariantTarget(
-            self.board_id,
-            self.board_token,
-            component_id,
-            variant_name,
-            state.source_revision,
-        )
+# A fresh read of the board, as the variant matrix interprets it.
+Read = Callable[[], BoardVariantSnapshot]
 
 
 @dataclass(frozen=True)
@@ -166,13 +48,6 @@ class _Write:
     after: Optional[_Record]
 
 
-def _digest(value: Any) -> str:
-    encoded = json.dumps(
-        value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    )
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _uuid(item: Any) -> str:
     value = getattr(item, "m_Uuid", None)
     if value is None or not callable(getattr(value, "AsString", None)):
@@ -181,21 +56,6 @@ def _uuid(item: Any) -> str:
     if not result:
         raise NativeVariantError("KiCad returned an empty component UUID")
     return result
-
-
-def native_board_identity(board: Any) -> str:
-    """Identify a board lifetime, including duplicate SWIG proxies of one board."""
-    pointer = board
-    seen: set[int] = set()
-    while hasattr(pointer, "this") and id(pointer) not in seen:
-        seen.add(id(pointer))
-        pointer = pointer.this
-    try:
-        address = int(pointer)
-    except (TypeError, ValueError):
-        # Stateful test doubles and non-SWIG wrappers retain ordinary object identity.
-        address = id(board)
-    return _digest((address, _uuid(board), str(board.GetFileName())))
 
 
 def _required(item: Any, name: str, *args: Any) -> Any:
@@ -226,81 +86,25 @@ def _record(fp: Any, name: str) -> Optional[_Record]:
 
 
 class VariantNativeAdapter:
-    """Operate on captured component/variant targets against one live board.
+    """Write captured component/variant edits to one live board.
 
-    ``lock`` is the board's lock, shared with the rest of the plugin: the
-    adapter writes nothing once it is tripped, and trips it when a failed
-    write cannot be put back. Without one, it keeps a lock of its own.
+    Targets are checked against a fresh read of the board, which the caller
+    passes as ``read``. ``lock`` is the board's lock, shared with the rest
+    of the plugin: the adapter writes nothing once it is tripped, and trips
+    it when a failed write cannot be put back. Without one, it keeps a lock
+    of its own.
     """
 
     def __init__(
         self,
         board: Any,
-        board_id: str,
         variant_factory: Optional[Callable[[str], Any]] = None,
         *,
         lock: Optional[BoardLock] = None,
     ) -> None:
-        if not board_id:
-            raise NativeVariantError("A runtime board identity is required")
         self.board = board
-        self.board_id = board_id
-        self.board_token = native_board_identity(board)
         self.variant_factory = variant_factory
         self.lock = lock if lock is not None else BoardLock()
-
-    def is_current_board(self, board: Any) -> bool:
-        """Check whether a board handle denotes this adapter's board lifetime."""
-        return native_board_identity(board) == self.board_token
-
-    def variants(self) -> tuple[VariantDefinition, ...]:
-        """Read native definitions with the translated Default entry mapped to empty."""
-        names = [str(n) for n in _required(self.board, "GetVariantNamesForUI")]
-        if not names:
-            raise NativeVariantError("KiCad returned no Default variant entry")
-        # The UI list is sorted with the translated Default sentinel first. Check
-        # native membership, never parse the translated display label.
-        if _required(self.board, "HasVariant", names[0]):
-            raise NativeVariantError(
-                "KiCad's Default variant entry could not be identified"
-            )
-        result = [VariantDefinition("", names[0])]
-        seen: set[str] = set()
-        for name in names[1:]:
-            if (
-                not name
-                or name.casefold() in seen
-                or not _required(self.board, "HasVariant", name)
-            ):
-                raise NativeVariantError(
-                    f"Invalid or duplicate native variant definition: {name}"
-                )
-            seen.add(name.casefold())
-            desc = str(_required(self.board, "GetVariantDescription", name))
-            result.append(VariantDefinition(name, name, desc))
-        return tuple(result)
-
-    def variant_fields(
-        self, targets: Sequence[VariantTarget]
-    ) -> tuple[tuple[tuple[str, str], ...], ...]:
-        """Read each target's ``(name, text)`` fields as its variant sees them.
-
-        A named variant's own value for a field, even an empty one, replaces the
-        Default's; every other Default field shows through.  That is how KiCad
-        resolves a field for a variant.
-        """
-        footprints = self._footprints()
-        result = []
-        for target in targets:
-            fp = footprints.get(target.component_id)
-            if fp is None:
-                raise StaleVariantTarget("The target component no longer exists")
-            fields = _fields(fp)
-            record = _record(fp, target.variant_name) if target.variant_name else None
-            if record is not None:
-                fields.update(record.fields)
-            result.append(tuple(fields.items()))
-        return tuple(result)
 
     def _footprints(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -313,132 +117,14 @@ class VariantNativeAdapter:
             result[component_id] = fp
         return result
 
-    def _state(
-        self,
-        fp: Any,
-        component_id: str,
-        name: str,
-        fields: dict[str, str],
-        attributes: int,
-        geometry: tuple[Any, ...],
-    ) -> ComponentVariantState:
-        record = _record(fp, name) if name else None
-        overrides = dict(record.fields) if record else {}
-        assignment, lcsc = resolve_assignment(fields, overrides, name)
-        value_name = str(fp.Value().GetName())
-        if name:
-            value = str(_required(fp, "GetFieldValueForVariant", name, value_name))
-            # Read every assignment alias through the effective native getter too.
-            for alias in assignment.aliases:
-                actual = str(_required(fp, "GetFieldValueForVariant", name, alias.name))
-                if actual != alias.text:
-                    raise NativeVariantError(
-                        "Native field and override read-back disagree"
-                    )
-            dnp = bool(_required(fp, "GetDNPForVariant", name))
-            bom = not bool(_required(fp, "GetExcludedFromBOMForVariant", name))
-            pos = not bool(_required(fp, "GetExcludedFromPosFilesForVariant", name))
-        else:
-            value = str(fp.GetValue())
-            dnp = bool(fp.IsDNP())
-            bom = not bool(attributes & FLAG_MASKS["bom"])
-            pos = not bool(attributes & FLAG_MASKS["pos"])
-        revision = _digest(
-            (
-                str(fp.GetReference()),
-                fields,
-                attributes,
-                asdict(record) if record else None,
-                geometry,
-            )
-        )
-        return ComponentVariantState(
-            component_id,
-            str(fp.GetReference()),
-            name,
-            value,
-            lcsc,
-            assignment,
-            bom,
-            pos,
-            not dnp,
-            *geometry,
-            attributes,
-            revision,
-            overrides.get("Footprint", fields.get("Footprint", geometry[0])),
-        )
-
-    def snapshot(self) -> BoardVariantSnapshot:
-        """Read all physical components and every native variant without mutation."""
-        try:
-            if not self.is_current_board(self.board):
-                raise StaleVariantTarget(
-                    "The board identity or filename changed; reopen the plugin"
-                )
-            definitions = self.variants()
-            footprints = self._footprints()
-            inventory = tuple(sorted(footprints))
-            states_list = []
-            for component_id in inventory:
-                fp = footprints[component_id]
-                fields = _fields(fp)
-                attributes = int(fp.GetAttributes())
-                point = fp.GetPosition()
-                geometry = (
-                    str(fp.GetFPIDAsString()),
-                    "BOT" if fp.IsFlipped() else "TOP",
-                    float(fp.GetOrientationDegrees()),
-                    float(point.x) / 1_000_000,
-                    float(point.y) / 1_000_000,
-                    *get_footprint_pad_metadata(fp),
-                )
-                states_list.extend(
-                    self._state(
-                        fp, component_id, variant.name, fields, attributes, geometry
-                    )
-                    for variant in definitions
-                )
-            states = tuple(states_list)
-            current = str(self.board.GetCurrentVariant())
-            timestamp = int(self.board.GetTimeStamp())
-            source_token = _digest(
-                (
-                    self.board_token,
-                    [asdict(v) for v in definitions],
-                    [
-                        (s.component_id, s.variant_name, s.source_revision)
-                        for s in states
-                    ],
-                    timestamp,
-                )
-            )
-            if definitions != self.variants() or inventory != tuple(
-                sorted(self._footprints())
-            ):
-                raise StaleVariantTarget(
-                    "Native variant/component inventory changed during refresh"
-                )
-            return BoardVariantSnapshot(
-                self.board_id,
-                self.board_token,
-                source_token,
-                definitions,
-                states,
-                inventory,
-                current,
-            )
-        except NativeVariantError:
-            raise
-        except Exception as exc:
-            raise NativeVariantError(
-                f"Unable to read native assembly state: {exc}"
-            ) from exc
-
     def _prepare(
         self, edit: VariantEdit, snapshot: BoardVariantSnapshot, fp: Any
     ) -> _Write:
         target = edit.target
-        if (target.board_id, target.board_token) != (self.board_id, self.board_token):
+        if (target.board_id, target.board_token) != (
+            snapshot.board_id,
+            snapshot.board_token,
+        ):
             raise StaleVariantTarget("The edit belongs to a different board lifetime")
         state = snapshot.get(target.component_id, target.variant_name)
         if state.source_revision != target.source_revision:
@@ -548,11 +234,11 @@ class VariantNativeAdapter:
         )
 
     def _prepare_edits(
-        self, edits: Sequence[VariantEdit]
+        self, edits: Sequence[VariantEdit], read: Read
     ) -> tuple[dict[str, Any], list[_Write]]:
         """Validate every captured target and retain only raw native changes."""
         self.lock.check()
-        before = self.snapshot()
+        before = read()
         footprints = self._footprints()
         prepared: list[_Write] = []
         seen: set[tuple[str, str]] = set()
@@ -570,16 +256,18 @@ class VariantNativeAdapter:
                 prepared.append(write)
         return footprints, prepared
 
-    def edits_needed(self, edits: Sequence[VariantEdit]) -> bool:
+    def edits_needed(self, edits: Sequence[VariantEdit], read: Read) -> bool:
         """Check for real changes before entering KiCad's undo/dirty wrapper."""
-        _, prepared = self._prepare_edits(edits)
+        _, prepared = self._prepare_edits(edits, read)
         return bool(prepared)
 
-    def apply_edits(self, edits: Sequence[VariantEdit]) -> BoardVariantSnapshot:
+    def apply_edits(
+        self, edits: Sequence[VariantEdit], read: Read
+    ) -> BoardVariantSnapshot:
         """Validate the whole batch, write native state first, then verify it."""
         # Reprepare inside the host transaction; a read-only preflight cannot
         # authorize writes against a source that changed before the transaction.
-        footprints, prepared = self._prepare_edits(edits)
+        footprints, prepared = self._prepare_edits(edits, read)
         applied: list[_Write] = []
         try:
             for write in prepared:
@@ -593,7 +281,7 @@ class VariantNativeAdapter:
             if prepared:
                 for component_id in {w.component_id for w in prepared}:
                     _required(footprints[component_id], "SetModified")
-            after = self.snapshot()
+            after = read()
             for edit in edits:
                 state = after.get(edit.target.component_id, edit.target.variant_name)
                 expected_fields = dict(edit.changes)

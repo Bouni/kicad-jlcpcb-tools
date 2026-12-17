@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 import pytest
 
+from tests.variant_data_support import Matrix
 from tests.variant_model_test_support import (
     Snapshot,
     State,
@@ -17,7 +18,7 @@ from tests.variant_model_test_support import (
     matrix as m,
     snapshot,
 )
-from tests.variant_native_support import Board, Variant, native
+from tests.variant_native_support import Board, assembly
 
 __all__ = ["snapshot"]
 
@@ -29,17 +30,14 @@ def test_native_boundary_normalizes_values_and_rejects_duplicate_edit_targets(
     """Models consume native strings/booleans; complete write validation stays native."""
     board = Board()
     part = board.parts[0]
-    original = part.GetFieldValueForVariant
-    part.GetFieldValueForVariant = (
-        lambda name, field: raw if field == "Value" else original(name, field)
-    )
+    part.AddVariant("A").fields["Value"] = raw
     for name in (
         "GetDNPForVariant",
         "GetExcludedFromBOMForVariant",
         "GetExcludedFromPosFilesForVariant",
     ):
         setattr(part, name, lambda _variant: raw)
-    adapter = native.VariantNativeAdapter(board, "board", variant_factory=Variant)
+    adapter = Matrix(board, "board")
     snapshot = adapter.snapshot()
     state = snapshot.get("component-1", "A")
     assert state.value == text
@@ -49,12 +47,12 @@ def test_native_boundary_normalizes_values_and_rejects_duplicate_edit_targets(
         assert model.cell_style(0, model.column_for("A", field)).status == "known"
     payload = model.copy_block(("component-1",), "A")
     edits = model.plan_copy_to_variants(payload, ("B", "B"))
-    with pytest.raises(native.NativeVariantError, match="Combine changes"):
+    with pytest.raises(assembly.NativeVariantError, match="Combine changes"):
         adapter.apply_edits(edits)
-    assert adapter.snapshot() == snapshot and not part.variants
+    assert adapter.snapshot() == snapshot and "B" not in part.variants
 
 
-def test_schema_and_shared_row_map(snapshot: native.BoardVariantSnapshot) -> None:
+def test_schema_and_shared_row_map(snapshot: assembly.BoardVariantSnapshot) -> None:
     """Keep five physical columns and ten visible fields in every variant."""
     model = m.MatrixModel(snapshot)
     assert model.variants == ("", "A", "B")
@@ -92,7 +90,7 @@ def test_schema_and_shared_row_map(snapshot: native.BoardVariantSnapshot) -> Non
 
 
 def test_flags_filter_requires_one_variant_matching_every_predicate(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     """Do not combine BOM=true in A with POS=true in B into a false match."""
     source = evolve(snapshot, component="id1", bom=False, pos=False)
@@ -120,7 +118,7 @@ def test_flags_filter_requires_one_variant_matching_every_predicate(
     ],
 )
 def test_price_arrows_compare_known_unrounded_prices_with_the_cheapest(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     prices: tuple[Any, Any, Any],
     symbols: tuple[str, str, str],
 ) -> None:
@@ -171,7 +169,7 @@ def test_price_arrows_compare_known_unrounded_prices_with_the_cheapest(
     ],
 )
 def test_price_premiums_and_tooltips_keep_exact_values_and_missing_peer_count(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     prices: tuple[str, str, str],
     metric: str,
     variant: str,
@@ -211,7 +209,7 @@ def test_price_premiums_and_tooltips_keep_exact_values_and_missing_peer_count(
     + [(100, ""), (100, "C999")],
 )
 def test_missing_or_invalid_stock_never_confirms_the_reserve(
-    snapshot: native.BoardVariantSnapshot, available: Any, catalog_tag: str
+    snapshot: assembly.BoardVariantSnapshot, available: Any, catalog_tag: str
 ) -> None:
     """Stock must be a whole nonnegative amount tied to the current assignment."""
     model = m.MatrixModel(
@@ -240,7 +238,7 @@ def test_missing_or_invalid_stock_never_confirms_the_reserve(
 
 
 def test_stock_demand_excludes_bom_omissions_and_ignores_pos(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     """BOM/POP control demand; POS and display filters do not reduce purchasing."""
     source = evolve(snapshot, component="id2", variants=("A",), bom=False)
@@ -260,7 +258,7 @@ def test_stock_demand_excludes_bom_omissions_and_ignores_pos(
 
 
 def test_known_catalog_fields_compare_while_classification_is_pending(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     common = {"price": "0.0123", "type": "Basic", "params": "1%"}
     facts = catalog(
@@ -290,8 +288,8 @@ def test_native_default_label_is_distinct_from_a_variant_named_default() -> None
     snapshot = replace(
         snapshot,
         variants=(
-            native.VariantDefinition(name="", label="< Default >"),
-            native.VariantDefinition(name="Default", label="Default"),
+            assembly.VariantDefinition(name="", label="< Default >"),
+            assembly.VariantDefinition(name="Default", label="Default"),
         ),
     )
     model = m.MatrixModel(snapshot)
@@ -330,7 +328,7 @@ def semantic_cells(model: Any) -> dict[tuple[str, Optional[str], str], Any]:
     ],
 )
 def test_saved_order_is_normalized_without_losing_live_variants(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     saved: object,
     expected: tuple[str, ...],
 ) -> None:
@@ -352,7 +350,7 @@ def test_saved_order_is_normalized_without_losing_live_variants(
 
 
 def test_reopened_order_drops_removed_names_and_appends_new_variants(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     """Stored presentation names must be reconciled against current native names."""
     changed = Snapshot(
@@ -364,7 +362,7 @@ def test_reopened_order_drops_removed_names_and_appends_new_variants(
     changed = replace(
         changed,
         variants=tuple(
-            native.VariantDefinition(name=name, label=name or "Default")
+            assembly.VariantDefinition(name=name, label=name or "Default")
             for name in ("", "B", "C")
         ),
     )
@@ -378,7 +376,7 @@ def test_reopened_order_drops_removed_names_and_appends_new_variants(
 @pytest.mark.parametrize("variant", [None, "", "A", "B"])
 @pytest.mark.parametrize("descending", [False, True])
 def test_reorder_keeps_semantic_sort_through_filter_changes(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     variant: Optional[str],
     descending: bool,
 ) -> None:
@@ -472,7 +470,7 @@ def test_text_samples_preserve_full_inventory_weights_and_markers() -> None:
 
 @pytest.mark.parametrize("text", ["", "Ω 10k", "abc"])
 def test_text_samples_match_display_normalization(
-    snapshot: native.BoardVariantSnapshot, text: object
+    snapshot: assembly.BoardVariantSnapshot, text: object
 ) -> None:
     """Unknown/empty samples use the same placeholders as the actual cells."""
     source = evolve(snapshot, value=text, footprint=text)
@@ -484,7 +482,7 @@ def test_text_samples_match_display_normalization(
 
 def footprint_snapshot(
     footprints: tuple[Optional[str], ...],
-) -> native.BoardVariantSnapshot:
+) -> assembly.BoardVariantSnapshot:
     """Capture repeated variants with independently identifiable physical rows."""
     return Snapshot(
         tuple(
@@ -588,7 +586,7 @@ def test_footprint_sort_uses_visible_names_without_merging_shared_names(
 
 
 def test_inherited_and_different_assignments_show_their_full_descriptions(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     source = evolve(
         snapshot,
@@ -645,7 +643,7 @@ def test_inherited_and_different_assignments_show_their_full_descriptions(
     ],
 )
 def test_description_validity_is_independent_of_assembly_status(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     status: str,
     code: str,
     native_status: str,
@@ -697,7 +695,7 @@ def test_description_validity_is_independent_of_assembly_status(
     ],
 )
 def test_compact_labels_preserve_full_values(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     field: str,
     value: str,
     display: str,
@@ -727,7 +725,7 @@ def test_compact_labels_preserve_full_values(
     ],
 )
 def test_stock_reserve_uses_full_demand_and_strict_threshold(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
     populated: bool,
     extra: Optional[int],
     sufficient: bool,

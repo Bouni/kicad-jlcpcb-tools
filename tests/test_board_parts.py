@@ -57,6 +57,27 @@ def test_part_facts_read_the_default_state(parts: SimpleNamespace) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        ((), (0, False)),
+        (("npth", "npth"), (0, False)),
+        (("smd", "smd", "npth"), (2, False)),
+        (("pth", "pth"), (2, True)),
+        (("pth", "smd", "conn", "npth"), (3, True)),
+    ],
+    ids=["no pads", "bare holes", "smd with a mounting hole", "pth", "mixed"],
+)
+def test_bare_holes_are_neither_joints_nor_through_hole(
+    parts: SimpleNamespace, kinds: tuple[str, ...], expected: tuple[int, bool]
+) -> None:
+    """A mounting hole adds no solder joint and does not make a part through-hole."""
+    fake = parts.fake
+    record = fake.component("H1", pads=[fake.pad(kind) for kind in kinds])
+
+    assert parts.board_parts.joint_facts(record) == expected
+
+
 def test_two_fields_of_one_name_list_their_assignment_and_kicads_value(
     parts: SimpleNamespace,
 ) -> None:

@@ -13,6 +13,7 @@ from .native_window_support import (
     choose_output as _choose_output,
     focus,
     modal_handler,
+    native_read,
     select_result,
     window_ui,
 )
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.native_wx
 
 
 def _state(ui: Any, variant: str) -> Any:
-    return ui.controller.session.adapter.snapshot().get("component-1", variant)
+    return native_read(ui).get("component-1", variant)
 
 
 def _clipboard(ui: Any, text: str) -> None:
@@ -307,7 +308,7 @@ def test_queued_edit_after_controller_close_cannot_change_native_board(
         target = focus(ui, "A", "lcsc")
         ui.controller.select_part()
         context = ui.dialog._part_selector.assignment_context
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
         delivered = []
 
         def deliver() -> None:
@@ -325,7 +326,7 @@ def test_queued_edit_after_controller_close_cannot_change_native_board(
         ui.controller.close()
         wait_until(ui.wx, lambda: bool(delivered))
 
-        assert ui.controller.session.adapter.snapshot() == before
+        assert ui.controller.session.read() == before
         assert not ui.controller.view._mutations_enabled
         assert ui.controller.session.output_variant == "A"
         assert not ui.messages
@@ -347,12 +348,10 @@ def test_ref_selection_is_read_only_and_variant_blocks_bound_batch_edits(
     def check(ui: Any) -> None:
         c = ui.controller
         focus(ui, None, "ref")
-        before = c.session.adapter.snapshot()
+        before = c.session.read()
         c.select_part()
         c.toggle(("bom", "pos", "pop"))
-        assert (
-            ui.dialog._part_selector is None and c.session.adapter.snapshot() == before
-        )
+        assert ui.dialog._part_selector is None and c.session.read() == before
         assert not ui.dialog.select_part_button.IsEnabled()
         assert len(ui.messages) == 2
         ui.messages.clear()
@@ -401,7 +400,7 @@ def test_ref_selection_is_read_only_and_variant_blocks_bound_batch_edits(
         wait_until(
             ui.wx, lambda: c.session.snapshot.get("component-2", "A").lcsc == "C321"
         )
-        snapshot = c.session.adapter.snapshot()
+        snapshot = c.session.read()
         for part in snapshot.components:
             selected = part.variant_name == "A" and part.component_id in {
                 "component-1",
@@ -441,7 +440,7 @@ def test_native_or_preparation_failure_blocks_edits_until_explicit_refresh(
 
     def check(ui: Any) -> None:
         controller = ui.controller
-        read = controller.session.adapter.snapshot
+        read = controller.session.read
         before = read()
         if failure != "startup":
             _choose_output(ui, "B")
@@ -450,7 +449,7 @@ def test_native_or_preparation_failure_blocks_edits_until_explicit_refresh(
                 captured = controller.session.snapshot
                 ui.board.parts[0].AddVariant("A").SetFieldValue("LCSC", "C555")
                 before = read()
-                monkeypatch.setattr(controller.session.adapter, "snapshot", fault)
+                monkeypatch.setattr(controller.session, "read", fault)
                 controller._on_timer(None)
                 assert not controller.timer.IsRunning()
                 assert controller.session.snapshot is captured
@@ -469,7 +468,7 @@ def test_native_or_preparation_failure_blocks_edits_until_explicit_refresh(
             assert read().get("component-1", "A").lcsc == "C999"
         else:
             assert read() == before
-        monkeypatch.setattr(controller.session.adapter, "snapshot", read)
+        monkeypatch.setattr(controller.session, "read", read)
         monkeypatch.setattr(
             ui.catalog, "read_correction_data", lambda: original(ui.catalog)
         )
@@ -553,10 +552,10 @@ def test_copy_selected_components_captures_settings_then_pastes_via_keyboard(
             ui.board.parts[0].GetVariant("A").SetFieldValue("Value", "47k")
             controller.refresh()
             view.reorder_variant("B", "A")
-        before = controller.session.adapter.snapshot()
+        before = controller.session.read()
         select(destination, "type")
         shortcut("V")
-        snapshot = controller.session.adapter.snapshot()
+        snapshot = controller.session.read()
         for index, part in enumerate(ui.board.parts, start=1):
             expected = (
                 (f"{index}k", "" if index == 1 else f"C{index}", False, False, False)
@@ -598,7 +597,7 @@ def test_copy_shared_column_includes_selected_rows_in_display_order(
         view._sort_state = (None, "ref", True)
         controller.render()
         view.select_components(("component-1", "component-3"), None, field)
-        before = controller.session.adapter.snapshot()
+        before = controller.session.read()
         controller.dispatch_action("copy", view.selected_target)
         assert not ui.messages
         assert ui.wx.TheClipboard.Open()
@@ -613,7 +612,7 @@ def test_copy_shared_column_includes_selected_rows_in_display_order(
         destination = focus(ui, "B", "value")
         controller.dispatch_action("paste", destination)
         assert len(ui.messages) == 1 and "Read-only" in ui.messages[0]
-        assert controller.session.adapter.snapshot() == before
+        assert controller.session.read() == before
         assert controller.session.output_variant == "A"
 
     window_ui.run(check)
@@ -653,7 +652,7 @@ def test_external_paste_uses_selected_component_after_deselecting_cursor_row(
         assert view.selected_target.component_id == "component-2"
         _clipboard(ui, "C555")
         ui.controller.dispatch_action("paste", view.selected_target)
-        snapshot = ui.controller.session.adapter.snapshot()
+        snapshot = ui.controller.session.read()
         assert (
             snapshot.get("component-1", "B").lcsc,
             snapshot.get("component-2", "B").lcsc,
@@ -731,7 +730,7 @@ def test_copy_to_captures_sparse_fields_refs_and_destinations_before_dialogs(
 
         with modal_handler(ui, ui.wx.MultiChoiceDialog, choose):
             ui.controller.dispatch_action("copy_to", source)
-        snapshot = ui.controller.session.adapter.snapshot()
+        snapshot = ui.controller.session.read()
         for variant in ("", "B"):
             for component, lcsc in (("component-1", "C999"), ("component-2", "C998")):
                 part = snapshot.get(component, variant)
@@ -774,7 +773,7 @@ def test_copy_to_partial_native_failure_restores_all_destinations(
                 ui.board.names.remove("B")
             else:
                 ui.dialog.pcbnew.board = Board()
-            before.append(ui.controller.session.adapter.snapshot())
+            before.append(native_read(ui))
             ui.controller.refresh()
 
         def choose(dialog: Any) -> None:
@@ -787,7 +786,7 @@ def test_copy_to_partial_native_failure_restores_all_destinations(
             ui.controller.dispatch_action("copy_to", source)
 
         assert before, ui.messages
-        assert ui.controller.session.adapter.snapshot() == before[0]
+        assert native_read(ui) == before[0]
         assert ui.messages
         if failure == "setter":
             assert _state(ui, "").lcsc == "C1"
@@ -853,12 +852,12 @@ def test_constructor_does_not_save_implicit_output_or_depend_on_writable_setting
         assert ui.controller.timer.IsRunning() and ui.controller.session.reliable
         save.assert_not_called()
         assert not Path(ui.cache.dbfile).exists() and not ui.messages
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
         with patch.object(ui.dialog, "save_settings", save):
             _choose_output(ui, "B")
         _assert_output(ui, "A", 1)
         assert ui.dialog.generate_button.GetLabel() == "Generate A"
-        assert ui.controller.session.adapter.snapshot() == before
+        assert ui.controller.session.read() == before
         assert ui.messages == ["settings unavailable"]
 
     window_ui.run(check)
@@ -874,11 +873,11 @@ def test_invalid_or_readonly_clipboard_values_never_mutate(
 
     def check(ui: Any) -> None:
         target = focus(ui, "B", field)
-        before = ui.controller.session.adapter.snapshot().source_token
+        before = ui.controller.session.read().source_token
         _clipboard(ui, text)
         ui.controller.dispatch_action("paste", target)
 
-        assert ui.controller.session.adapter.snapshot().source_token == before
+        assert ui.controller.session.read().source_token == before
         assert ui.controller.session.output_variant == "A"
         assert ui.messages
 
@@ -893,7 +892,7 @@ def test_generation_freezes_mutations_and_output_while_preserving_inspection(
     def check(ui: Any) -> None:
         _choose_output(ui, "B")
         focus(ui, "A")
-        before = ui.controller.session.adapter.snapshot().source_token
+        before = ui.controller.session.read().source_token
         ui.controller.begin_generation(())
 
         assert ui.dialog.fabrication.variant_name == "B"
@@ -906,7 +905,7 @@ def test_generation_freezes_mutations_and_output_while_preserving_inspection(
 
         assert ui.controller.session.output_variant == "B"
         assert ui.controller.view.output_variant == "B"
-        assert ui.controller.session.adapter.snapshot().source_token == before
+        assert ui.controller.session.read().source_token == before
         ui.dialog.quit_dialog()
         assert not ui.controller.closed and ui.controller.timer.IsRunning()
         assert ui.dialog.IsShown() and not ui.dialog._closing

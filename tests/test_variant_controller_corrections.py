@@ -54,7 +54,7 @@ def test_correction_activation_selects_record_or_seeds_physical_footprint(
         if rule == "unavailable-database":
             assert _output_correction(ui).status == "error"
             assert ui.dialog.correction_status.IsShown()
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
         output = ui.controller.session.output_variant
 
         def inspect(manager: Any) -> None:
@@ -80,7 +80,7 @@ def test_correction_activation_selects_record_or_seeds_physical_footprint(
         wait_until(ui.wx, lambda: not managers[0])
         if rule == "new-rule":
             assert _output_correction(ui).signature() == (30, 0.5, 0.25)
-        assert ui.controller.session.adapter.snapshot() == before
+        assert ui.controller.session.read() == before
         assert ui.controller.session.output_variant == output
         assert ui.controller.session.reliable
         assert ui.dialog._part_selector is None
@@ -107,7 +107,7 @@ def test_output_corrections_follow_part_assignment_and_edit_the_selected_rule(
         ui.catalog.insert_lcsc_correction_data("C3", 180, (0.75, 0.5))
         assert selected_row == other_pattern
         ui.controller.refresh()
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
 
         def assert_output(
             variant: str, signature: tuple[float, float, float], angle: float
@@ -119,8 +119,9 @@ def test_output_corrections_follow_part_assignment_and_edit_the_selected_rule(
             assert correction.final_angle == angle
             assert ui.controller.session.output_variant == variant
             assert ui.controller.view.output_variant == variant
-            assert ui.controller.output_choice.GetSelection() == (
-                {"": 0, "A": 1, "B": 2}[variant]
+            assert (
+                ui.controller.output_choice.GetSelection()
+                == ({"": 0, "A": 1, "B": 2}[variant])
             )
             model = ui.controller.model
             details = model.cell_details(
@@ -129,7 +130,7 @@ def test_output_corrections_follow_part_assignment_and_edit_the_selected_rule(
             )
             label = variant or ui.board.GetVariantNamesForUI()[0]
             assert f"Output variant: {label}" in details
-            assert ui.controller.session.adapter.snapshot() == before
+            assert ui.controller.session.read() == before
 
         for variant, signature, angle in (
             ("", (0, 0, 0), 90),
@@ -176,7 +177,7 @@ def test_output_corrections_follow_part_assignment_and_edit_the_selected_rule(
         # Removing only A's assignment must use Default's Value (10k), not 22k.
         variant_a.SetFieldValue("LCSC", "")
         ui.controller.refresh()
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
         fallback = _output_correction(ui)
         assert fallback.source == "val"
         assert fallback.signature() == (45, 1, 2)
@@ -196,7 +197,7 @@ def test_output_corrections_follow_part_assignment_and_edit_the_selected_rule(
             ui.controller.dispatch_action("correction", focus(ui, None, "correction"))
         assert len(managers) == 1
         wait_until(ui.wx, lambda: not managers[0])
-        assert ui.controller.session.adapter.snapshot() == before
+        assert ui.controller.session.read() == before
         assert ui.controller.session.output_variant == "A"
         assert ui.controller.view.output_variant == "A"
         assert ui.controller.output_choice.GetSelection() == 1
@@ -213,7 +214,7 @@ def test_correction_modal_error_destroys_manager_and_refreshes_output_rules(
     """An exception at the real modal boundary still rereads rules and frees controls."""
 
     def check(ui: Any) -> None:
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
         initial_model = ui.controller.model
         manager_type = ui.module.CorrectionManagerDialog
         original = manager_type.ShowModal
@@ -236,7 +237,7 @@ def test_correction_modal_error_destroys_manager_and_refreshes_output_rules(
         wait_until(ui.wx, lambda: not managers[0])
         assert ui.controller.model is not initial_model
         assert _output_correction(ui).signature() == (0, 0, 0)
-        assert ui.controller.session.adapter.snapshot() == before
+        assert ui.controller.session.read() == before
         assert ui.controller.session.reliable
         assert ui.messages == ["correction editor failed"]
 

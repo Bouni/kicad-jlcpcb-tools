@@ -18,9 +18,10 @@ from .variant_data_support import (
     _parent,
     _snapshot,
     _store,
+    board_session,
     store_module_impl as store_module,
 )
-from .variant_native_support import native
+from .variant_native_support import assembly
 
 
 def test_assembly_rows_preserve_capture_flags_facts_and_natural_reference_order(
@@ -70,7 +71,7 @@ def test_saved_supplier_facts_reach_a_reopened_store(tmp_path: Path) -> None:
         return store_module.VariantStore(
             _parent(tmp_path),
             str(tmp_path),
-            SavedNativeBoard(tmp_path),
+            board_session(SavedNativeBoard(tmp_path)).backend,
             assembly_metadata=store_module.AssemblyMetadataCache(str(path)),
         )
 
@@ -116,7 +117,7 @@ def test_rows_reject_foreign_snapshots_and_removed_variants(tmp_path: Path) -> N
     other = _store(tmp_path, "panel")
     with pytest.raises(store_module.VariantSnapshotError, match="another PCB"):
         other.assembly_rows(snapshot, "A")
-    with pytest.raises(native.StaleVariantTarget, match="unavailable"):
+    with pytest.raises(assembly.StaleVariantTarget, match="unavailable"):
         store.assembly_rows(snapshot, "removed")
 
 
@@ -124,7 +125,7 @@ def test_rows_reject_foreign_snapshots_and_removed_variants(tmp_path: Path) -> N
 def test_save_as_invalidates_old_board_paths(tmp_path: Path, operation: str) -> None:
     store = _store(tmp_path)
     snapshot = _snapshot(store)
-    store.board.filename = tmp_path / "renamed.kicad_pcb"
+    store.backend._pcbnew.GetBoard().filename = tmp_path / "renamed.kicad_pcb"
     actions = {
         "rows": lambda: store.assembly_rows(snapshot, "A"),
         "output": lambda: store.set_output_variant("A"),
@@ -155,7 +156,7 @@ def test_output_and_layout_persist_per_board_and_return_independent_copies(
     reopened.set_output_variant("removed")
     assert _store(tmp_path).get_output_variant() == "removed"
     old_identity = first.board_id
-    first.board.filename = tmp_path / "saved-as.kicad_pcb"
+    first.backend._pcbnew.GetBoard().filename = tmp_path / "saved-as.kicad_pcb"
     with pytest.raises(store_module.VariantSnapshotError, match="reopen"):
         first.get_output_variant()
     saved_as = _store(tmp_path, "saved-as")

@@ -141,7 +141,7 @@ def test_variant_entry_edits_every_selected_component_of_one_variant(
 
         assert opened == [("Enter LCSC for R1, R2", "C1")]
         asked.assert_called_once()
-        snapshot = ui.controller.session.adapter.snapshot()
+        snapshot = ui.controller.session.read()
         expected = UNLISTED if answer == "YES" else "C1"
         for component in ("component-1", "component-2"):
             assert snapshot.get(component, "B").lcsc == expected
@@ -399,7 +399,7 @@ def test_variant_entry_during_update_library_keeps_the_table_usable(
             model.row_for_component("component-1"), model.column_for("B", "lcsc")
         )
         assert shown == UNLISTED
-        snapshot = ui.controller.session.adapter.snapshot()
+        snapshot = ui.controller.session.read()
         assert snapshot.get("component-1", "B").lcsc == UNLISTED
         assert ui.controller.session.reliable and ui.controller.view._mutations_enabled
         assert not ui.messages

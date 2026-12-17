@@ -38,7 +38,7 @@ from tests.native_kicad_support import (
 )
 from tests.native_window_support import window_ui
 from tests.variant_model_test_support import Snapshot, State
-from tests.variant_native_support import native
+from tests.variant_native_support import assembly
 
 modules = fabrication_modules
 native_bindings = kicad_bindings
@@ -63,7 +63,7 @@ def runtime(modules: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
     )
 
 
-def part(reference: str = "R1", **changes: Any) -> native.ComponentVariantState:
+def part(reference: str = "R1", **changes: Any) -> assembly.ComponentVariantState:
     """Represent resolved native state; all inclusion flags are positive."""
     values = {
         "value": "Variant device",
@@ -75,10 +75,10 @@ def part(reference: str = "R1", **changes: Any) -> native.ComponentVariantState:
 
 
 def snapshot(
-    *parts: native.ComponentVariantState,
-    default_parts: Optional[tuple[native.ComponentVariantState, ...]] = None,  # noqa: UP045
+    *parts: assembly.ComponentVariantState,
+    default_parts: Optional[tuple[assembly.ComponentVariantState, ...]] = None,  # noqa: UP045
     variants: tuple[str, ...] = ("", "A", "B"),
-) -> native.BoardVariantSnapshot:
+) -> assembly.BoardVariantSnapshot:
     """Expose the snapshot contract without a mutable active-variant store."""
     return Snapshot(
         tuple(
@@ -92,7 +92,7 @@ def snapshot(
 
 
 def begin(
-    runtime: SimpleNamespace, *parts: native.ComponentVariantState, **kwargs: Any
+    runtime: SimpleNamespace, *parts: assembly.ComponentVariantState, **kwargs: Any
 ) -> None:
     """Freeze one explicit output context with a source validation callback."""
     runtime.exporter.begin_generation(

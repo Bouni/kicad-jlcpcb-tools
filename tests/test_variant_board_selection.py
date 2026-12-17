@@ -45,7 +45,7 @@ def test_physical_selection_selects_uuid_and_preserves_variant_scope(
         ui.dialog.pcbnew.Refresh.assert_called_once_with()
         assert target.component_id == "component-1" and target.variant == variant
         assert c.session.output_variant == output and ui.board.current == native_variant
-        assert c.session.adapter.snapshot().source_token == before
+        assert c.session.read().source_token == before
         assert ui.dialog._part_selector is None
 
     window_ui.run(check)

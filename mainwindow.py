@@ -231,12 +231,6 @@ def _read_impedance_for_generation(
                 continue
 
 
-def _board_has_variants(board: Any) -> bool:
-    """Detect native variants independently of catalog or project initialization."""
-    variant_names = getattr(board, "GetVariantNamesForUI", None)
-    return callable(variant_names) and len(tuple(variant_names())) > 1
-
-
 class _LegacyMigrationAuditError(OSError):
     """A pending startup observation must remain available for a write retry."""
 
@@ -334,7 +328,7 @@ class JLCPCBTools(wx.Frame):
                 "the JLCPCB plugin."
             )
         # Catalog recovery must retain the table mode chosen at startup.
-        self._variant_mode = _board_has_variants(board)
+        self._variant_mode = self.session.backend.info().has_variants
         while not wx.GetApp():
             time.sleep(1)
         wx.Frame.__init__(
@@ -1039,11 +1033,11 @@ class JLCPCBTools(wx.Frame):
     def _check_variants(self) -> None:
         """Refuse a board that gained design variants since the window opened without them.
 
-        The session's guard, until the backend can say whether the board has
-        design variants.
+        The session's guard.
         """
-        if not getattr(self, "_variant_mode", False) and _board_has_variants(
-            self.pcbnew.GetBoard()
+        if (
+            not getattr(self, "_variant_mode", False)
+            and self.session.backend.info().has_variants
         ):
             raise BoardChanged(
                 "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
@@ -1476,11 +1470,7 @@ class JLCPCBTools(wx.Frame):
         try:
             if getattr(self, "fabrication", None) is None:
                 self.init_fabrication()
-            board = self._legacy_board()
-            if not self._variant_mode and _board_has_variants(board):
-                raise ValueError(
-                    "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
-                )
+            self.session.check_board()
             self.assembly_lookup.invalidate()
             if self._variant_mode:
                 from .variant.store import VariantStore
@@ -1488,7 +1478,7 @@ class JLCPCBTools(wx.Frame):
                 self.store = VariantStore(
                     self,
                     self.project_path,
-                    board,
+                    self.session.backend,
                     assembly_metadata=self._assembly_metadata_cache(),
                 )
             else:

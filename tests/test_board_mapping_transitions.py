@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from .variant_data_support import SavedNativeBoard, _native_session
-from .variant_native_support import Footprint, native
+from .variant_native_support import Footprint, assembly
 from .wx_harness import load_siblings, package_stubs, wx_stubs
 
 
@@ -105,14 +105,14 @@ def test_default_assignment_survives_removing_all_named_variants(
     _, session, cache, _, _ = _native_session(tmp_path, board=board)
     session.apply(
         (
-            native.VariantEdit(
+            assembly.VariantEdit(
                 session.snapshot.target("component-1", "A"), (("lcsc", "C900"),)
             ),
         )
     )
     session.apply(
         (
-            native.VariantEdit(
+            assembly.VariantEdit(
                 session.snapshot.target("component-1", ""), (("lcsc", edited),)
             ),
         )

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from .variant_data_support import _native_session
-from .variant_native_support import KICAD_FP_DNP, native
+from .variant_native_support import KICAD_FP_DNP, assembly
 
 
 @pytest.mark.parametrize("field", ["bom", "pos", "pop", "lcsc"])
@@ -28,15 +28,15 @@ def test_external_edits_reject_captured_operations_and_refresh_native_rows(
         "lcsc": lambda: variant.SetFieldValue("LCSC", "C900"),
     }
     setters[field]()
-    external = adapter.snapshot()
+    external = session.read()
     if operation == "edit":
-        with pytest.raises(native.StaleVariantTarget, match="source changed"):
-            session.apply((native.VariantEdit(target, (("lcsc", "C777"),)),))
+        with pytest.raises(assembly.StaleVariantTarget, match="source changed"):
+            session.apply((assembly.VariantEdit(target, (("lcsc", "C777"),)),))
     else:
         with pytest.raises(module.VariantSessionError, match="changed during"):
             session.validate_generation()
         session.end_generation()
-    assert adapter.snapshot().components == external.components
+    assert session.read().components == external.components
     session.refresh()
     row = store.assembly_rows(session.snapshot, "A")[0]
     expected = dict(captured)
