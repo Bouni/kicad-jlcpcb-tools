@@ -213,6 +213,12 @@ def next_release(
         and version_key(tag)[:2] == (today.year, today.month)
     ]
     tag = f"{today.year:04d}.{today.month:02d}.{max(numbers, default=0) + 1:02d}"
+    if release is not None and version_key(tag) <= version_key(release):
+        raise ReleaseError(
+            f"{tag} would sort below {release}, the newest release, so stable users "
+            f"would not be offered it. Check that {release} is the version it "
+            "should be."
+        )
     check_release(tag, range_, nightlies)
     return tag
 
@@ -252,25 +258,46 @@ def next_nightly(
     return tag
 
 
-def published_nightlies() -> list[tuple[str, KicadRange]]:
-    """Return the development versions the plugin manager lists now, with their KiCad versions."""
+def published_versions() -> list[dict]:
+    """Return this plugin's entries in the plugin manager's feed now."""
     try:
         with urllib.request.urlopen(FEED, timeout=30) as response:
             feed = json.load(response)
     except (OSError, ValueError) as error:
         raise ReleaseError(f"Cannot read {FEED}: {error}") from error
     return [
-        (
-            version["version"],
-            KicadRange(
-                version["kicad_version"], version.get("kicad_version_max") or None
-            ),
-        )
+        version
         for package in feed["packages"]
         if package["identifier"] == PACKAGE
         for version in package["versions"]
-        if version["status"] == "development"
     ]
+
+
+def nightlies_in(entries: list[dict]) -> list[tuple[str, KicadRange]]:
+    """Return the development versions among feed entries, with their KiCad versions."""
+    return [
+        (
+            entry["version"],
+            KicadRange(entry["kicad_version"], entry.get("kicad_version_max") or None),
+        )
+        for entry in entries
+        if entry["status"] == "development"
+    ]
+
+
+def check_unlisted(version: str, entries: list[dict]) -> None:
+    """Refuse to package a version the plugin manager lists already.
+
+    A new archive differs from the published one (it records when its files
+    were checked out) but replaces it at the same download URL, so KiCad would
+    refuse installs on the checksum until the rebuild, or for good if it fails.
+    A listed version needs nothing more.
+    """
+    if any(entry["version"] == version for entry in entries):
+        raise ReleaseError(
+            f"{version} is in the plugin manager already. Packaging it again would "
+            "replace its zip and break installs on the checksum."
+        )
 
 
 def git_tags() -> list[str]:
@@ -351,15 +378,17 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         if args.command == "info":
             version, status = pcm_version(args.tag)
+            entries = published_versions()
+            check_unlisted(version, entries)
             if status == "stable":
-                check_release(version, git_kicad_range(args.tag), published_nightlies())
+                check_release(version, git_kicad_range(args.tag), nightlies_in(entries))
             lines = [f"version={version}", f"status={status}"]
         elif args.command == "next-release":
             lines = [
                 next_release(
                     args.nightly,
                     tags,
-                    published_nightlies(),
+                    nightlies_in(published_versions()),
                     today,
                     lambda tag, ancestor: git_descends(
                         f"refs/tags/{tag}", f"refs/tags/{ancestor}"

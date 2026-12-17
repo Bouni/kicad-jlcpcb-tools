@@ -601,6 +601,7 @@ two-part versions belong to nightlies:
 1. The plugin should now be visible to users via the plugin manager.
 
 If a step fails, for example because the token has expired, run 'KiCAD PCM packaging' again from the Actions tab with
-the tag once the cause is fixed. Tags from before nightly builds cannot be packaged this way, because their commits
-lack scripts/release_versions.py: run 'Rebuild repository' in bouni-kicad-repository by hand with the values of the
-release's zip instead.
+the tag once the cause is fixed. It refuses a tag the plugin manager already lists: a new zip would replace the
+published one at the same URL, and installs would fail on the checksum. Tags from before nightly builds cannot be
+packaged this way, because their commits lack scripts/release_versions.py: run 'Rebuild repository' in
+bouni-kicad-repository by hand with the values of the release's zip instead.

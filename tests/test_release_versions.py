@@ -209,6 +209,13 @@ def test_next_release_refuses_the_newest_nightly():
         _next_release("nightly-2026-12-16", tags)
 
 
+def test_next_release_refuses_a_tag_that_sorts_below_the_newest_release():
+    """A mistyped hand release such as 2027.01.01 in December would hide December's releases."""
+    tags = ["2027.01.01", "nightly-2026-12-14", "nightly-2026-12-16"]
+    with pytest.raises(rv.ReleaseError, match="2026.12.01 would sort below 2027.01.01"):
+        _next_release("nightly-2026-12-14", tags)
+
+
 def test_next_release_needs_a_newer_nightly_in_the_plugin_manager():
     """A newer tag whose build never reached the plugin manager gave nightly users nothing."""
     tags = ["nightly-2026-12-14", "nightly-2026-12-15", "nightly-2026-12-16"]
@@ -347,8 +354,8 @@ def test_next_nightly_skips_an_older_commit():
         rv.next_nightly("old", _NIGHTLIES, "aaa", False, True, date(2026, 12, 16))
 
 
-def test_published_nightlies_reads_this_plugins_development_versions(monkeypatch):
-    """Only this plugin's development entries count, as the plugin manager lists them."""
+def test_published_versions_reads_this_plugins_entries(monkeypatch):
+    """Only this plugin's entries are read, and only its development ones are nightlies."""
     feed = {
         "packages": [
             {
@@ -389,13 +396,19 @@ def test_published_nightlies_reads_this_plugins_development_versions(monkeypatch
         "urlopen",
         lambda url, timeout: io.BytesIO(json.dumps(feed).encode()),
     )
-    assert rv.published_nightlies() == [
+    entries = rv.published_versions()
+    assert [entry["version"] for entry in entries] == [
+        "2026.12.10",
+        "2026.1215",
+        "2026.1216",
+    ]
+    assert rv.nightlies_in(entries) == [
         ("2026.1215", _KICAD),
         ("2026.1216", rv.KicadRange("8.0", None)),
     ]
 
 
-def test_published_nightlies_reports_an_unreadable_feed(monkeypatch):
+def test_published_versions_reports_an_unreadable_feed(monkeypatch):
     """No feed, no release: the check cannot be skipped."""
 
     def refuse(url, timeout):
@@ -403,7 +416,7 @@ def test_published_nightlies_reports_an_unreadable_feed(monkeypatch):
 
     monkeypatch.setattr(rv.urllib.request, "urlopen", refuse)
     with pytest.raises(rv.ReleaseError, match="Cannot read"):
-        rv.published_nightlies()
+        rv.published_versions()
 
 
 def test_git_lookups_read_a_real_repository(tmp_path, monkeypatch):
@@ -478,19 +491,42 @@ def test_main_reports_no_nightly_as_a_notice(monkeypatch, capsys):
     assert captured.err.startswith("::notice::bbb predates nightly builds")
 
 
+def _feed(*versions, status="development"):
+    """Feed entries for this plugin, all for KiCad 7 to 10."""
+    return [
+        {
+            "version": version,
+            "status": status,
+            "kicad_version": "7.0",
+            "kicad_version_max": "10.0",
+        }
+        for version in versions
+    ]
+
+
 def test_main_prints_output_lines(monkeypatch, capsys):
-    """The info command prints lines for GITHUB_OUTPUT; a nightly needs no feed."""
+    """The info command prints lines for GITHUB_OUTPUT."""
     monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2026-12-16"])
-    monkeypatch.setattr(rv, "published_nightlies", lambda: pytest.fail("no feed"))
+    monkeypatch.setattr(rv, "published_versions", lambda: _feed("2026.1215"))
     assert rv.main(["info", "nightly-2026-12-16"]) == 0
     assert capsys.readouterr().out == "version=2026.1216\nstatus=development\n"
+
+
+def test_main_refuses_to_package_a_listed_version_again(monkeypatch, capsys):
+    """A second zip would replace the listed one under its checksum."""
+    monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2026-12-16"])
+    monkeypatch.setattr(rv, "published_versions", lambda: _feed("2026.1216"))
+    assert rv.main(["info", "nightly-2026-12-16"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("::error::2026.1216 is in the plugin manager")
 
 
 def test_main_checks_a_release_against_the_published_nightlies(monkeypatch, capsys):
     """A release is checked against the feed, not against tags."""
     monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2027-01-01"])
     monkeypatch.setattr(rv, "git_kicad_range", lambda tag: _KICAD)
-    monkeypatch.setattr(rv, "published_nightlies", lambda: _published("2026.1231"))
+    monkeypatch.setattr(rv, "published_versions", lambda: _feed("2026.1231"))
     assert rv.main(["info", "2027.01.01"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -522,7 +558,9 @@ def test_main_releases_a_nightly_that_follows_the_newest_release(monkeypatch, ca
     )
     monkeypatch.setattr(rv, "git_descends", descends)
     monkeypatch.setattr(rv, "git_kicad_range", lambda tag: _KICAD)
-    monkeypatch.setattr(rv, "published_nightlies", lambda: _DECEMBER)
+    monkeypatch.setattr(
+        rv, "published_versions", lambda: _feed("2026.1214", "2026.1216")
+    )
     monkeypatch.setattr(rv, "datetime", _December18)
     assert rv.main(["next-release", "nightly-2026-12-14"]) == 0
     assert capsys.readouterr().out == "2026.12.02\n"
