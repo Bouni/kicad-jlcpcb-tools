@@ -100,14 +100,24 @@ _PASSIVE_CLASSES = {
     ("Resistors", "Chip Resistor - Surface Mount"): RESISTANCE,
     ("Resistors", "Through Hole Resistors"): RESISTANCE,
     ("Resistors", "Current Sense Resistors / Shunt Resistors"): RESISTANCE,
+    ("Resistors", "Current Sense Resistors/Shunt Resistors"): RESISTANCE,
     ("Capacitors", "Multilayer Ceramic Capacitors MLCC - SMD/SMT"): CAPACITANCE,
     ("Capacitors", "Multilayer Ceramic Capacitors MLCC - Leaded"): CAPACITANCE,
     ("Capacitors", "Aluminum Electrolytic Capacitors - SMD"): CAPACITANCE,
     ("Capacitors", "Aluminum Electrolytic Capacitors - Leaded"): CAPACITANCE,
     ("Capacitors", "Tantalum Capacitors"): CAPACITANCE,
+    ("Capacitors", "Film Capacitors"): CAPACITANCE,
+    ("Capacitors", "Polypropylene Film Capacitors (CBB)"): CAPACITANCE,
+    ("Capacitors", "Through Hole Ceramic Capacitors"): CAPACITANCE,
+    ("Capacitors", "Hybrid Aluminum Electrolytic Capacitors"): CAPACITANCE,
+    ("Capacitors", "Polymer Aluminum Capacitors"): CAPACITANCE,
     ("Inductors, Coils, Chokes", "Inductors (SMD)"): INDUCTANCE,
     ("Inductors, Coils, Chokes", "Power Inductors"): INDUCTANCE,
     ("Inductors, Coils, Chokes", "Molding Power Inductors"): INDUCTANCE,
+    (
+        "Inductors, Coils, Chokes",
+        "Color Ring Inductors / Through Hole Inductors",
+    ): INDUCTANCE,
 }
 
 

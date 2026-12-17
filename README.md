@@ -373,6 +373,11 @@ a resistor assigned a capacitor. Zero-ohm resistors used as jumpers in other
 positions are exempt from this type check. A zero-ohm part assigned to a 10 kΩ
 resistor still triggers the value warning.
 
+Supported parts include film, through-hole ceramic, hybrid and polymer
+capacitors, color-ring inductors and current-sense resistors. Only the
+nominal value is compared, even when a description also lists voltage,
+current or series resistance.
+
 The comparison uses the current BOM and catalog even on the first export.
 It recognizes equivalent values such as `4K7` and `4.7kΩ`. Assigned passives
 with missing or ambiguous data are listed as unchecked in the log and in the

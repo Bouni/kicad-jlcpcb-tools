@@ -113,6 +113,83 @@ def test_passive_review_requires_one_comparable_nominal(
     assert review.needs_review(findings) == (expected == "WARNING")
 
 
+@pytest.mark.parametrize(
+    ("category", "subcategory", "ref", "description", "value", "other"),
+    [
+        ("Capacitors", "Film Capacitors", "C1", "100V 100nF ±5%", "0.1u", "1u"),
+        (
+            "Capacitors",
+            "Polypropylene Film Capacitors (CBB)",
+            "C1",
+            "10nF 630V",
+            "10n",
+            "1n",
+        ),
+        (
+            "Capacitors",
+            "Through Hole Ceramic Capacitors",
+            "C1",
+            "1kV 1nF 5mm",
+            "1000p",
+            "10n",
+        ),
+        (
+            "Capacitors",
+            "Hybrid Aluminum Electrolytic Capacitors",
+            "C1",
+            "22uF 50V 80mΩ",
+            "22u",
+            "47u",
+        ),
+        (
+            "Capacitors",
+            "Polymer Aluminum Capacitors",
+            "C1",
+            "16mΩ@100kHz 820uF",
+            "820u",
+            "330u",
+        ),
+        (
+            "Inductors, Coils, Chokes",
+            "Color Ring Inductors / Through Hole Inductors",
+            "L1",
+            "1.8Ω 100uH 4.8MHz",
+            "0.1mH",
+            "1mH",
+        ),
+        (
+            "Resistors",
+            "Current Sense Resistors/Shunt Resistors",
+            "R1",
+            "1W 25mΩ ±1%",
+            "0.025Ω",
+            "25Ω",
+        ),
+    ],
+)
+def test_additional_fixed_passives_check_the_primary_value(
+    review: ModuleType,
+    category: str,
+    subcategory: str,
+    ref: str,
+    description: str,
+    value: str,
+    other: str,
+) -> None:
+    """Distinguish the nominal value from other ratings on the same part."""
+    part = {
+        "category": category,
+        "subcategory": subcategory,
+        "description": description,
+    }
+    group = BomGroup(value, (ref,), "test", "C100")
+    assert review.passive_value_findings([group], lambda _: part) == []
+    changed = group._replace(comment=other)
+    (warning,) = review.passive_value_findings([changed], lambda _: part)
+    assert warning.severity == review.Severity.WARNING
+    assert warning.check == "Part values"
+
+
 def test_type_warning_names_only_conflicting_references(review: ModuleType) -> None:
     """Sharing a BOM row must not implicate the matching capacitor or an IC."""
     group = BomGroup("100n", ("C1", "R5", "U1", "L2"), "0603", "C14663")
