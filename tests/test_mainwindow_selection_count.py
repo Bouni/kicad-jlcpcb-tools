@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from .wx_harness import load_mainwindow, load_siblings, wx_stubs
+from .wx_harness import attach_session, load_mainwindow, load_siblings, wx_stubs
 
 with load_siblings("_selection_count_board", ("kicad_backend.fake",), {}) as _loaded:
     fake = _loaded["kicad_backend.fake"]
@@ -106,7 +106,7 @@ def _item_array(monkeypatch):
 
 
 def _window(rows=10, alike_rows=()):
-    window = object.__new__(JLCPCBTools)
+    window = attach_session(object.__new__(JLCPCBTools))
     window.footprint_list = _List(rows)
     window.selection_count_label = _Label()
     window.logger = MagicMock()
@@ -114,7 +114,7 @@ def _window(rows=10, alike_rows=()):
     window.select_alike_in_progress = False
     window.right_toolbar = MagicMock()
     window.pcbnew = MagicMock()
-    window.backend = fake.FakeBackend()
+    window.session.backend = fake.FakeBackend()
     window.partlist_data_model = MagicMock()
     window.partlist_data_model.select_alike.return_value = [
         window.footprint_list.items[row] for row in alike_rows
