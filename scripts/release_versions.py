@@ -297,6 +297,14 @@ def check_unlisted(version: str, entries: list[dict]) -> None:
             f"{version} is in the plugin manager already, so there is nothing to "
             "publish."
         )
+    # KiCad compares versions by number, so 2026.12.010 is 2026.12.10 to it,
+    # and users who have that would never be offered this build.
+    for entry in entries:
+        if version_key(entry["version"]) == version_key(version):
+            raise ReleaseError(
+                f"KiCad reads {version} as {entry['version']}, which the plugin "
+                "manager lists already. Publish this build under a new version."
+            )
 
 
 def git_tags() -> list[str]:

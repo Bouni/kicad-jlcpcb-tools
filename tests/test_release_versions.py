@@ -522,6 +522,13 @@ def test_main_refuses_to_package_a_listed_version_again(monkeypatch, capsys):
     assert captured.err.startswith("::error::2026.1216 is in the plugin manager")
 
 
+def test_check_unlisted_compares_versions_as_kicad_does():
+    """2026.12.010 is 2026.12.10 to KiCad, so its users would not be offered it."""
+    with pytest.raises(rv.ReleaseError, match="KiCad reads 2026.12.010 as 2026.12.10"):
+        rv.check_unlisted("2026.12.010", _feed("2026.12.10", status="stable"))
+    rv.check_unlisted("2026.12.11", _feed("2026.12.10", status="stable"))
+
+
 def test_main_checks_a_release_against_the_published_nightlies(monkeypatch, capsys):
     """A release is checked against the feed, not against tags."""
     monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2027-01-01"])
