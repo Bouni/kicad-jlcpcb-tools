@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 import re
+from typing import Optional
 
 import pytest
 
@@ -56,39 +57,45 @@ def _import_functions(tree: ast.AST) -> set[str]:
     return names
 
 
-def imports_by_name(source: str, module: str = "pcbnew") -> int:
-    """Count ``import_module``/``__import__`` calls naming a module or a submodule.
+def _named_import(node: ast.AST, functions: set[str]) -> Optional[str]:  # noqa: UP045
+    """Return the module a call to ``import_module``/``__import__`` names literally.
 
     The module name may be passed by position or as ``name=``, and the
     function called by another name it was imported as.
     """
-    count = 0
+    if not isinstance(node, ast.Call):
+        return None
+    function = node.func
+    name = (
+        function.id
+        if isinstance(function, ast.Name)
+        else function.attr
+        if isinstance(function, ast.Attribute)
+        else ""
+    )
+    argument = (
+        node.args[0]
+        if node.args
+        else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+    )
+    if (
+        name in functions
+        and isinstance(argument, ast.Constant)
+        and isinstance(argument.value, str)
+    ):
+        return argument.value
+    return None
+
+
+def imports_by_name(source: str, module: str = "pcbnew") -> int:
+    """Count ``import_module``/``__import__`` calls naming a module or a submodule."""
     tree = ast.parse(source)
     functions = _import_functions(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        function = node.func
-        name = (
-            function.id
-            if isinstance(function, ast.Name)
-            else function.attr
-            if isinstance(function, ast.Attribute)
-            else ""
-        )
-        argument = (
-            node.args[0]
-            if node.args
-            else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
-        )
-        if (
-            name in functions
-            and isinstance(argument, ast.Constant)
-            and isinstance(argument.value, str)
-            and _names(argument.value, module)
-        ):
-            count += 1
-    return count
+    return sum(
+        1
+        for node in ast.walk(tree)
+        if (name := _named_import(node, functions)) is not None and _names(name, module)
+    )
 
 
 def import_statements(source: str, module: str = "pcbnew") -> int:
@@ -114,16 +121,28 @@ def relative_imports(source: str, package: str) -> set[str]:
     """Return the plugin modules a module of ``package`` imports relatively.
 
     Imports at any depth count, inside a function too. Each name a ``from``
-    import takes may be a module itself, so it is listed as well.
+    import takes may be a module itself, so it is listed as well. So does a
+    module loaded by a relative name, such as
+    ``import_module("..helper", package=__package__)``; its package is taken
+    to be the module's own.
     """
+    parts = package.split(".") if package else []
+
+    def resolve(level: int, module: Optional[str]) -> list[str]:  # noqa: UP045
+        base = parts[: len(parts) - level + 1]
+        return [*base, *(module.split(".") if module else [])]
+
+    tree = ast.parse(source)
+    functions = _import_functions(tree)
     found = set()
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.level:
-            parts = package.split(".") if package else []
-            base = parts[: len(parts) - node.level + 1]
-            target = [*base, *(node.module.split(".") if node.module else [])]
+            target = resolve(node.level, node.module)
             found.add(".".join(target))
             found.update(".".join([*target, alias.name]) for alias in node.names)
+        elif (name := _named_import(node, functions)) and name.startswith("."):
+            module = name.lstrip(".")
+            found.add(".".join(resolve(len(name) - len(module), module)))
     return found - {""}
 
 
@@ -385,13 +404,50 @@ def test_the_walk_counts_the_packages_above_each_module(tmp_path: Path) -> None:
         ("from .. import lcsc", "app", {"lcsc"}),
         ("from ...records import x", "kicad_backend.swig", {"records", "records.x"}),
         ("import wx\nfrom wx import adv", "app", set()),
+        (
+            'importlib.import_module("..helper", package=__package__)',
+            "app",
+            {"helper"},
+        ),
+        (
+            'from importlib import import_module as load\nload(".notify", __package__)',
+            "app",
+            {"app.notify"},
+        ),
+        ('importlib.import_module("wx.lib")', "app", set()),
     ],
 )
 def test_relative_imports_are_followed_from_any_depth(
     source: str, package: str, modules: set[str]
 ) -> None:
-    """A relative import names a plugin module, wherever the statement is."""
+    """A relative import names a plugin module, wherever it is, by statement or call."""
     assert relative_imports(source, package) == modules
+
+
+def test_the_walk_follows_a_helper_loaded_by_a_relative_name(tmp_path: Path) -> None:
+    """A helper the layer loads by name is reached, and its own wx counts."""
+    for relative, source in {
+        "app/__init__.py": "",
+        "app/view.py": (
+            "import importlib\n\n"
+            'helper = importlib.import_module("..helper", package=__package__)\n'
+        ),
+        "helper.py": "import wx\n",
+    }.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    reached = _reached({"app.view"}, tmp_path)
+
+    assert reached == {"app", "app.view", "helper"}
+    assert {
+        name
+        for name in reached
+        if import_statements(
+            _module_path(name, tmp_path).read_text(encoding="utf-8"), "wx"
+        )
+    } == {"helper"}
 
 
 @pytest.mark.parametrize(
