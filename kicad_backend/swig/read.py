@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 import hashlib
 from inspect import getattr_static
-from typing import Any
+from typing import Any, Optional
 
 from .. import BoardChanged
 from ..records import (
@@ -93,16 +93,28 @@ def _xy(point: Any) -> tuple[int, int]:
     return int(point.x), int(point.y)
 
 
-def _pad(pad: Any) -> PadRecord:
-    """Read one pad as KiCad has it on the board."""
+def _pad(pad: Any, side_copper: Optional[int]) -> PadRecord:  # noqa: UP045
+    """Read one pad as KiCad has it on the board.
+
+    Where pads have padstacks, the size and shape are the land on
+    ``side_copper``, the copper layer of the footprint's own side. Without a
+    layer KiCad's bindings read front copper, and flipping a footprint to the
+    back swaps its front and back lands, so a pad whose lands differ would
+    read differently on each side. ``None`` reads a KiCad whose pads have one
+    land.
+    """
+    if side_copper is None:
+        size, shape = pad.GetSize(), pad.GetShape()
+    else:
+        size, shape = pad.GetSize(side_copper), pad.GetShape(side_copper)
     return PadRecord(
         _PAD_KINDS[int(pad.GetAttribute())],
         bool(pad.HasHole()),
         str(pad.GetNumber()),
         _xy(pad.GetPosition()),
-        _xy(pad.GetSize()),
+        _xy(size),
         float(pad.GetOrientation().AsDegrees()),
-        _pad_shape(int(pad.GetShape())),
+        _pad_shape(int(shape)),
         str(pad.GetPinFunction()),
         bool(pad.IsOnCopperLayer()),
     )
@@ -232,6 +244,8 @@ def _component(
     """Read one footprint with its Default state."""
     state = read_state(footprint, dialect)
     uuid, footprint_lib_id, schematic_path, side = _identity(footprint)
+    # A footprint's layer is its side's copper, F.Cu or B.Cu.
+    side_copper = int(footprint.GetLayer()) if dialect.padstacks else None
     return ComponentRecord(
         uuid,
         str(footprint.GetReference()),
@@ -240,7 +254,7 @@ def _component(
         side,
         _xy(footprint.GetPosition()),
         float(footprint.GetOrientation().AsDegrees()),
-        tuple(_pad(pad) for pad in footprint.Pads()),
+        tuple(_pad(pad, side_copper) for pad in footprint.Pads()),
         _courtyard(footprint, courtyard_layers, dialect.footprint_shape_class),
         {"": state},
     )

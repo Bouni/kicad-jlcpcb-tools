@@ -27,6 +27,8 @@ class Dialect:
       built-in ones sorted by name, rather than in the order they were added.
     - ``footprint_shape_class``: the class name (``GetClass``) a line, arc,
       circle, rectangle or polygon drawn in a footprint reports.
+    - ``padstacks``: whether a pad can have a land of its own on each copper
+      layer, so that its size and shape are read on a named layer.
     """
 
     major: int
@@ -36,6 +38,7 @@ class Dialect:
     shows_fields: bool
     sorts_fields: bool
     footprint_shape_class: str
+    padstacks: bool
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read every field of a footprint in KiCad's order, with its visibility.

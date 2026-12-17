@@ -211,6 +211,36 @@ def test_the_soldered_pads_are_the_copper_pads_that_are_not_holes():
     ]
 
 
+PADSTACK_TEXT = """(kicad_pcb (footprint "Lib:J" (layer "{layer}") (at 10 20)
+  (property "Reference" "J1")
+  (pad "1" thru_hole circle (at 0 0 180) (size 2 2) (drill 0.8) (layers "*.Cu" "*.Mask")
+    (padstack (mode front_inner_back)
+      (layer "Inner" (shape circle) (size 0 0))
+      (layer "B.Cu" (shape rect) (size 1 1))))
+  (pad "2" thru_hole oval (at 2.54 0) (size 1.5 1.5) (drill 0.8) (layers "*.Cu" "*.Mask"))
+))"""
+
+
+@pytest.mark.parametrize(
+    ("layer", "lands"),
+    [
+        ("F.Cu", [("1", 2.0, 2.0, "circle"), ("2", 1.5, 1.5, "oval")]),
+        ("B.Cu", [("1", 1.0, 1.0, "rect"), ("2", 1.5, 1.5, "oval")]),
+    ],
+)
+def test_a_pad_reads_the_land_on_its_footprints_own_side(layer, lands):
+    """A padstack's land on the footprint's side's copper is read, as the live reader reads it.
+
+    KiCad writes the front land as the pad's own shape and size, and the back
+    land under (padstack ...); flipping a footprint swaps the two, so a back-side
+    footprint's own land is the B.Cu one. A pad with no padstack has one land.
+    """
+    (footprint,) = parse_kicad_pcb_text(PADSTACK_TEXT.format(layer=layer))
+    assert [
+        (p.number, p.width, p.height, p.shape) for p in footprint_pads(footprint)
+    ] == lands
+
+
 COURTYARD_TEXT = """(kicad_pcb (footprint "Lib:Part" (layer "F.Cu") (at 10 20 90)
   (property "Reference" "C9")
   (fp_line (start -1 -2) (end 1 -2) (layer "F.CrtYd"))

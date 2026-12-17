@@ -115,6 +115,16 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
     drawn = getattr(pcbnew, "FP_SHAPE", None) or pcbnew.PCB_SHAPE
     shape_class = str(drawn(pcbnew.FOOTPRINT(pcbnew.BOARD())).GetClass())
 
+    # Where pads have padstacks, a pad's size is read on a named copper layer;
+    # before them, GetSize takes no layer.
+    pad = pcbnew.PAD(pcbnew.FOOTPRINT(pcbnew.BOARD()))
+    try:
+        pad.GetSize(pcbnew.B_Cu)
+    except TypeError:
+        padstacks = False
+    else:
+        padstacks = True
+
     return {
         "major": int(str(pcbnew.Version()).split(".", 1)[0]),
         "builtin_fields": builtin,
@@ -123,6 +133,7 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         "shows_fields": shows_fields,
         "sorts_fields": added == ["Alpha", "Zeta"],
         "footprint_shape_class": shape_class,
+        "padstacks": padstacks,
     }
 
 

@@ -13,3 +13,4 @@ class KiCad8(Dialect):
     shows_fields = True
     sorts_fields = False
     footprint_shape_class = "PCB_SHAPE"
+    padstacks = False

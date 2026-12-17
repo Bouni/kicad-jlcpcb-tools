@@ -46,10 +46,13 @@ class PadRecord:
     has_hole: bool
     number: str  # "" for an unnumbered pad
     position_nm: tuple[int, int]  # the pad's centre
-    size_nm: tuple[int, int]  # its own width and height, before its angle
+    # its own width and height, before its angle; where its lands differ by
+    # layer, the land on the copper of the footprint's own side
+    size_nm: tuple[int, int]
     orientation_deg: float  # its angle on the board
     # "circle" | "rect" | "oval" | "trapezoid" | "roundrect" | "chamfered_rect"
-    # | "custom"; a custom pad's size is only its anchor's
+    # | "custom", on the same land as the size; a custom pad's size is only its
+    # anchor's
     shape: str
     pin_function: str  # the schematic pin's name KiCad stored, "" for none
     on_copper: bool  # False for an aperture on no copper layer, such as paste only

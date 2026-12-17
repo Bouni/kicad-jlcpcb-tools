@@ -60,7 +60,12 @@ class Field:
 
 
 class Pad:
-    """A pad by number and kind, where it is on the board, its size, shape and pin."""
+    """A pad by number and kind, where it is on the board, its size, shape and pin.
+
+    ``lands`` gives a padstack's size and shape by copper layer ID. A read with
+    no layer, or on a layer ``lands`` does not hold, gives the pad's own
+    ``size`` and ``shape``.
+    """
 
     def __init__(
         self,
@@ -73,10 +78,12 @@ class Pad:
         shape: str = "rect",
         pin_function: str = "",
         on_copper: bool = True,
+        lands: Optional[Mapping[int, tuple[tuple[int, int], str]]] = None,  # noqa: UP045
     ) -> None:
         self.number, self.kind = number, kind
         self.position, self.size, self.orientation = position, size, orientation
         self.shape, self.pin_function, self.on_copper = shape, pin_function, on_copper
+        self.lands = dict(lands or {})
 
     def GetAttribute(self) -> int:
         """Return KiCad's PAD_ATTRIB value."""
@@ -94,17 +101,21 @@ class Pad:
         """Return the pad's centre on the board."""
         return point(*self.position)
 
-    def GetSize(self) -> SimpleNamespace:
-        """Return the pad's width and height."""
-        return point(*self.size)
+    def _land(self, layer: int = -1) -> tuple[tuple[int, int], str]:
+        """Return the size and shape on a copper layer."""
+        return self.lands.get(layer, (self.size, self.shape))
+
+    def GetSize(self, *layer: int) -> SimpleNamespace:
+        """Return the pad's width and height, on the copper layer given."""
+        return point(*self._land(*layer)[0])
 
     def GetOrientation(self) -> SimpleNamespace:
         """Return the pad's angle on the board."""
         return SimpleNamespace(AsDegrees=lambda: self.orientation)
 
-    def GetShape(self) -> int:
-        """Return KiCad's PAD_SHAPE value."""
-        return PAD_SHAPES[self.shape]
+    def GetShape(self, *layer: int) -> int:
+        """Return KiCad's PAD_SHAPE value, on the copper layer given."""
+        return PAD_SHAPES[self._land(*layer)[1]]
 
     def GetPinFunction(self) -> str:
         """Return the schematic pin's name."""
