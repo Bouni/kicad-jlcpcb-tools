@@ -39,8 +39,8 @@ class GenerationFootprint(storage.Footprint):
 class GenerationBoard(storage.Board):
     """Expose read-only placement and zone inputs without a saved native board."""
 
-    def __init__(self, path: Path) -> None:
-        super().__init__([GenerationFootprint()])
+    def __init__(self, path: Path, value: str = "10k") -> None:
+        super().__init__([GenerationFootprint(value=value)])
         self.path = path
 
     def GetFileName(self) -> str:
@@ -113,7 +113,7 @@ def generation_window(
     make_window: Callable[..., Any],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> Iterator[Callable[[str], SimpleNamespace]]:
+) -> Iterator[Callable[..., SimpleNamespace]]:
     """Combine real storage and Fabrication with stateful GUI and KiCad boundaries."""
     library_module = sys.modules[mainwindow.Library.__module__]
     monkeypatch.setattr(
@@ -191,7 +191,7 @@ def generation_window(
     monkeypatch.setattr(mainwindow.wx, "MessageBox", message_box, raising=False)
     with stock_modules() as models:
 
-        def create(failure: str = "healthy") -> SimpleNamespace:
+        def create(failure: str = "healthy", *, value: str = "10k") -> SimpleNamespace:
             """Open saved catalog state through the real startup methods."""
             directory = tmp_path / "catalog"
             config = library_module.LIBRARY_CONFIGS[library_module.DEFAULT_LIBRARY]
@@ -211,7 +211,7 @@ def generation_window(
                     output = tmp_path / "jlcpcb"
                     output.mkdir()
                     (output / failure).write_text("A file blocks the output directory")
-            board = GenerationBoard(tmp_path / "board.kicad_pcb")
+            board = GenerationBoard(tmp_path / "board.kicad_pcb", value)
             window = make_window(
                 settings={
                     "library": {"data_path": str(directory)},
@@ -296,7 +296,9 @@ def assert_ready(context: SimpleNamespace) -> None:
     assert window.pcbnew.GetBoard().FindFootprintByReference("R1").field.text == "C100"
 
 
-def assert_generate_reaches_review(context: SimpleNamespace) -> None:
+def assert_generate_reaches_review(
+    context: SimpleNamespace, *, unchecked: bool = False
+) -> None:
     """Run real generation preflight and verify placements before the deliberate stop."""
     window = context.window
     generation_count = window.store.get_generation_count()
@@ -307,7 +309,14 @@ def assert_generate_reaches_review(context: SimpleNamespace) -> None:
     ]
     assert context.consistency_checks == [{}]
     assert context.zone_checks == [[]]
-    window.review_generation_findings.assert_called_once_with([])
+    if unchecked:
+        window.review_generation_findings.assert_called_once()
+        (finding,) = window.review_generation_findings.call_args.args[0]
+        assert finding.severity.name == "INFO"
+        assert finding.references == ("R1",)
+        assert "Unchecked" in finding.title
+    else:
+        window.review_generation_findings.assert_called_once_with([])
     assert window.store.get_generation_count() == generation_count
     for pattern in ("*.csv", "*.zip", "*.gbr", "*.drl", "*.kicad_pcb"):
         assert not list(context.project.rglob(pattern))
@@ -453,7 +462,18 @@ def test_settings_recovery_to_unfetched_catalog_preserves_generation(
     assert getattr(window, "fabrication", None) is not None
     assert_ready(context)
     assert len(context.constructors) == 1
-    assert_generate_reaches_review(context)
+    assert_generate_reaches_review(context, unchecked=True)
+
+
+def test_uncached_incomplete_catalog_record_does_not_block_generation(
+    generation_window: Callable[[str], SimpleNamespace],
+) -> None:
+    """A first lookup during review must not try to render missing catalog text."""
+    context = generation_window("healthy")
+    with closing(sqlite3.connect(context.path)) as database, database:
+        database.execute('UPDATE parts SET "Description" = NULL')
+    context.window._invalidate_catalog_details()
+    assert_generate_reaches_review(context, unchecked=True)
 
 
 def test_population_read_failure_survives_recovery_until_storage_retry_succeeds(

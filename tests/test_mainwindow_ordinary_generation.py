@@ -41,6 +41,50 @@ def read_rows(path: str) -> list[dict[str, str]]:
         return list(csv.DictReader(stream))
 
 
+def test_first_export_checks_a_lone_resistor_against_the_catalog(
+    generation_window: Callable[..., SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopen after a schematic value change with the original LCSC number (#644)."""
+    context = generation_window(value="100k")
+    window = prepare_output(context)
+    part = window.pcbnew.GetBoard().FindFootprintByReference("R1")
+    assert window.store.get_part("R1")["value"] == "100k"
+    assert part.field.text == "C100"
+    pane = review_pane(context.module.wx.ID_CANCEL)
+    monkeypatch.setattr(context.module, "GenerationReviewDialog", pane)
+
+    window.generate_fabrication_data()
+
+    context.message_box.assert_not_called()
+    assert len(pane.instances) == 1
+    (finding,) = pane.instances[0].findings
+    assert finding.references == ("R1",)
+    assert all(text in finding.title for text in ("C100", "10kΩ", "100kΩ"))
+    assert part.field.text == "C100"
+    window.fabrication.generate_geber.assert_not_called()
+    assert not Path(window.fabrication.get_bom_csv_path()).exists()
+    assert window.store.get_generation_count() == 0
+
+    # A deliberate override does not edit the board or suppress the next review.
+    proceed = review_pane(context.module.wx.ID_OK)
+    monkeypatch.setattr(context.module, "GenerationReviewDialog", proceed)
+    window.generate_fabrication_data()
+    window.generate_fabrication_data()
+    assert len(proceed.instances) == 2
+    row = read_rows(window.fabrication.get_bom_csv_path())[0]
+    assert (row["Comment"], row["LCSC"]) == ("100k", "C100")
+    assert part.field.text == "C100"
+
+    # The next export honors a replacement from KiCad, even if it is unlisted.
+    part.SetField("LCSC", "C200")
+    window.generate_fabrication_data()
+    assert len(proceed.instances) == 2
+    assert read_rows(window.fabrication.get_bom_csv_path())[0]["LCSC"] == "C200"
+    assert window.store.get_generation_count() == 3
+    context.message_box.assert_not_called()
+
+
 def test_pre_hook_native_assignment_change_stops_export_then_retry_is_fresh(
     generation_window: Callable[[str], SimpleNamespace],
 ) -> None:

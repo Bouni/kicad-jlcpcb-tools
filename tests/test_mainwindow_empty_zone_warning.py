@@ -57,8 +57,10 @@ def _make_window(
     The review decision is the window's real method, so a test sees the pane
     its findings open through ``mainwindow.GenerationReviewDialog``.
     """
+    output = MagicMock(cpl_rows=(), bom_groups=())
     fabrication = SimpleNamespace(
-        begin_ordinary_generation=MagicMock(return_value=SimpleNamespace(cpl_rows=())),
+        begin_ordinary_generation=MagicMock(return_value=output),
+        output_snapshot=output,
         end_ordinary_generation=MagicMock(),
         validate_generation=MagicMock(),
         get_part_consistency_warnings=MagicMock(return_value={}),
@@ -89,6 +91,7 @@ def _make_window(
 
     window = SimpleNamespace(
         _project_storage_unavailable=False,
+        _catalog_get_part_details=MagicMock(return_value={}),
         _legacy_board=MagicMock(return_value=SimpleNamespace()),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),

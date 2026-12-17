@@ -362,6 +362,18 @@ Also in the `production_files` folder, two files are generated, `BOM-<projectnam
 
 Footprints are included into the BOM and CPL files according to their `exclude from BOM` and `exclude from POS` attributes.
 
+Before writing files, **Generate** compares the selected BOM with the local
+parts catalog for supported fixed resistors, capacitors and inductors. For
+example, if R1 changes to 100 kΩ but its LCSC number still identifies a 10 kΩ
+resistor, the review shows both values. **Cancel** lets you correct the part.
+**Generate anyway** leaves the assignment intact and checks it again next time.
+
+The comparison uses the current BOM and catalog even on the first export.
+It recognizes equivalent values such as `4K7` and `4.7kΩ`. Assigned passives
+with missing or ambiguous data are listed as unchecked in the log and in the
+review if it opens. This check covers nominal values only. Verify the package,
+tolerance and other specifications separately.
+
 A footprint's CPL `Mid X`/`Mid Y` is the center of the bounding box of its soldered pads: NPTH holes and paste-only pads are left out, and a footprint without soldered pads uses its own position.
 
 Optional pre/post generation hook scripts can be configured in settings.

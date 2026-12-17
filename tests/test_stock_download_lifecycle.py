@@ -24,7 +24,7 @@ def seed_catalog(path: Path, stock: int = 1000, lcsc: str = "C1") -> None:
                 "Second Category", "Solder Joint"
             );
             CREATE TABLE categories ("First Category", "Second Category");
-            INSERT INTO categories VALUES ('Resistors', 'Chip Resistors');
+            INSERT INTO categories VALUES ('Resistors', 'Chip Resistor - Surface Mount');
             CREATE TABLE meta (last_update, size, partcount);
             INSERT INTO meta VALUES ('2026-09-10', 1, 1);
             """
@@ -38,10 +38,10 @@ def seed_catalog(path: Path, stock: int = 1000, lcsc: str = "C1") -> None:
                 "Basic",
                 stock,
                 "Test Manufacturer",
-                "Test resistor",
+                "100mW 10kΩ 75V Thick Film Resistor ±1%",
                 "1-:0.10",
                 "Resistors",
-                "Chip Resistors",
+                "Chip Resistor - Surface Mount",
                 2,
             ),
         )

@@ -487,6 +487,7 @@ def test_generation_rejects_bad_data_before_all_side_effects(
     for name, method in vars(window.fabrication).items():
         if name != "end_ordinary_generation":
             method.assert_not_called()
+    window._catalog_get_part_details.assert_not_called()
     window.drc_review_findings.assert_not_called()
     window.count_order_number_placeholders.assert_not_called()
     window.build_generate_hook_env.assert_not_called()

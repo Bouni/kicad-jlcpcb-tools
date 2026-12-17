@@ -109,6 +109,7 @@ from .generation_review import (
     empty_zone_findings,
     log_findings,
     needs_review,
+    passive_value_findings,
     placeholder_findings,
     value_mismatch_findings,
 )
@@ -3476,6 +3477,14 @@ class JLCPCBTools(wx.Frame):
                     self.fabrication.get_part_consistency_warnings,
                 )
             )
+            snapshot = self.fabrication.output_snapshot
+            if snapshot is not None:
+                findings += passive_value_findings(
+                    snapshot.bom_groups,
+                    lambda code: self._catalog_get_part_details(
+                        code, refresh_rows=False
+                    ),
+                )
             order_number = self.settings.get("general", {}).get("order_number")
             if order_number:
                 placeholder_count = self.run_generation_step(

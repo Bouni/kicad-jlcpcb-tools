@@ -1509,7 +1509,7 @@ class Library:
             cur.execute(f"CREATE TABLE IF NOT EXISTS parts ({cols})")
             cur.commit()
 
-    def get_part_details(self, number: Union[Lcsc, str]) -> dict:
+    def get_part_details(self, number: Union[Lcsc, str]) -> dict[str, Any]:
         """Get the part details for a LCSC number using optimized FTS5 querying.
 
         Accepts an :class:`Lcsc` or a string. A string that names no part is
@@ -1526,7 +1526,8 @@ class Library:
             query = """SELECT "LCSC Part" AS lcsc, "Stock" AS stock, "Library Type" AS type,
                 "MFR.Part" as part_no, "Manufacturer" AS manufacturer,
                 "Description" as description, "Package" as package,
-                "First Category" as category, "Price" as price
+                "First Category" as category, "Second Category" as subcategory,
+                "Price" as price
                 FROM parts WHERE parts MATCH :number"""
             # Quoted as a phrase so the number is looked up, not parsed.
             cur.execute(query, {"number": f'"{part}"'})
