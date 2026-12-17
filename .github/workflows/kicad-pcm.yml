@@ -73,4 +73,9 @@ jobs:
           ref: refs/heads/main
           repo: Bouni/bouni-kicad-repository
           token: ${{ secrets.PERSONAL_TOKEN }}
+          # Fail with the rebuild: a nightly that never reaches the plugin
+          # manager would otherwise pass unseen, and the next night skips its
+          # commit because it is tagged already.
+          wait-for-completion: true
+          sync-status: true
           inputs: '{ "VERSION": "${{env.VERSION}}", "STATUS": "${{env.STATUS}}", "DOWNLOAD_SHA256": "${{env.DOWNLOAD_SHA256}}", "DOWNLOAD_SIZE": "${{env.DOWNLOAD_SIZE}}", "DOWNLOAD_URL": "${{env.DOWNLOAD_URL}}", "INSTALL_SIZE": "${{env.INSTALL_SIZE}}", "KICAD_VERSION": "${{env.KICAD_VERSION}}", "KICAD_VERSION_MAX": "${{env.KICAD_VERSION_MAX}}" }'

@@ -12,11 +12,12 @@ three-part version, normally ``YYYY.MM.NN``, and published as "stable"; two-part
 versions are left to nightlies. KiCad offers an update only when it is newer
 and at least as stable as the installed version, so stable users never see
 nightlies, and a nightly user is offered a release only if it sorts above
-every nightly. Within a year ``YYYY.MMDD`` always does (any month and day is
-at least 101, any month at most 12). Across a new year it does not, so a
-release must wait until that year's first nightly is in the plugin manager:
-``info`` and ``next-release`` refuse it until then, and ``next-nightly`` makes
-one on a year's first night even when main has not changed.
+every nightly their KiCad can install. Within a year ``YYYY.MMDD`` always does
+(any month and day is at least 101, any month at most 12). Across a new year it
+does not, so a release must wait until that year's first nightly for its KiCad
+versions is in the plugin manager: ``info`` and ``next-release`` refuse it until
+then, and ``next-nightly`` makes one on a year's first night even when main has
+not changed.
 """
 
 import argparse
@@ -25,14 +26,18 @@ import json
 import re
 import subprocess
 import sys
-from typing import Optional
+from typing import Callable, NamedTuple, Optional
 import urllib.request
 
-NIGHTLY_TAG = re.compile(r"nightly-(\d{4})-(\d{2})-(\d{2})")
+# ASCII digits only: Python's \d also matches other scripts' digits, which
+# KiCad's schema and bouni-kicad-repository refuse.
+NIGHTLY_TAG = re.compile(r"nightly-([0-9]{4})-([0-9]{2})-([0-9]{2})")
 # A release version as KiCad's schema accepts it, with all three parts.
-RELEASE_VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,6}")
+RELEASE_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}")
 # kicad-pcm.yml packages a tag with the tag's own copy of this module.
 TOOLING = "scripts/release_versions.py"
+# Declares the KiCad versions a commit's build installs on.
+TEMPLATE = "PCM/metadata.template.json"
 # The plugin manager's view of what is published.
 FEED = (
     "https://raw.githubusercontent.com/Bouni/bouni-kicad-repository/main/packages.json"
@@ -52,6 +57,43 @@ def version_key(version: str) -> tuple[int, int, int]:
     """Sort key KiCad uses: each part as a number, a missing part as 0."""
     parts = [int(part) for part in version.split(".")] + [0, 0]
     return parts[0], parts[1], parts[2]
+
+
+class KicadRange(NamedTuple):
+    """The KiCad versions a build installs on; no maximum means no limit."""
+
+    minimum: str
+    maximum: Optional[str]
+
+    def covers(self, other: "KicadRange") -> bool:
+        """Say whether this range holds every KiCad version ``other`` does."""
+        if version_key(self.minimum) > version_key(other.minimum):
+            return False
+        if self.maximum is None:
+            return True
+        return other.maximum is not None and version_key(self.maximum) >= version_key(
+            other.maximum
+        )
+
+    def __str__(self) -> str:
+        """Name the range as a sentence would."""
+        return f"KiCad {self.minimum} to {self.maximum or 'any newer'}"
+
+
+def kicad_range(template: str) -> KicadRange:
+    """Read the KiCad versions from the PCM metadata template's text.
+
+    The template is not JSON until the archive script fills it in.
+    """
+
+    def field(name: str) -> str:
+        match = re.search(rf'"{name}"\s*:\s*"([^"]*)"', template)
+        return match.group(1) if match else ""
+
+    minimum = field("kicad_version")
+    if not minimum:
+        raise ReleaseError(f"{TEMPLATE} names no kicad_version")
+    return KicadRange(minimum, field("kicad_version_max") or None)
 
 
 def pcm_version(tag: str) -> tuple[str, str]:
@@ -78,33 +120,59 @@ def newest_nightly(tags: list[str]) -> Optional[str]:
     return nightlies[-1] if nightlies else None
 
 
-def check_release(version: str, nightlies: list[str]) -> None:
-    """Refuse a release that would sort above every published nightly.
+def newest_release(tags: list[str]) -> Optional[str]:
+    """Return the release tag KiCad sorts highest, or None when there is none."""
+    releases = [tag for tag in tags if RELEASE_VERSION.fullmatch(tag)]
+    return max(releases, key=version_key) if releases else None
 
-    ``nightlies`` are the development versions in the plugin manager. A
-    nightly user is offered the newest version of any status, and installing
-    a release puts them on the stable track for good. With no nightly
-    published there is nobody to protect.
+
+def check_release(
+    version: str, kicad: KicadRange, nightlies: list[tuple[str, KicadRange]]
+) -> None:
+    """Refuse a release that would sort above every nightly its users can have.
+
+    ``kicad`` is the release's KiCad versions, and ``nightlies`` are the
+    development versions in the plugin manager with theirs. A nightly user is
+    offered the newest version their KiCad can install, of any status, and
+    installing a release puts them on the stable track for good. So a newer
+    nightly must install on every KiCad version the release does. With no
+    nightly published there is nobody to protect.
     """
     if not nightlies:
         return
-    newest = max(nightlies, key=version_key)
-    if version_key(version) >= version_key(newest):
-        raise ReleaseError(
-            f"Release {version} would sort above {newest}, the newest nightly in "
-            "the plugin manager, so nightly users would be moved to it. Wait "
-            "until a nightly from this year is published, then run this again."
-        )
+    covering = [nightly for nightly, range_ in nightlies if range_.covers(kicad)]
+    newest = max(covering, key=version_key) if covering else None
+    if newest is not None and version_key(newest) > version_key(version):
+        return
+    above = (
+        f"{newest}, the newest nightly in the plugin manager for {kicad}"
+        if newest
+        else f"every nightly in the plugin manager, and none installs on all of {kicad}"
+    )
+    raise ReleaseError(
+        f"Release {version} would sort above {above}, so nightly users would be "
+        "moved to it. Wait until a nightly from this year for those KiCad "
+        "versions is published, then run this again, or release a newer nightly."
+    )
 
 
 def next_release(
-    nightly: str, tags: list[str], nightlies: list[str], today: date
+    nightly: str,
+    tags: list[str],
+    nightlies: list[tuple[str, KicadRange]],
+    today: date,
+    descends: Callable[[str, str], bool],
+    kicad: Callable[[str], KicadRange],
 ) -> str:
     """Return the tag for releasing a nightly: the next YYYY.MM.NN for today's month.
 
     The nightly must exist and must not be the newest one, so that users who
     keep up with nightlies already have a newer build than the one released.
-    ``nightlies`` are the development versions in the plugin manager.
+    It must be or follow the newest release, or stable users would be offered
+    older code. ``nightlies`` are the development versions in the plugin
+    manager with their KiCad versions, ``descends(tag, ancestor)`` says whether
+    one tag's commit is or follows another's, and ``kicad(tag)`` gives the
+    KiCad versions a tag's build installs on.
     """
     if not NIGHTLY_TAG.fullmatch(nightly):
         raise ReleaseError(f"{nightly!r} is not a nightly tag (nightly-YYYY-MM-DD)")
@@ -115,6 +183,12 @@ def next_release(
             f"{nightly} is the newest nightly. Release one that a newer nightly has "
             "followed, so that nightly users stay on nightlies."
         )
+    release = newest_release(tags)
+    if release is not None and not descends(nightly, release):
+        raise ReleaseError(
+            f"{nightly} does not follow {release}, the newest release, so stable "
+            "users would be offered older code. Release a newer nightly."
+        )
     # Numbered as KiCad reads them, so 2026.12.1 and 2026.12.01 are one number.
     numbers = [
         version_key(tag)[2]
@@ -123,7 +197,7 @@ def next_release(
         and version_key(tag)[:2] == (today.year, today.month)
     ]
     tag = f"{today.year:04d}.{today.month:02d}.{max(numbers, default=0) + 1:02d}"
-    check_release(tag, nightlies)
+    check_release(tag, kicad(nightly), nightlies)
     return tag
 
 
@@ -162,15 +236,20 @@ def next_nightly(
     return tag
 
 
-def published_nightlies() -> list[str]:
-    """Return the development versions the plugin manager lists now."""
+def published_nightlies() -> list[tuple[str, KicadRange]]:
+    """Return the development versions the plugin manager lists now, with their KiCad versions."""
     try:
         with urllib.request.urlopen(FEED, timeout=30) as response:
             feed = json.load(response)
     except (OSError, ValueError) as error:
         raise ReleaseError(f"Cannot read {FEED}: {error}") from error
     return [
-        version["version"]
+        (
+            version["version"],
+            KicadRange(
+                version["kicad_version"], version.get("kicad_version_max") or None
+            ),
+        )
         for package in feed["packages"]
         if package["identifier"] == PACKAGE
         for version in package["versions"]
@@ -203,6 +282,19 @@ def git_has_file(commit: str, path: str) -> bool:
         ["git", "cat-file", "-e", f"{commit}:{path}"], check=False, capture_output=True
     )
     return result.returncode == 0
+
+
+def git_kicad_range(tag: str) -> KicadRange:
+    """Return the KiCad versions a tag's build installs on."""
+    result = subprocess.run(
+        ["git", "show", f"refs/tags/{tag}:{TEMPLATE}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise ReleaseError(f"{tag} has no {TEMPLATE}")
+    return kicad_range(result.stdout)
 
 
 def git_descends(commit: str, ancestor: str) -> bool:
@@ -244,10 +336,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.command == "info":
             version, status = pcm_version(args.tag)
             if status == "stable":
-                check_release(version, published_nightlies())
+                check_release(version, git_kicad_range(args.tag), published_nightlies())
             lines = [f"version={version}", f"status={status}"]
         elif args.command == "next-release":
-            lines = [next_release(args.nightly, tags, published_nightlies(), today)]
+            lines = [
+                next_release(
+                    args.nightly,
+                    tags,
+                    published_nightlies(),
+                    today,
+                    lambda tag, ancestor: git_descends(
+                        f"refs/tags/{tag}", f"refs/tags/{ancestor}"
+                    ),
+                    git_kicad_range,
+                )
+            ]
         else:
             newest = newest_nightly(tags)
             newest_commit = git_tag_commit(newest) if newest else None

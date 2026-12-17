@@ -568,10 +568,12 @@ same year, so nightly users stay on nightlies.
 1. The workflow tags the same commit with the next number of the month, say `2026.12.11`, creates a GitHub release
    with generated notes, and publishes it.
 
-The workflow refuses the newest nightly, so that nightly users already have something newer than the release. At
-the start of a year it also refuses until that year's first nightly is in the plugin manager, because until then a
-release would be newer than every nightly and nightly users would be moved to it. The 'Nightly build' workflow makes
-that nightly on the year's first night even if main has not changed.
+The workflow refuses the newest nightly, so that nightly users already have something newer than the release, and a
+nightly older than the last release, which would offer stable users older code. At the start of a year it also refuses
+until that year's first nightly is in the plugin manager, because until then a release would be newer than every
+nightly and nightly users would be moved to it. That nightly must install on every KiCad version the release does, or
+users of the others would still be moved. The 'Nightly build' workflow makes the year's first nightly on its first
+night even if main has not changed.
 
 A release can still be published by hand, without a nightly. Its tag needs three parts, such as 2026.12.11, because
 two-part versions belong to nightlies:
@@ -589,7 +591,8 @@ two-part versions belong to nightlies:
    1. Creates the appropriate pcm archive
    1. Uploads the zip as an asset to the tag's GitHub release
    1. Uses benc-uk/workflow-dispatch@v1 to trigger the 'Rebuild repository' workflow in
-      [bouni-kicad-repository](https://github.com/Bouni/bouni-kicad-repository). This needs the `PERSONAL_TOKEN`
+      [bouni-kicad-repository](https://github.com/Bouni/bouni-kicad-repository), and waits for it, so that a failed
+      rebuild fails this workflow too. This needs the `PERSONAL_TOKEN`
       secret: a fine-grained token for bouni-kicad-repository only, with read and write access to Actions.
 1. Automatically in the <b>bouni-kicad-repository</b>, the 'Rebuild repository' (rebuild.yml) workflow runs 'generate.py'
    1. generate.py adds the version with its status to packages.json, keeps the newest 14 nightlies, and updates

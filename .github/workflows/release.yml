@@ -9,7 +9,7 @@ on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
     inputs:
       nightly:
-        description: Nightly tag to release, such as nightly-2026-12-14 (not the newest)
+        description: Nightly tag to release, such as nightly-2026-12-14 (not the newest, nor older than the last release)
         required: true
         type: string
 

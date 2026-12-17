@@ -1,6 +1,6 @@
 """Nightly and release version numbers keep each KiCad user on the track they chose."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import io
 import json
 from pathlib import Path
@@ -36,6 +36,8 @@ def test_release_tag_is_its_own_stable_version():
         "nightly-2026-02-30",  # no such day
         "nightly-2026-1-1",
         "nightly-2026-12-16-2",
+        "\uff12\uff10\uff12\uff16.\uff11\uff12.\uff11\uff11",  # full-width digits
+        "nightly-\uff12\uff10\uff12\uff16-\uff11\uff12-\uff11\uff16",
     ],
 )
 def test_tags_kicad_would_reject_are_refused(tag):
@@ -69,23 +71,95 @@ def test_a_new_year_release_outranks_last_years_nightlies():
     assert rv.version_key("2027.01.01") > december
 
 
-_DECEMBER = ["2026.1214", "2026.1216"]
+_KICAD = rv.KicadRange("7.0", "10.0")
+
+
+def _published(*versions, kicad=_KICAD):
+    """Nightlies as the plugin manager lists them, all for the same KiCad versions."""
+    return [(version, kicad) for version in versions]
+
+
+_DECEMBER = _published("2026.1214", "2026.1216")
+
+
+def test_kicad_range_covers_only_what_it_holds_in_full():
+    """A range covers another only if it installs on every KiCad version the other does."""
+    assert _KICAD.covers(_KICAD)
+    assert _KICAD.covers(rv.KicadRange("8.0", "9.0"))
+    assert not rv.KicadRange("8.0", "10.0").covers(_KICAD)
+    assert not rv.KicadRange("7.0", "9.0").covers(_KICAD)
+    assert rv.KicadRange("7.0", None).covers(_KICAD)
+    assert not _KICAD.covers(rv.KicadRange("7.0", None))
+
+
+def test_kicad_range_reads_the_unfilled_template():
+    """The template's placeholders make it invalid JSON, so the range is read as text."""
+    template = (
+        '{"versions": [{"version": "VERSION_HERE", "kicad_version_max": "10.0",\n'
+        '  "kicad_version": "7.0", "download_size": DOWNLOAD_SIZE_HERE}]}'
+    )
+    assert rv.kicad_range(template) == _KICAD
+    assert rv.kicad_range('"kicad_version": "8.0"') == rv.KicadRange("8.0", None)
+    with pytest.raises(rv.ReleaseError, match="names no kicad_version"):
+        rv.kicad_range('"kicad_version_max": "10.0"')
+
+
+def test_kicad_range_reads_the_real_template():
+    """The repository's own template yields the range it declares."""
+    text = (Path(__file__).parents[1] / rv.TEMPLATE).read_text(encoding="utf-8")
+    kicad = rv.kicad_range(text)
+    assert f'"kicad_version": "{kicad.minimum}"' in text
+    assert f'"kicad_version_max": "{kicad.maximum}"' in text
 
 
 def test_check_release_allows_a_release_below_the_newest_nightly():
     """A release in the same year as the newest published nightly is allowed."""
-    rv.check_release("2026.12.11", _DECEMBER)
+    rv.check_release("2026.12.11", _KICAD, _DECEMBER)
 
 
 def test_check_release_refuses_a_release_above_the_newest_nightly():
     """In January, before a nightly of the year is published, a release would move nightly users."""
     with pytest.raises(rv.ReleaseError, match="above 2026.1216, the newest nightly"):
-        rv.check_release("2027.01.01", _DECEMBER)
+        rv.check_release("2027.01.01", _KICAD, _DECEMBER)
 
 
 def test_check_release_allows_any_release_before_the_first_nightly():
     """With no nightly published there is nobody on the development track."""
-    rv.check_release("2027.01.01", [])
+    rv.check_release("2027.01.01", _KICAD, [])
+
+
+def test_check_release_needs_a_newer_nightly_for_every_kicad_version_it_supports():
+    """A January nightly that drops KiCad 7 leaves KiCad 7's nightly users unprotected."""
+    nightlies = _published("2026.1231") + _published(
+        "2027.0105", kicad=rv.KicadRange("8.0", "10.0")
+    )
+    with pytest.raises(
+        rv.ReleaseError,
+        match="above 2026.1231, the newest nightly in the plugin manager for "
+        "KiCad 7.0 to 10.0",
+    ):
+        rv.check_release("2027.01.01", _KICAD, nightlies)
+    rv.check_release("2027.01.01", rv.KicadRange("8.0", "10.0"), nightlies)
+
+
+def test_check_release_refuses_when_no_nightly_installs_on_all_its_kicad_versions():
+    """The refusal says so when no published nightly covers the release's range."""
+    nightlies = _published("2027.0105", kicad=rv.KicadRange("8.0", "10.0"))
+    with pytest.raises(rv.ReleaseError, match="none installs on all of KiCad 7.0"):
+        rv.check_release("2027.01.01", _KICAD, nightlies)
+
+
+def _next_release(
+    nightly,
+    tags,
+    published=_DECEMBER,
+    today=date(2026, 12, 18),
+    descends=lambda tag, ancestor: True,
+):
+    """Release a nightly whose commit follows every release, for KiCad 7 to 10."""
+    return rv.next_release(
+        nightly, tags, published, today, descends, lambda tag: _KICAD
+    )
 
 
 def test_next_release_numbers_on_from_this_months_releases():
@@ -98,9 +172,7 @@ def test_next_release_numbers_on_from_this_months_releases():
         "nightly-2026-12-14",
         "nightly-2026-12-16",
     ]
-    assert rv.next_release(
-        "nightly-2026-12-14", tags, _DECEMBER, date(2026, 12, 18)
-    ) == ("2026.12.11")
+    assert _next_release("nightly-2026-12-14", tags) == "2026.12.11"
 
 
 @pytest.mark.parametrize(
@@ -110,34 +182,29 @@ def test_next_release_numbers_on_from_this_months_releases():
 def test_next_release_numbers_as_kicad_reads_them(release, expected):
     """2026.12.1 is 2026.12.01 to KiCad, so the next release must be 02, not 01 again."""
     tags = [release, "nightly-2026-12-14", "nightly-2026-12-16"]
-    assert (
-        rv.next_release("nightly-2026-12-14", tags, _DECEMBER, date(2026, 12, 18))
-        == expected
-    )
+    assert _next_release("nightly-2026-12-14", tags) == expected
 
 
 def test_next_release_starts_a_month_at_01():
     """A month with no release yet starts at 01."""
     tags = ["2026.11.07", "nightly-2026-12-14", "nightly-2026-12-16"]
-    assert rv.next_release(
-        "nightly-2026-12-14", tags, _DECEMBER, date(2026, 12, 18)
-    ) == ("2026.12.01")
+    assert _next_release("nightly-2026-12-14", tags) == "2026.12.01"
 
 
 def test_next_release_refuses_the_newest_nightly():
     """Users who keep up with nightlies must already have something newer."""
     tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
     with pytest.raises(rv.ReleaseError, match="newest nightly"):
-        rv.next_release("nightly-2026-12-16", tags, _DECEMBER, date(2026, 12, 18))
+        _next_release("nightly-2026-12-16", tags)
 
 
 def test_next_release_refuses_a_missing_or_malformed_nightly():
     """Only an existing nightly tag can be released."""
     tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
     with pytest.raises(rv.ReleaseError, match="no tag"):
-        rv.next_release("nightly-2026-12-15", tags, _DECEMBER, date(2026, 12, 18))
+        _next_release("nightly-2026-12-15", tags)
     with pytest.raises(rv.ReleaseError, match="not a nightly tag"):
-        rv.next_release("2026.12.10", tags, _DECEMBER, date(2026, 12, 18))
+        _next_release("2026.12.10", tags)
 
 
 def test_next_release_waits_for_the_years_first_published_nightly():
@@ -146,13 +213,51 @@ def test_next_release_waits_for_the_years_first_published_nightly():
     A nightly tag whose publication failed does not count: its users never got it.
     """
     tags = ["nightly-2026-12-20", "nightly-2026-12-28", "nightly-2027-01-04"]
-    published = ["2026.1220", "2026.1228"]
+    published = _published("2026.1220", "2026.1228")
+    january = date(2027, 1, 5)
     with pytest.raises(rv.ReleaseError, match="Wait until a nightly"):
-        rv.next_release("nightly-2026-12-20", tags, published, date(2027, 1, 5))
-    published.append("2027.0104")
-    assert rv.next_release("nightly-2026-12-20", tags, published, date(2027, 1, 5)) == (
-        "2027.01.01"
+        _next_release("nightly-2026-12-20", tags, published, january)
+    published += _published("2027.0104")
+    assert _next_release("nightly-2026-12-20", tags, published, january) == "2027.01.01"
+
+
+def test_next_release_refuses_a_nightly_older_than_the_newest_release():
+    """Releasing 12-10 after 12-11 was released would offer stable users older code."""
+    tags = [
+        "2026.12.01",  # nightly-2026-12-11's commit
+        "nightly-2026-12-10",
+        "nightly-2026-12-11",
+        "nightly-2026-12-14",
+        "nightly-2026-12-16",
+    ]
+    order = {"2026.12.01": 11, "nightly-2026-12-10": 10, "nightly-2026-12-14": 14}
+
+    def descends(tag, ancestor):
+        return order[tag] >= order[ancestor]
+
+    with pytest.raises(rv.ReleaseError, match="does not follow 2026.12.01, the newest"):
+        _next_release("nightly-2026-12-10", tags, descends=descends)
+    assert _next_release("nightly-2026-12-14", tags, descends=descends) == "2026.12.02"
+
+
+def test_next_release_checks_the_nightlys_own_kicad_versions():
+    """The release installs where its nightly does, so that range is what is checked."""
+    tags = ["nightly-2026-12-14", "nightly-2026-12-16"]
+    asked = []
+
+    def kicad(tag):
+        asked.append(tag)
+        return _KICAD
+
+    rv.next_release(
+        "nightly-2026-12-14",
+        tags,
+        _DECEMBER,
+        date(2026, 12, 18),
+        lambda *_: True,
+        kicad,
     )
+    assert asked == ["nightly-2026-12-14"]
 
 
 _NIGHTLIES = ["2026.12.10", "nightly-2026-12-14", "nightly-2026-12-15"]
@@ -184,9 +289,10 @@ def test_next_nightly_tags_an_unchanged_commit_in_a_new_year():
     tag = rv.next_nightly("aaa", tags, "aaa", True, True, date(2027, 1, 1))
     assert tag == "nightly-2027-01-01"
     tags.append(tag)
-    assert rv.next_release(
-        "nightly-2026-12-31", tags, ["2026.1231", "2027.0101"], date(2027, 1, 2)
-    ) == ("2027.01.01")
+    published = _published("2026.1231", "2027.0101")
+    assert _next_release("nightly-2026-12-31", tags, published, date(2027, 1, 2)) == (
+        "2027.01.01"
+    )
 
 
 def test_next_nightly_makes_one_a_night():
@@ -214,13 +320,33 @@ def test_published_nightlies_reads_this_plugins_development_versions(monkeypatch
         "packages": [
             {
                 "identifier": "other.plugin",
-                "versions": [{"version": "2027.0101", "status": "development"}],
+                "versions": [
+                    {
+                        "version": "2027.0101",
+                        "status": "development",
+                        "kicad_version": "7.0",
+                    }
+                ],
             },
             {
                 "identifier": rv.PACKAGE,
                 "versions": [
-                    {"version": "2026.12.10", "status": "stable"},
-                    {"version": "2026.1215", "status": "development"},
+                    {
+                        "version": "2026.12.10",
+                        "status": "stable",
+                        "kicad_version": "7.0",
+                    },
+                    {
+                        "version": "2026.1215",
+                        "status": "development",
+                        "kicad_version": "7.0",
+                        "kicad_version_max": "10.0",
+                    },
+                    {
+                        "version": "2026.1216",
+                        "status": "development",
+                        "kicad_version": "8.0",
+                    },
                 ],
             },
         ]
@@ -230,7 +356,10 @@ def test_published_nightlies_reads_this_plugins_development_versions(monkeypatch
         "urlopen",
         lambda url, timeout: io.BytesIO(json.dumps(feed).encode()),
     )
-    assert rv.published_nightlies() == ["2026.1215"]
+    assert rv.published_nightlies() == [
+        ("2026.1215", _KICAD),
+        ("2026.1216", rv.KicadRange("8.0", None)),
+    ]
 
 
 def test_published_nightlies_reports_an_unreadable_feed(monkeypatch):
@@ -263,12 +392,28 @@ def test_git_lookups_read_a_real_repository(tmp_path, monkeypatch):
     before = git("rev-parse", "HEAD")
     Path("scripts").mkdir()
     Path(rv.TOOLING).write_text("", encoding="utf-8")
-    git("add", rv.TOOLING)
+    Path("PCM").mkdir()
+    Path(rv.TEMPLATE).write_text(
+        '{"kicad_version_max": "10.0", "kicad_version": "7.0"}', encoding="utf-8"
+    )
+    git("add", rv.TOOLING, rv.TEMPLATE)
     git("commit", "-q", "-m", "after")
     after = git("rev-parse", "HEAD")
     git("tag", "-a", "-m", "annotated", "nightly-2026-12-15", before)
+    git("tag", "nightly-2026-12-16", after)
+    # Changes since the tag are not the tag's.
+    Path(rv.TEMPLATE).write_text('{"kicad_version": "9.0"}', encoding="utf-8")
 
-    assert rv.git_tags() == ["nightly-2026-12-15"]
+    assert rv.git_tags() == ["nightly-2026-12-15", "nightly-2026-12-16"]
+    assert rv.git_kicad_range("nightly-2026-12-16") == _KICAD
+    with pytest.raises(rv.ReleaseError, match="nightly-2026-12-15 has no"):
+        rv.git_kicad_range("nightly-2026-12-15")
+    assert rv.git_descends(
+        "refs/tags/nightly-2026-12-16", "refs/tags/nightly-2026-12-15"
+    )
+    assert not rv.git_descends(
+        "refs/tags/nightly-2026-12-15", "refs/tags/nightly-2026-12-16"
+    )
     assert rv.git_tag_commit("nightly-2026-12-15") == before
     assert rv.git_has_file(after, rv.TOOLING)
     assert not rv.git_has_file(before, rv.TOOLING)
@@ -311,10 +456,41 @@ def test_main_prints_output_lines(monkeypatch, capsys):
 def test_main_checks_a_release_against_the_published_nightlies(monkeypatch, capsys):
     """A release is checked against the feed, not against tags."""
     monkeypatch.setattr(rv, "git_tags", lambda: ["nightly-2027-01-01"])
-    monkeypatch.setattr(rv, "published_nightlies", lambda: ["2026.1231"])
+    monkeypatch.setattr(rv, "git_kicad_range", lambda tag: _KICAD)
+    monkeypatch.setattr(rv, "published_nightlies", lambda: _published("2026.1231"))
     assert rv.main(["info", "2027.01.01"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.startswith(
         "::error::Release 2027.01.01 would sort above 2026.1231"
     )
+
+
+class _December18:
+    """A clock that reads 2026-12-18."""
+
+    @staticmethod
+    def now(tz):
+        return datetime(2026, 12, 18, tzinfo=tz)
+
+
+def test_main_releases_a_nightly_that_follows_the_newest_release(monkeypatch, capsys):
+    """next-release compares the tags' commits and prints the new tag."""
+    asked = []
+
+    def descends(commit, ancestor):
+        asked.append((commit, ancestor))
+        return True
+
+    monkeypatch.setattr(
+        rv,
+        "git_tags",
+        lambda: ["2026.12.01", "nightly-2026-12-14", "nightly-2026-12-16"],
+    )
+    monkeypatch.setattr(rv, "git_descends", descends)
+    monkeypatch.setattr(rv, "git_kicad_range", lambda tag: _KICAD)
+    monkeypatch.setattr(rv, "published_nightlies", lambda: _DECEMBER)
+    monkeypatch.setattr(rv, "datetime", _December18)
+    assert rv.main(["next-release", "nightly-2026-12-14"]) == 0
+    assert capsys.readouterr().out == "2026.12.02\n"
+    assert asked == [("refs/tags/nightly-2026-12-14", "refs/tags/2026.12.01")]
