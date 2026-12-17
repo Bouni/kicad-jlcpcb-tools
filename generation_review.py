@@ -167,12 +167,17 @@ def passive_value_findings(
         quantity = _PASSIVE_CLASSES.get(
             (details.get("category"), details.get("subcategory"))
         )
-        description = details.get("description")
-        if quantity is None or not isinstance(description, str):
+        if quantity is None:
             unchecked.extend(refs)
             continue
-        catalog = _catalog_nominal(description, quantity)
-        if catalog is None:
+        description = details.get("description")
+        catalog = (
+            _catalog_nominal(description, quantity)
+            if isinstance(description, str)
+            else None
+        )
+        # With no resistance value we cannot rule out a zero-ohm jumper.
+        if quantity == RESISTANCE and catalog is None:
             unchecked.extend(refs)
             continue
 
@@ -185,8 +190,8 @@ def passive_value_findings(
                     Severity.WARNING,
                     "Part types",
                     f"{group.lcsc}: unexpected component type on {', '.join(conflicts)}",
-                    f"The catalog lists {group.lcsc} under {details['category']} "
-                    f"({catalog}). The reference designators indicate a different "
+                    f"The catalog lists {group.lcsc} under {details['category']}. "
+                    "The reference designators indicate a different "
                     "type of component. Check the assignment before ordering.",
                     conflicts,
                 )
@@ -195,7 +200,7 @@ def passive_value_findings(
         if not matched:
             continue
         board = canonicalize(group.comment, quantity)
-        if board is None:
+        if board is None or catalog is None:
             unchecked.extend(matched)
         elif board != catalog:
             findings.append(

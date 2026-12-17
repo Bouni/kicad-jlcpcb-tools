@@ -371,9 +371,11 @@ An intentional substitute keeps triggering the warning until the footprint's
 Value matches the assigned part. Reselecting the same part does not silence it.
 
 The review also warns when a reference suggests a different part type, such as
-a resistor assigned a capacitor. Zero-ohm resistors used as jumpers in other
-positions are exempt from this type check. A zero-ohm part assigned to a 10 kΩ
-resistor still triggers the value warning.
+a resistor assigned a capacitor, even if the capacitance is missing. Zero-ohm
+resistors used as jumpers in other positions are exempt from this type check.
+If the resistance is unclear, the part is listed as unchecked because it could
+be a jumper. A zero-ohm part assigned to a 10 kΩ resistor still triggers the
+value warning.
 
 Supported parts include film, through-hole ceramic, hybrid and polymer
 capacitors, color-ring inductors and current-sense resistors. Only the

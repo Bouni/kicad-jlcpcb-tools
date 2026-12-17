@@ -85,6 +85,9 @@ _INDUCTOR = ("Inductors, Coils, Chokes", "Inductors (SMD)")
         (_RESISTOR, "R1", "DNI", "1kΩ", "INFO"),
         (_CAPACITOR, "R1", "100n", "47nF", "WARNING"),
         (_CAPACITOR, "R5", "10k", "100nF 25V", "WARNING"),
+        (_CAPACITOR, "R5", "10k", "100 nF 25V", "WARNING"),
+        (_INDUCTOR, "C1", "10n", None, "WARNING"),
+        (_RESISTOR, "L1", "1uH", None, "INFO"),
         (_CAPACITOR, "R1", "0", "100nF", "WARNING"),
         (_RESISTOR, "L1", "1uH", "0Ω jumper", None),
         (_RESISTOR, "L1", "1uH", "0mΩ", None),
@@ -95,12 +98,12 @@ _INDUCTOR = ("Inductors, Coils, Chokes", "Inductors (SMD)")
         (("Resistors", "Resistor Networks & Arrays"), "RN1", "1k", "10kΩ", "INFO"),
     ],
 )
-def test_passive_review_requires_one_comparable_nominal(
+def test_passive_review_checks_type_and_nominal(
     review: ModuleType,
     part: tuple[str, str],
     ref: str,
     value: str,
-    description: str,
+    description: Optional[str],
     expected: Optional[str],
 ) -> None:
     """Only a clear type or nominal value mismatch needs a decision."""
@@ -203,6 +206,14 @@ def test_type_warning_names_only_conflicting_references(review: ModuleType) -> N
     assert finding.references == ("R5", "L2")
     assert "C14663" in finding.title
     assert "Capacitors" in finding.detail
+
+    part["description"] = "50V"
+    warning, unchecked = review.passive_value_findings([group], lambda _: part)
+    assert warning.references == ("R5", "L2")
+    assert warning.severity == review.Severity.WARNING
+    assert "None" not in warning.detail
+    assert unchecked.references == ("C1",)
+    assert unchecked.severity == review.Severity.INFO
 
 
 def test_passive_review_only_checks_assigned_passives(review: ModuleType) -> None:
