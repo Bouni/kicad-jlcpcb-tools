@@ -142,6 +142,10 @@ class CorrectionList:
         """Capture a displayed original correction row."""
         self.rows.append(values)
 
+    def GetItemCount(self) -> int:
+        """Report the displayed row count the way wx does."""
+        return len(self.rows)
+
     def SelectRow(self, index: int) -> None:
         """Select a row, optionally dispatching synchronous wx events."""
         if self.selected != index:
@@ -565,6 +569,7 @@ def test_locked_scope_refresh_blocks_edits_until_rechecked(
         assert blocked.update_button.enabled is False
         assert blocked.import_button.enabled is False
         assert blocked.export_button.enabled is False
+        assert blocked.delete_all_button.enabled is False
         set_inputs(blocked)
         blocked.enable_toolbar_buttons()
         assert blocked.save_button.enabled is False
@@ -865,15 +870,25 @@ def test_list_refresh_keeps_selection_despite_native_events(
     assert dialog.delete_button.enabled is False
 
 
-@pytest.mark.parametrize("operation", ["save_correction", "delete_correction"])
+@pytest.mark.parametrize(
+    "operation, selected",
+    [
+        ("save_correction", True),
+        ("delete_correction", True),
+        ("delete_all_corrections", True),
+        # Delete all needs no selection, so the displayed list alone must be checked.
+        ("delete_all_corrections", False),
+    ],
+)
 def test_stale_selection_cannot_modify_different_active_database(
-    setup_manager: tuple[SimpleNamespace, Any, Any], operation: str
+    setup_manager: tuple[SimpleNamespace, Any, Any], operation: str, selected: bool
 ) -> None:
-    """A rowid must never be reused after the active database path changes."""
+    """A rowid or a displayed list must never act on a different active database."""
     modules, library, dialog = setup_manager
     library.insert_correction_data("R1", 90, (0, 0))
     dialog.populate_corrections_list()
-    select(dialog, 0)
+    if selected:
+        select(dialog, 0)
     original = raw_rows(library)
     library.create_correction_table(library.localcorrectionsdb_file)
     library.insert_correction_data(
@@ -881,13 +896,21 @@ def test_stale_selection_cannot_modify_different_active_database(
     )
     library.correctionsdb_file = library.localcorrectionsdb_file
     other = raw_rows(library)
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
     assert getattr(dialog, operation)() is False
     assert raw_rows(library) == other
     modules.wx.PostEvent.assert_not_called()
+    # Refused before asking, so no question can name the wrong database.
+    modules.wx.MessageDialog.assert_not_called()
     assert "database changed" in str(modules.wx.MessageBox.call_args)
-    select(dialog, 0)
-    assert field_values(dialog) == ("UNRELATED", "180", "0.0", "0.0")
+    if selected:
+        select(dialog, 0)
+        assert field_values(dialog) == ("UNRELATED", "180", "0.0", "0.0")
     assert getattr(dialog, operation)() is True
+    if operation == "delete_all_corrections":
+        assert raw_rows(library) == []
+        message = modules.wx.MessageDialog.return_value.ExtendedMessage
+        assert "board's local corrections database" in message
     library.correctionsdb_file = library.globalcorrectionsdb_file
     assert raw_rows(library) == original
 
@@ -1682,3 +1705,156 @@ def test_empty_corrections_export_header_and_remain_ready(
     assert path.read_text() == '"Pattern","Rotation","Offset X","Offset Y"\n'
     assert fresh_library(library).get_all_correction_data() == ()
     modules.wx.MessageBox.assert_not_called()
+
+
+def test_delete_all_empties_the_active_database_after_confirmation(
+    setup_manager: tuple[SimpleNamespace, Any, Any],
+) -> None:
+    """Confirming removes every rule and leaves no stale edit target behind."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (1, 2))
+    library.insert_correction_data("R2", 180, (0, 0))
+    dialog.populate_corrections_list()
+    select(dialog, 0)
+    assert dialog.selected_record is not None
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    assert dialog.delete_all_corrections() is True
+
+    assert raw_rows(library) == []
+    assert dialog.corrections_list.rows == []
+    assert dialog.selected_record is None
+    assert "2 correction rules" in modules.wx.MessageDialog.call_args.args[1]
+    assert modules.wx.MessageDialog.call_args.args[3] & modules.wx.NO_DEFAULT
+    modules.wx.MessageDialog.return_value.Destroy.assert_called_once()
+
+
+def test_delete_all_declined_leaves_every_rule_in_place(
+    setup_manager: tuple[SimpleNamespace, Any, Any],
+) -> None:
+    """The question must be answerable with no, since the wipe is not undoable."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (1, 2))
+    dialog.populate_corrections_list()
+    before = raw_rows(library)
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_NO
+
+    assert dialog.delete_all_corrections() is False
+
+    assert raw_rows(library) == before
+    assert "1 correction rule?" in modules.wx.MessageDialog.call_args.args[1]
+    modules.wx.MessageDialog.return_value.Destroy.assert_called_once()
+
+
+def test_delete_all_says_which_database_it_empties(
+    setup_manager: tuple[SimpleNamespace, Any, Any],
+) -> None:
+    """Scope decides both the warning and the recovery route offered with it."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (1, 2))
+    dialog.populate_corrections_list()
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_NO
+
+    dialog.delete_all_corrections()
+    assert "global corrections database" in (
+        modules.wx.MessageDialog.return_value.ExtendedMessage
+    )
+    assert "Update downloads" in modules.wx.MessageDialog.return_value.ExtendedMessage
+
+    library.switch_to_global_correction_database(False)
+    dialog.populate_corrections_list()
+    dialog.delete_all_corrections()
+    message = modules.wx.MessageDialog.return_value.ExtendedMessage
+    assert "board's local corrections database" in message
+    assert "global corrections database is not affected" in message
+
+
+def test_delete_all_is_offered_only_while_there_is_something_to_delete(
+    setup_manager: tuple[SimpleNamespace, Any, Any],
+) -> None:
+    """An empty list makes the button meaningless, so it must not invite a click."""
+    modules, library, dialog = setup_manager
+    dialog.populate_corrections_list()
+    assert dialog.delete_all_button.enabled is False
+    assert dialog.delete_all_corrections() is False
+    modules.wx.MessageDialog.assert_not_called()
+
+    library.insert_correction_data("R1", 90, (1, 2))
+    dialog.populate_corrections_list()
+    assert dialog.delete_all_button.enabled is True
+
+
+@pytest.mark.parametrize("change", ["added", "edited", "deleted", "part-rule-added"])
+def test_delete_all_refuses_rules_that_changed_while_it_asked(
+    setup_manager: tuple[SimpleNamespace, Any, Any], change: str
+) -> None:
+    """The rules counted in the question are the rules deleted, or none are."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (1, 2))
+    library.insert_correction_data("R2", 180, (0, 0))
+    dialog.populate_corrections_list()
+    changed: list[Any] = []
+
+    def another_writer_then_yes() -> int:
+        """Change the shared database while the user reads the question."""
+        if change == "added":
+            library.insert_correction_data("R3", 270, (0, 0))
+        elif change == "edited":
+            library.update_correction_data("R1", 0, (5, 5))
+        elif change == "deleted":
+            library.delete_correction_row(dialog.correction_snapshot.rows[0].rowid)
+        else:
+            library.insert_lcsc_correction_data("C25804", 90, (0, 0))
+        changed.extend(library.read_correction_data().rows)
+        return modules.wx.ID_YES
+
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = (
+        another_writer_then_yes
+    )
+
+    assert dialog.delete_all_corrections() is False
+
+    assert "2 correction rules" in modules.wx.MessageDialog.call_args.args[1]
+    assert library.read_correction_data().rows == tuple(changed)
+    assert "changed" in str(modules.wx.MessageBox.call_args)
+    modules.wx.PostEvent.assert_not_called()
+    assert dialog.correction_snapshot.rows == tuple(changed)
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = None
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+    assert dialog.delete_all_corrections() is True
+    assert library.read_correction_data().rows == ()
+
+
+def test_issue787_make_local_then_delete_all_survives_reopening(
+    modules: SimpleNamespace, project_library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make local, Delete all, reopen: the board keeps no rules, global keeps its own."""
+    library_type = modules.library.Library
+    dialog = manager(modules, project_library, monkeypatch)
+    assert dialog.global_corrections.GetValue() is True
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+    dialog.global_corrections.SetValue(False)
+    assert dialog.on_global_corrections_changed() is True
+    assert dialog.correction_snapshot.scope == "local"
+    assert [row.pattern for row in dialog.correction_snapshot.rows] == ["GLOBAL"]
+
+    assert dialog.delete_all_corrections() is True
+
+    assert "board's local" in modules.wx.MessageDialog.return_value.ExtendedMessage
+    assert dialog.correction_snapshot.rows == ()
+    assert dialog.delete_all_button.enabled is False
+    reopened = library_type(project_library.parent)
+    assert reopened.correctionsdb_file == reopened.localcorrectionsdb_file
+    snapshot = reopened.read_correction_data()
+    assert (snapshot.scope, snapshot.rows, snapshot.corrections, snapshot.issues) == (
+        "local",
+        (),
+        (),
+        (),
+    )
+    global_rules = reopened.read_correction_data(reopened.globalcorrectionsdb_file)
+    assert [row.pattern for row in global_rules.rows] == ["GLOBAL"]
+    reopened_dialog = manager(modules, reopened, monkeypatch)
+    assert reopened_dialog.global_corrections.GetValue() is False
+    assert reopened_dialog.corrections_list.rows == []
+    assert reopened_dialog.delete_all_button.enabled is False

@@ -15,10 +15,12 @@ from .schematic_fields import update_symbol_fields
 from .schematic_links import SchematicIndex
 from .schematic_safety import (
     SchematicLockedError,
+    assert_distinct_schematic_backups,
     assert_schematics_not_locked,
     assert_schematics_writable,
     atomic_write_schematic,
     matching_project_names,
+    prepare_schematic_backups,
     project_schematic_path,
 )
 from .schematic_snapshot import (
@@ -205,15 +207,29 @@ class SchematicExport:
             )
             for path, text in index.texts.items()
         }
+        project_path = getattr(self.parent, "project_path", None)
+        backup_root = (
+            project_path if isinstance(project_path, str) and project_path else None
+        )
+        # A sheet the export leaves as it was read keeps its file and backup
+        changed = [
+            path
+            for path in encountered
+            if rendered[index.file_paths[path]] != index.texts[index.file_paths[path]]
+        ]
+        if backup_root is not None and changed:
+            prepare_schematic_backups(changed, backup_root)
+            # Unchanged sheets count too: their backups must survive the save
+            assert_distinct_schematic_backups(encountered, backup_root)
         # Preserve every independently named hardlink, but write symlink aliases
         # only once so a second write cannot replace its original backup.
         written: set[tuple[int, int]] = set()
-        for path in encountered:
+        for path in changed:
             physical = index.file_paths[path]
             identity = _file_identity(path)
             if identity is not None and identity in written:
                 continue
-            atomic_write_schematic(path, rendered[physical])
+            atomic_write_schematic(path, rendered[physical], backup_root)
             identity = _file_identity(path)
             if identity is not None:
                 written.add(identity)

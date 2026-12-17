@@ -751,7 +751,8 @@ def test_assignments_export_to_this_kicads_own_schematic(
         for reference in SYMBOLS
     }
     assert set(outcome.saved) == linked and not outcome.diagnostics
-    assert Path(f"{schematic}_old").read_text(encoding="utf-8") == original
+    backup = project / "jlcpcb" / "schematic-backups" / f"{schematic.name}_old"
+    assert backup.read_text(encoding="utf-8") == original
     exported = schematic.read_text(encoding="utf-8")
     assert exported.count('"C25804"') == 1
     restored = _without_new_field(exported, "C25744").replace('"C25804"', '"C17414"')

@@ -10,6 +10,11 @@ import sqlite3
 from typing import Any, Optional, Union
 from uuid import uuid4
 
+# SQLite retries a busy lock with its own backoff for up to this long. That
+# rides out a concurrent save or parts-store write on project.db, and a lock
+# that is held longer still fails promptly.
+BUSY_TIMEOUT_S = 0.05
+
 PathValue = Union[str, os.PathLike]
 
 
@@ -47,10 +52,10 @@ class ImpedanceDatabase:
 
     @contextmanager
     def connect(self, write: bool = False) -> Iterator[sqlite3.Connection]:
-        """Fail promptly on contention and atomically commit or roll back writes."""
+        """Wait out brief contention, fail promptly on a held lock, commit atomically."""
         connection = sqlite3.connect(
             str(self.path) if write else f"{self.path.as_uri()}?mode=ro",
-            timeout=0.0,
+            timeout=BUSY_TIMEOUT_S,
             uri=not write,
         )
         try:

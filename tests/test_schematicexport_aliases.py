@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from .test_schematicexport import _load_schematic, _module, _schematic
+from .test_schematicexport import _backup, _load_schematic, _module, _schematic
 
 
 def _row(value: str, *, excluded: bool = False) -> dict[str, object]:
@@ -44,7 +44,7 @@ def _save(
     assert outcome.saved == ("footprint-R1",)
     assert not outcome.diagnostics
     assert path.read_bytes() == expected.encode("utf-8")
-    assert path.with_name(path.name + "_old").read_bytes() == original.encode("utf-8")
+    assert _backup(path, tmp_path).read_bytes() == original.encode("utf-8")
     target = _module.SchematicIndex.from_paths([str(path)]).resolve(
         "/root-R1/symbol-R1"
     )
@@ -87,7 +87,8 @@ def test_native_alias_names_are_reused_without_normalizing_their_spelling(
     path = tmp_path / "board.kicad_sch"
     _load_schematic(tmp_path, monkeypatch, version, [path], [_row(value)])
     assert path.read_bytes() == expected.encode("utf-8")
-    assert path.with_name(path.name + "_old").read_bytes() == expected.encode("utf-8")
+    # The repeat save changes nothing, so the first save's backup stays
+    assert _backup(path, tmp_path).read_bytes() == original.encode("utf-8")
 
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
@@ -222,7 +223,8 @@ def test_malformed_schematic_preserves_original_and_existing_backup(
     else:
         original = original[:-2] + '  (text "unterminated)\n)\n'
     path = tmp_path / "board.kicad_sch"
-    backup = path.with_name(path.name + "_old")
+    backup = _backup(path, tmp_path)
+    backup.parent.mkdir(parents=True)
     original_bytes = original.encode("utf-8")
     previous_backup = b"previous schematic backup\r\n\x00\xff"
     path.write_bytes(original_bytes)
@@ -239,4 +241,4 @@ def test_malformed_schematic_preserves_original_and_existing_backup(
 
     assert path.read_bytes() == original_bytes
     assert backup.read_bytes() == previous_backup
-    assert set(tmp_path.iterdir()) == {path, backup}
+    assert {item for item in tmp_path.rglob("*") if item.is_file()} == {path, backup}
