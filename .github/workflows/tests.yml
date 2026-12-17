@@ -95,7 +95,7 @@ jobs:
           # Bump the prefix to refresh dependencies before the next UTC week.
           echo "DEPENDENCY_REVISION=1-$(date -u +%G-W%V)" >> "$GITHUB_ENV"
       - name: Cache Python downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cache/native-tests/pip
           key: pip-lanes-${{ env.ARCHITECTURE }}-${{ hashFiles('pyproject.toml') }}
@@ -142,7 +142,7 @@ jobs:
         run: python3 -m scripts.report_budget_headroom --label "$LANE" ".cache/native-tests/$LANE"
       - name: Retain test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.lane }}
           path: .cache/native-tests/${{ matrix.lane }}

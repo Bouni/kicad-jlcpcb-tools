@@ -250,8 +250,26 @@ def _is_soldered(pad_node: list[object]) -> bool:
     )
 
 
-def _parse_pad(pad_node: list[object]) -> Optional[KiCadPad]:
-    """Parse a (pad ...) node into a KiCadPad, or None if it should be skipped."""
+def _side_land(pad_node: list[object], layer: str) -> Optional[list[object]]:
+    """Return the (layer ...) node a pad's padstack has for the copper ``layer``, or None.
+
+    KiCad writes a pad's main shape and size from its front copper, and a
+    padstack's other lands in a (padstack ...) node, one (layer ...) each.
+    Flipping a footprint to the back swaps its front and back lands, so a
+    back-side footprint's own land is the one written for B.Cu.
+    """
+    for land in _find_all_direct(_find_direct(pad_node, "padstack"), "layer"):
+        if _str_arg(land) == layer:
+            return land
+    return None
+
+
+def _parse_pad(pad_node: list[object], layer: str = "F.Cu") -> Optional[KiCadPad]:
+    """Parse a (pad ...) node into a KiCadPad, or None if it should be skipped.
+
+    The size and shape are the pad's land on ``layer``, the copper of its
+    footprint's side, as the live reader reads them.
+    """
     # pad_node[0] = "pad", [1] = number, [2] = type, [3] = shape, ...
     if len(pad_node) < 4:
         return None
@@ -270,7 +288,8 @@ def _parse_pad(pad_node: list[object]) -> Optional[KiCadPad]:
     if px is None or py is None:
         return None
 
-    size_node = _find_direct(pad_node, "size")
+    land = _side_land(pad_node, layer) if layer != "F.Cu" else None
+    size_node = _find_direct(pad_node if land is None else land, "size")
     if size_node is None:
         return None
     pw = _float_arg(size_node, 1)
@@ -290,6 +309,8 @@ def _parse_pad(pad_node: list[object]) -> Optional[KiCadPad]:
         pin_function = _str_arg(function_node, 1) or ""
 
     shape = pad_node[3] if len(pad_node) > 3 and isinstance(pad_node[3], str) else ""
+    if land is not None:
+        shape = _str_arg(_find_direct(land, "shape")) or shape
     return KiCadPad(
         number=number,
         x=px,
@@ -406,7 +427,7 @@ def _parse_footprint(fp_node: list[object]) -> Optional[KiCadFootprint]:
     # Pads
     pads: list[KiCadPad] = []
     for pad_node in _find_all_direct(fp_node, "pad"):
-        pad = _parse_pad(pad_node)
+        pad = _parse_pad(pad_node, layer)
         if pad is not None:
             pads.append(pad)
 

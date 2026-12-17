@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 import logging
 from typing import Any, Optional
 
-import wx  # pylint: disable=import-error
 import wx.dataview as dv
 
 from .bom_estimation.assembly_mode import (
@@ -19,7 +18,7 @@ from .dataview_highlight import (
     expand_footprint,
     expand_value,
 )
-from .helpers import apply_side_cell_style, loadIconScaled
+from .helpers import apply_side_cell_style, loadIconScaled, warning_colour
 from .lcsc import normalize_lcsc
 from .natural_sort import natural_sort_key
 from .partselector_columns import COLUMN_INDEX, MODEL_COLUMN_TYPES
@@ -267,15 +266,9 @@ class PartListDataModel(_StockDataModel):
                 row
                 and str(row[self.columns["REF_COL"]] or "") in self.stock_concern_refs
             ):
-                background = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
-                colour = (
-                    wx.Colour(255, 211, 102)
-                    if background.GetLuminance() < 0.5
-                    else wx.Colour(128, 52, 0)
-                )
                 # Cocoa retains custom cell backgrounds after their attributes
                 # clear. Foreground-only concern preserves native row striping.
-                attr.SetColour(colour)
+                attr.SetColour(warning_colour())
                 attr.SetBold(True)
                 return True
             return False
