@@ -1,6 +1,10 @@
 ---
 # This is a workflow to generate the zip file and metadata.json for KiCAD PCM
 # https://gitlab.com/kicad/addons/metadata/-/merge_requests/14
+#
+# It packages one tag and publishes it to bouni-kicad-repository. A release
+# published by hand starts it; the Nightly and Release workflows call it, since
+# a release they create with GITHUB_TOKEN starts no other workflow.
 
 name: KiCAD PCM packaging
 on:  # yamllint disable-line rule:truthy
@@ -8,23 +12,57 @@ on:  # yamllint disable-line rule:truthy
     types:
       - published
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to package and publish again
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to package and publish
+        required: true
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   create_archive:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
-      - name: Get latest tag
-        uses: oprypin/find-latest-tag@v1
-        with:
-          repository: Bouni/kicad-jlcpcb-tools
-          releases-only: true
-        id: latest-release
-
-      - name: Checkout repo
+      - name: Checkout the release tag
         uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          # Every tag, so the version check can see the newest nightly.
+          fetch-depth: 0
+
+      - name: Work out the PCM version and status
+        id: pcm
+        run: python3 -m scripts.release_versions info "$TAG" >> "$GITHUB_OUTPUT"
+
+      # A zip already on the release, from an earlier run for this tag, is
+      # reused and never replaced: a new build differs from it (zip records
+      # when each file was checked out), and the plugin manager may list its
+      # checksum already or be about to.
+      - name: Download the zip already on the release, if any
+        id: zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download "$TAG" --pattern "KiCAD-PCM-$TAG.zip" --dir PCM; then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create archive
-        run: sh ./PCM/create_pcm_archive.sh ${{ steps.latest-release.outputs.tag }}
+        env:
+          PCM_VERSION: ${{ steps.pcm.outputs.version }}
+          PCM_STATUS: ${{ steps.pcm.outputs.status }}
+          REUSE_ZIP: ${{ steps.zip.outputs.reused == 'true' }}
+        run: sh ./PCM/create_pcm_archive.sh "$TAG" "$PCM_VERSION" "$PCM_STATUS"
 
       - name: Read the KiCad version range from the archive metadata
         run: |
@@ -34,19 +72,42 @@ jobs:
             PCM/archive/metadata.json >> "$GITHUB_ENV"
 
       - name: Upload zip as asset to release
+        if: steps.zip.outputs.reused != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: ./PCM/KiCAD-PCM-${{ steps.latest-release.outputs.tag }}.zip
-          asset_name: KiCAD-PCM-${{ steps.latest-release.outputs.tag }}.zip
-          overwrite: true
-          tag: ${{ steps.latest-release.outputs.tag }}
+          file: ./PCM/KiCAD-PCM-${{ env.TAG }}.zip
+          asset_name: KiCAD-PCM-${{ env.TAG }}.zip
+          # Two runs for one tag can both find no zip and build one each: the
+          # second upload fails here, before it starts a rebuild.
+          overwrite: false
+          tag: ${{ env.TAG }}
 
       - name: Trigger custom kicad repo rebuild
+        id: rebuild
         uses: benc-uk/workflow-dispatch@v1
         with:
           workflow: Rebuild repository
           ref: refs/heads/main
           repo: Bouni/bouni-kicad-repository
           token: ${{ secrets.PERSONAL_TOKEN }}
-          inputs: '{ "VERSION": "${{env.VERSION}}", "DOWNLOAD_SHA256": "${{env.DOWNLOAD_SHA256}}", "DOWNLOAD_SIZE": "${{env.DOWNLOAD_SIZE}}", "DOWNLOAD_URL": "${{env.DOWNLOAD_URL}}", "INSTALL_SIZE": "${{env.INSTALL_SIZE}}", "KICAD_VERSION": "${{env.KICAD_VERSION}}", "KICAD_VERSION_MAX": "${{env.KICAD_VERSION_MAX}}" }'
+          inputs: '{ "VERSION": "${{env.VERSION}}", "STATUS": "${{env.STATUS}}", "DOWNLOAD_SHA256": "${{env.DOWNLOAD_SHA256}}", "DOWNLOAD_SIZE": "${{env.DOWNLOAD_SIZE}}", "DOWNLOAD_URL": "${{env.DOWNLOAD_URL}}", "INSTALL_SIZE": "${{env.INSTALL_SIZE}}", "KICAD_VERSION": "${{env.KICAD_VERSION}}", "KICAD_VERSION_MAX": "${{env.KICAD_VERSION_MAX}}" }'
+          wait-for-completion: true
+
+      # Fail unless the rebuild succeeded: a nightly that never reaches the
+      # plugin manager would otherwise pass unseen, and the next night skips
+      # its commit because it is tagged already. The action's own sync-status
+      # fails only on "failure" and "cancelled", and stops waiting after 15
+      # minutes without failing.
+      - name: Check the repository rebuild succeeded
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_TOKEN }}
+          RUN_ID: ${{ steps.rebuild.outputs.runId }}
+        run: |
+          conclusion=$(gh run view "$RUN_ID" -R Bouni/bouni-kicad-repository \
+            --json conclusion --jq .conclusion)
+          if [ "$conclusion" != success ]; then
+            echo "::error::The repository rebuild ended '${conclusion:-unfinished}':" \
+              "https://github.com/Bouni/bouni-kicad-repository/actions/runs/$RUN_ID"
+            exit 1
+          fi

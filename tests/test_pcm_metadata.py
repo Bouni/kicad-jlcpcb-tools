@@ -1,5 +1,6 @@
 """Keep the supported KiCad range consistent in both PCM metadata forms."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 from typing import Any
+from zipfile import ZipFile
 
 import pytest
 
@@ -52,6 +54,7 @@ def _write_archive_metadata(template: str, metadata_path: Path) -> dict[str, Any
         env={
             **os.environ,
             "VERSION": "2026.09.15",
+            "STATUS": "stable",
             "METADATA_FILE": str(metadata_path),
         },
         check=True,
@@ -112,7 +115,7 @@ def test_archive_metadata_keeps_minimum_without_release_download_fields(
     assert archive["versions"] == [
         {
             "version": "2026.09.15",
-            "status": "testing",
+            "status": "stable",
             "kicad_version": minimum_version,
             "kicad_version_max": "10.0",
         }
@@ -136,10 +139,150 @@ def test_archive_metadata_without_a_maximum_stays_valid(tmp_path: Path) -> None:
     assert archive["versions"] == [
         {
             "version": "2026.09.15",
-            "status": "testing",
+            "status": "stable",
             "kicad_version": minimum,
         }
     ]
+
+
+def test_release_dispatch_passes_the_pcm_version_and_status() -> None:
+    """The repository rebuild lists the PCM version, not the tag, with its status."""
+    inputs = _dispatch_inputs()
+
+    assert inputs["VERSION"] == "${{env.VERSION}}"
+    assert inputs["STATUS"] == "${{env.STATUS}}"
+
+
+def _source_tree(tmp_path: Path) -> None:
+    """Lay out the smallest source tree the archive script packages."""
+    required = ("zip", "unzip", "shasum", "sed", "awk", "grep")
+    missing = [command for command in required if shutil.which(command) is None]
+    if missing:
+        pytest.skip(f"PCM build tools unavailable: {', '.join(missing)}")
+    script = (_PCM / "create_pcm_archive.sh").read_text(encoding="utf-8")
+    files = script.split("for file in ", 1)[1].split(";", 1)[0].split()
+    directories = script.split("for dir in ", 1)[1].split(";", 1)[0].split()
+    # The smallest source tree the script packages: one file of each kind.
+    for name in files:
+        if "*" not in name:
+            (tmp_path / name).write_text("{}\n", encoding="utf-8")
+    (tmp_path / "plugin.py").write_text("", encoding="utf-8")
+    for name in directories:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/example_post_generate_git_checkpoint.sh").write_text(
+        "", encoding="utf-8"
+    )
+    shutil.copytree(
+        _PCM, tmp_path / "PCM", ignore=shutil.ignore_patterns("archive", "*.zip")
+    )
+
+
+def _archive(
+    tmp_path: Path, version: str = "2026.1216", reuse: bool = False
+) -> dict[str, str]:
+    """Run the archive script for nightly-2026-12-16; return what it exports."""
+    github_env = tmp_path / "github_env"
+    github_env.write_text("", encoding="utf-8")
+    subprocess.run(
+        [
+            _shell(),
+            "PCM/create_pcm_archive.sh",
+            "nightly-2026-12-16",
+            version,
+            "development",
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "GITHUB_ENV": str(github_env),
+            "REUSE_ZIP": "true" if reuse else "false",
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return dict(
+        line.split("=", 1)
+        for line in github_env.read_text(encoding="utf-8").splitlines()
+    )
+
+
+def test_nightly_archive_is_named_by_tag_and_listed_by_pcm_version(
+    tmp_path: Path,
+) -> None:
+    """A nightly's zip and download URL use its tag; KiCad sees YYYY.MMDD, development."""
+    _source_tree(tmp_path)
+    exported = _archive(tmp_path)
+
+    with ZipFile(tmp_path / "PCM" / "KiCAD-PCM-nightly-2026-12-16.zip") as archive:
+        metadata = json.loads(archive.read("metadata.json"))
+        version_file = archive.read("plugins/VERSION").decode().strip()
+    assert metadata["versions"][0]["version"] == "2026.1216"
+    assert metadata["versions"][0]["status"] == "development"
+    assert version_file == "nightly-2026-12-16"
+    assert exported["VERSION"] == "2026.1216"
+    assert exported["STATUS"] == "development"
+    # The URL goes into a JSON string, so its slashes come escaped.
+    assert json.loads(f'"{exported["DOWNLOAD_URL"]}"') == (
+        "https://github.com/Bouni/kicad-jlcpcb-tools/releases/download/"
+        "nightly-2026-12-16/KiCAD-PCM-nightly-2026-12-16.zip"
+    )
+
+
+def test_a_retry_reuses_the_zip_already_on_the_release(tmp_path: Path) -> None:
+    """A zip uploaded before the plugin manager lists it keeps its checksum on a retry.
+
+    A rebuild would differ (zip records when each file was checked out), and
+    the feed would then name one zip's checksum while the URL served another.
+    """
+    _source_tree(tmp_path)
+    first = _archive(tmp_path)
+    zip_file = tmp_path / "PCM" / "KiCAD-PCM-nightly-2026-12-16.zip"
+    published = zip_file.read_bytes()
+    # A fresh checkout: anything rebuilt now would come out different.
+    (tmp_path / "plugin.py").write_text("# checked out again\n", encoding="utf-8")
+    shutil.rmtree(tmp_path / "PCM" / "archive")
+
+    retry = _archive(tmp_path, reuse=True)
+
+    assert zip_file.read_bytes() == published
+    assert retry == first
+    assert retry["DOWNLOAD_SHA256"] == hashlib.sha256(published).hexdigest()
+    # The range step reads the published zip's metadata.
+    metadata = json.loads(
+        (tmp_path / "PCM" / "archive" / "metadata.json").read_text(encoding="utf-8")
+    )
+    assert metadata["versions"][0]["version"] == "2026.1216"
+
+
+def test_a_reused_zip_must_carry_this_tags_version(tmp_path: Path) -> None:
+    """A zip on the release built as another version is refused, not republished."""
+    _source_tree(tmp_path)
+    _archive(tmp_path)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        _archive(tmp_path, version="2026.1217", reuse=True)
+    assert 'does not have "version": "2026.1217"' in refused.value.stdout
+
+
+def _step(name: str) -> str:
+    """Return the text of the kicad-pcm.yml step with this name."""
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    return workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[
+        0
+    ]
+
+
+def test_the_release_zip_is_never_replaced() -> None:
+    """A retry reuses the zip on the release, and a racing second build fails to upload."""
+    assert "REUSE_ZIP: ${{ steps.zip.outputs.reused == 'true' }}" in _step(
+        "Create archive"
+    )
+    upload = _step("Upload zip as asset to release")
+    assert "if: steps.zip.outputs.reused != 'true'" in upload
+    assert "overwrite: false" in upload
+    assert "overwrite: true" not in _WORKFLOW.read_text(encoding="utf-8")
 
 
 def test_release_dispatch_passes_the_archive_kicad_range(tmp_path: Path) -> None:
