@@ -573,9 +573,10 @@ def test_real_constructor_scopes_cache_and_readiness_to_initialized_library(
         provider = MagicMock()
         board_path = tmp_path / "test.kicad_pcb"
         board_path.write_text("(kicad_pcb)\n", encoding="utf-8")
-        board = MagicMock(spec=["GetFileName", "GetFootprints"])
+        board = MagicMock(spec=["GetFileName", "GetFootprints", "GetVariantNamesForUI"])
         board.GetFileName.return_value = str(board_path)
         board.GetFootprints.return_value = []
+        board.GetVariantNamesForUI.return_value = ["< Default >"]
         provider.get_pcbnew().GetBoard.return_value = board
         provider.get_pcbnew().GetMajorMinorVersion.return_value = "10.0"
         window = module.JLCPCBTools(None, provider)

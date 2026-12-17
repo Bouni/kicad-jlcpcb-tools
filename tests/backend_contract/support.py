@@ -1,8 +1,9 @@
 """Describe a board once and build it in each backend under test.
 
-A contract test describes footprints with ``Part``; a builder returns a
-``Board``: a backend holding those footprints, a way to close the board as
-its editor would, and a way to make one footprint's writes fail.
+A contract test describes footprints with ``Part``, and the board's design
+variants with ``Variants``; a builder returns a ``Board``: a backend holding
+those footprints, a way to close the board as its editor would, and a way
+to make one footprint's writes fail.
 """
 
 from collections.abc import Callable, Sequence
@@ -27,6 +28,32 @@ class PadSpec:
 
 
 @dataclass(frozen=True)
+class RecordSpec:
+    """A footprint's record for a design variant.
+
+    It holds the text of each field the variant overrides, and the variant's
+    own flags.
+    """
+
+    variant: str
+    fields: tuple[tuple[str, str], ...] = ()
+    dnp: bool = False
+    exclude_from_bom: bool = False
+    exclude_from_pos: bool = False
+
+
+@dataclass(frozen=True)
+class Variants:
+    """The board's design variants after Default, and the editor's current one.
+
+    ``defined`` gives each variant as (name, description).
+    """
+
+    defined: tuple[tuple[str, str], ...] = ()
+    current: str = ""
+
+
+@dataclass(frozen=True)
 class Part:
     """One footprint as a test describes it."""
 
@@ -45,6 +72,7 @@ class Part:
     angle: float = 0.0  # degrees
     courtyard: tuple[float, ...] = ()  # x0, y0, x1, y1 of a rectangle, footprint frame
     courtyard_stroke: float = 0.05
+    records: tuple[RecordSpec, ...] = ()  # its records for design variants
 
 
 def board_point(part: Part, point: tuple[float, float]) -> tuple[int, int]:
@@ -104,6 +132,7 @@ class Board:
     fail_writes: Callable[..., None]
     delete: Callable[[str], None]
     move_first: Callable[[str], None]
+    holds_variants: bool = True
     builtin_fields: tuple[str, ...] = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp: bool = True
     keeps_repeated_fields: bool = True
@@ -112,43 +141,68 @@ class Board:
     edits_reference: bool = True
 
 
-def fake_board(modules: SimpleNamespace, parts: Sequence[Part], _request: Any) -> Board:
+def fake_board(
+    modules: SimpleNamespace,
+    parts: Sequence[Part],
+    _request: Any,
+    variants: Variants = Variants(),
+) -> Board:
     """Hold the parts in memory, placed as KiCad places a top-side footprint."""
     fake = modules.fake
+    keys = modules.api.footprint_keys(
+        f"uuid-{uuid_owner(parts, index)}" for index in range(len(parts))
+    )
     backend = fake.FakeBackend(
-        fake.component(
-            part.reference,
-            uuid=f"uuid-{uuid_owner(parts, index)}",
-            value=part.value,
-            footprint=part.footprint,
-            fields=part.fields,
-            hidden=part.hidden,
-            dnp=part.dnp,
-            exclude_from_bom=part.exclude_from_bom,
-            exclude_from_pos=part.exclude_from_pos,
-            side=part.side,
-            position_nm=board_point(part, (0.0, 0.0)),
-            orientation_deg=part.angle,
-            pads=[
-                fake.pad(
-                    pad.kind,
-                    number=pad.number,
-                    position_nm=board_point(part, pad.at),
-                    size_nm=(round(pad.size[0] * MM), round(pad.size[1] * MM)),
-                    orientation_deg=pad.angle + part.angle,
-                    pin_function=pad.pin_function,
-                )
-                for pad in part.pads
-            ],
-            courtyard=[
-                modules.records.CourtyardShape(
-                    courtyard_box(part), round(part.courtyard_stroke * MM)
-                )
-            ]
-            if part.courtyard
-            else [],
-        )
-        for index, part in enumerate(parts)
+        (
+            fake.component(
+                part.reference,
+                uuid=f"uuid-{uuid_owner(parts, index)}",
+                value=part.value,
+                footprint=part.footprint,
+                fields=part.fields,
+                hidden=part.hidden,
+                dnp=part.dnp,
+                exclude_from_bom=part.exclude_from_bom,
+                exclude_from_pos=part.exclude_from_pos,
+                side=part.side,
+                position_nm=board_point(part, (0.0, 0.0)),
+                orientation_deg=part.angle,
+                pads=[
+                    fake.pad(
+                        pad.kind,
+                        number=pad.number,
+                        position_nm=board_point(part, pad.at),
+                        size_nm=(round(pad.size[0] * MM), round(pad.size[1] * MM)),
+                        orientation_deg=pad.angle + part.angle,
+                        pin_function=pad.pin_function,
+                    )
+                    for pad in part.pads
+                ],
+                courtyard=[
+                    modules.records.CourtyardShape(
+                        courtyard_box(part), round(part.courtyard_stroke * MM)
+                    )
+                ]
+                if part.courtyard
+                else [],
+            )
+            for index, part in enumerate(parts)
+        ),
+        variants=[
+            modules.records.VariantDefinition(name, name, description)
+            for name, description in variants.defined
+        ],
+        records={
+            (keys[index], record.variant): fake.VariantRecord(
+                dict(record.fields),
+                record.dnp,
+                record.exclude_from_bom,
+                record.exclude_from_pos,
+            )
+            for index, part in enumerate(parts)
+            for record in part.records
+        },
+        current_variant=variants.current,
     )
 
     def close() -> None:

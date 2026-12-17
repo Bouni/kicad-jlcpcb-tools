@@ -55,10 +55,10 @@ class SwigBackend:
 
     def info(self) -> BoardInfo:
         """Identify the open board without reading its footprints."""
-        return read_info(self._board())
+        return read_info(self._board(), self._dialect)
 
     def snapshot(self) -> BoardSnapshot:
-        """Read every footprint of the open board in its Default state.
+        """Read every footprint of the open board in every design variant it has.
 
         Raise BoardChanged when no board is open.
         """

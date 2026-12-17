@@ -2,7 +2,7 @@
 
 The snapshot's reads of the board and its footprints are made here, and
 nothing returned holds a SWIG object. What differs between KiCad majors is
-read through the caller's dialect. Code outside the backend still makes its
+read through the caller's dialect, and design variants through ``variants``. Code outside the backend still makes its
 own SWIG reads for what the records do not hold yet.
 """
 
@@ -27,6 +27,7 @@ from ..records import (
     footprint_revision,
 )
 from .dialects import Dialect
+from .variants import read_definitions, read_variant_state
 
 # FOOTPRINT_ATTR_T bits, the same in KiCad 7 to 10. KiCad 10 moved FP_DNP,
 # so the dialect reads DNP instead.
@@ -78,9 +79,17 @@ def board_identity(board: Any) -> str:
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 
-def read_info(board: Any) -> BoardInfo:
+def _info(board: Any, has_variants: bool) -> BoardInfo:
     """Identify the open board and its file."""
-    return BoardInfo(board_identity(board), str(board.GetFileName()))
+    return BoardInfo(board_identity(board), str(board.GetFileName()), has_variants)
+
+
+def read_info(board: Any, dialect: Dialect) -> BoardInfo:
+    """Identify the open board and its file, and say whether it has design variants."""
+    return _info(
+        board,
+        dialect.holds_variants and len(tuple(board.GetVariantNamesForUI())) > 1,
+    )
 
 
 def _pad_shape(value: int) -> str:
@@ -239,10 +248,16 @@ def live_revision(footprint: Any, uuid_count: int, state: ComponentState) -> str
 
 
 def _component(
-    footprint: Any, dialect: Dialect, courtyard_layers: _CourtyardLayers
+    footprint: Any,
+    dialect: Dialect,
+    courtyard_layers: _CourtyardLayers,
+    variants: tuple[str, ...],
 ) -> ComponentRecord:
-    """Read one footprint with its Default state."""
+    """Read one footprint with its Default state and its state in each of ``variants``."""
     state = read_state(footprint, dialect)
+    states = {"": state}
+    for name in variants:
+        states[name] = read_variant_state(footprint, name, state)
     uuid, footprint_lib_id, schematic_path, side = _identity(footprint)
     # A footprint's layer is its side's copper, F.Cu or B.Cu.
     side_copper = int(footprint.GetLayer()) if dialect.padstacks else None
@@ -256,21 +271,25 @@ def _component(
         float(footprint.GetOrientation().AsDegrees()),
         tuple(_pad(pad, side_copper) for pad in footprint.Pads()),
         _courtyard(footprint, courtyard_layers, dialect.footprint_shape_class),
-        {"": state},
+        states,
     )
 
 
 def read_snapshot(board: Any, dialect: Dialect) -> BoardSnapshot:
-    """Read every footprint of the open board in its Default state.
+    """Read every footprint of the open board in every design variant it has.
 
-    ``dialect`` is the running KiCad's, from ``dialects.select``.
+    ``dialect`` is the running KiCad's, from ``dialects.select``. A KiCad
+    without design variants has Default only.
     """
-    info = read_info(board)
-    names = getattr(board, "GetVariantNamesForUI", None)
-    # KiCad 10 lists its translated label for Default first.
-    label = str(tuple(names())[0]) if callable(names) else "Default"
+    if dialect.holds_variants:
+        definitions = read_definitions(board)
+        current = str(board.GetCurrentVariant())
+    else:
+        definitions, current = (VariantDefinition("", "Default"),), ""
+    named = tuple(definition.name for definition in definitions[1:])
     layers = _CourtyardLayers(board)
     components = tuple(
-        _component(footprint, dialect, layers) for footprint in board.GetFootprints()
+        _component(footprint, dialect, layers, named)
+        for footprint in board.GetFootprints()
     )
-    return BoardSnapshot(info, (VariantDefinition("", label),), components)
+    return BoardSnapshot(_info(board, bool(named)), definitions, components, current)

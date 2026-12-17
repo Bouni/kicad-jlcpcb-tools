@@ -29,6 +29,8 @@ class Dialect:
       circle, rectangle or polygon drawn in a footprint reports.
     - ``padstacks``: whether a pad can have a land of its own on each copper
       layer, so that its size and shape are read on a named layer.
+    - ``holds_variants``: whether a board has design variants, each giving a
+      footprint fields and assembly flags of its own.
     """
 
     major: int
@@ -39,6 +41,7 @@ class Dialect:
     sorts_fields: bool
     footprint_shape_class: str
     padstacks: bool
+    holds_variants: bool
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read every field of a footprint in KiCad's order, with its visibility.

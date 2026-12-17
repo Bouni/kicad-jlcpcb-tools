@@ -1,4 +1,4 @@
-"""KiCad 10: the same footprint fields as KiCad 9; groups moved into EDA_GROUP."""
+"""KiCad 10: KiCad 9's footprint fields, design variants, groups in EDA_GROUP."""
 
 from typing import Any
 
@@ -16,6 +16,7 @@ class KiCad10(Dialect):
     sorts_fields = False
     footprint_shape_class = "PCB_SHAPE"
     padstacks = True
+    holds_variants = True
 
     def group_board_item(self, pcbnew: Any, group: Any) -> Any:
         """Reach the BOARD_ITEM behind the EDA_GROUP that GetParentGroup() gives.

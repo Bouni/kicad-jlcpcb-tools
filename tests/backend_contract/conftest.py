@@ -4,14 +4,14 @@ The fake backend runs everywhere; the SWIG backend runs in the native KiCad
 lanes, on boards built in real KiCad.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 
 import pytest
 
 from ..native_kicad_support import native_bindings
 from ..wx_harness import load_siblings
-from .support import Board, Part, fake_board
+from .support import Board, fake_board
 from .swig_board import swig_board
 
 __all__ = ["native_bindings"]
@@ -54,7 +54,10 @@ def backend_modules() -> Iterator[SimpleNamespace]:
 @pytest.fixture(params=["fake", pytest.param("swig", marks=NATIVE_KICAD)])
 def board(
     request: pytest.FixtureRequest, backend_modules: SimpleNamespace
-) -> Callable[[Sequence[Part]], Board]:
-    """Return a factory: parts in, a board in the backend under test out."""
+) -> Callable[..., Board]:
+    """Return a factory: parts in, a board in the backend under test out.
+
+    A ``Variants`` after the parts gives the board design variants.
+    """
     builder = BUILDERS[request.param]
-    return lambda parts: builder(backend_modules, parts, request)
+    return lambda parts, *variants: builder(backend_modules, parts, request, *variants)

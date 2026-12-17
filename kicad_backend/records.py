@@ -1,8 +1,9 @@
 """Immutable facts about the open board, the same whichever backend read them.
 
 Records hold KiCad's raw facts only, and only the facts the plugin reads:
-field text and visibility, the assembly flags, the side, and where KiCad
-has each footprint, its pads and its courtyard on the board. Interpreting
+field text and visibility and the assembly flags in each design variant,
+the side, and where KiCad has each footprint, its pads and its courtyard on
+the board. Interpreting
 them (assignment aliases, LCSC numbers, a pad's place within its footprint)
 is the job of shared code.
 
@@ -27,6 +28,7 @@ class BoardInfo:
 
     board_token: str  # identity of this open board; changes when another opens
     file_name: str  # absolute .kicad_pcb path
+    has_variants: bool = False  # whether it has design variants besides Default
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,11 @@ class ComponentState:
     fields as reopening leaves them; ``replaced_fields`` holds the ones it
     replaces, in the order it replaces them.
 
+    In a design variant the fields and flags are the ones KiCad reports for
+    that variant. ``overridden`` names the fields the variant gives text of
+    its own; every other field shows the footprint's own text. A Default
+    state overrides nothing.
+
     Build states with ``component_state``.
     """
 
@@ -86,6 +93,7 @@ class ComponentState:
     exclude_from_bom: bool
     exclude_from_pos: bool
     replaced_fields: tuple[FieldRecord, ...] = ()
+    overridden: frozenset[str] = frozenset()
     _revision: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -96,19 +104,24 @@ class ComponentState:
         replaced = tuple(self.replaced_fields)
         if any(record.name not in fields for record in replaced):
             raise ValueError("A replaced field needs a later field of its name")
+        overridden = frozenset(self.overridden)
+        if not overridden <= fields.keys():
+            raise ValueError("A variant overrides only fields its state holds")
         object.__setattr__(self, "fields", MappingProxyType(fields))
         object.__setattr__(self, "replaced_fields", replaced)
+        object.__setattr__(self, "overridden", overridden)
 
     @property
     def revision(self) -> str:
         """Return the digest of this state; an edit quotes the one it was made from.
 
-        It covers every field's name, text and visibility, the three flags
-        and the replaced fields. A read that never quotes it never pays for
-        it: it is computed when first asked for.
+        It covers every field's name, text and visibility, the three flags,
+        the replaced fields and, in a variant, the names it overrides. A
+        read that never quotes it never pays for it: it is computed when
+        first asked for.
         """
         if not self._revision:
-            content = (
+            content: tuple[Any, ...] = (
                 [[r.name, r.text, r.visible] for r in self.fields.values()],
                 [
                     bool(self.dnp),
@@ -117,6 +130,8 @@ class ComponentState:
                 ],
                 [[r.name, r.text, r.visible] for r in self.replaced_fields],
             )
+            if self.overridden:
+                content = (*content, sorted(self.overridden))
             encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
             digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
             object.__setattr__(self, "_revision", digest)
@@ -134,12 +149,14 @@ def component_state(
     dnp: bool = False,
     exclude_from_bom: bool = False,
     exclude_from_pos: bool = False,
+    overridden: Iterable[str] = (),
 ) -> ComponentState:
     """Build a state from fields in KiCad's order.
 
     A name that repeats resolves as KiCad resolves it on reopening the
     board: the later field replaces the earlier one in its place. The
     replaced fields are kept, so the state shows the name was repeated.
+    ``overridden`` names the fields a design variant gives text of its own.
     """
     by_name: dict[str, FieldRecord] = {}
     replaced: list[FieldRecord] = []
@@ -153,6 +170,43 @@ def component_state(
         bool(exclude_from_bom),
         bool(exclude_from_pos),
         tuple(replaced),
+        frozenset(overridden),
+    )
+
+
+def variant_state(
+    default: ComponentState,
+    overrides: Mapping[str, str],
+    *,
+    dnp: bool,
+    exclude_from_bom: bool,
+    exclude_from_pos: bool,
+) -> ComponentState:
+    """Build a footprint's state in a design variant, as KiCad resolves it.
+
+    ``default`` is the footprint's own state and ``overrides`` the text the
+    variant gives fields of its own. Each overridden field takes the
+    variant's text in its own place and keeps its visibility; a field only
+    the variant holds goes after the footprint's own, hidden, since the
+    footprint has no field to show it by. Every other field shows the
+    footprint's own. The flags are the variant's.
+    """
+    fields = {
+        name: FieldRecord(name, overrides[name], held.visible)
+        if name in overrides
+        else held
+        for name, held in default.fields.items()
+    }
+    for name, text in overrides.items():
+        if name not in fields:
+            fields[name] = FieldRecord(name, text, False)
+    return ComponentState(
+        fields,
+        bool(dnp),
+        bool(exclude_from_bom),
+        bool(exclude_from_pos),
+        default.replaced_fields,
+        frozenset(overrides),
     )
 
 
@@ -197,6 +251,20 @@ class ComponentRecord:
             self.side,
             self.default,
         )
+
+    def variant_revision(self, variant: str) -> str:
+        """Return the digest an edit of it in ``variant`` quotes.
+
+        Default ("") quotes ``revision``. A design variant's edit also
+        quotes the variant's own state, which shows the footprint's own text
+        wherever the variant overrides nothing, so a change to either makes
+        the edit stale.
+        """
+        if not variant:
+            return self.revision
+        content = [self.revision, variant, self.states[variant].revision]
+        encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def footprint_revision(
@@ -304,6 +372,7 @@ class BoardSnapshot:
     info: BoardInfo
     variants: tuple[VariantDefinition, ...]  # Default ("") first
     components: tuple[ComponentRecord, ...]
+    current_variant: str = ""  # the editor's current variant, "" for Default
 
     _by_key: Mapping[str, ComponentRecord] = field(
         init=False, repr=False, compare=False

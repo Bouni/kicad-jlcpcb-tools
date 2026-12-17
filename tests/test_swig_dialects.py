@@ -125,6 +125,18 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
     else:
         padstacks = True
 
+    # A board with design variants lists them after Default, and a footprint
+    # gives a field its own text in one.
+    board = pcbnew.BOARD()
+    holds_variants = callable(getattr(board, "AddVariant", None))
+    if holds_variants:
+        board.AddVariant("Probe")
+        varied = pcbnew.FOOTPRINT(board)
+        varied.AddVariant("Probe").SetFieldValue("Value", "probed")
+        listed = [str(name) for name in board.GetVariantNamesForUI()][1:]
+        read = str(varied.GetFieldValueForVariant("Probe", "Value"))
+        holds_variants = listed == ["Probe"] and read == "probed"
+
     return {
         "major": int(str(pcbnew.Version()).split(".", 1)[0]),
         "builtin_fields": builtin,
@@ -134,6 +146,7 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         "sorts_fields": added == ["Alpha", "Zeta"],
         "footprint_shape_class": shape_class,
         "padstacks": padstacks,
+        "holds_variants": holds_variants,
     }
 
 
