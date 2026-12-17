@@ -3354,11 +3354,22 @@ class JLCPCBTools(wx.Frame):
             )
             snapshot = self.fabrication.output_snapshot
             if snapshot is not None:
-                findings += passive_value_findings(
+
+                def lookup(code: str) -> Optional[dict[str, Any]]:
+                    """Keep cached records usable while the catalog is updating."""
+                    details = self._catalog_get_part_details(code, refresh_rows=False)
+                    if not details and (
+                        not self.is_catalog_available()
+                        or self.library.is_download_running()
+                    ):
+                        return None
+                    return details
+
+                findings += self.run_generation_step(
+                    "Checking passive part values",
+                    passive_value_findings,
                     snapshot.bom_groups,
-                    lambda code: self._catalog_get_part_details(
-                        code, refresh_rows=False
-                    ),
+                    lookup,
                 )
             order_number = self.settings.get("general", {}).get("order_number")
             if order_number:

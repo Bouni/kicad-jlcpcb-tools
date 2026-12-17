@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import enum
 import logging
 import re
+from typing import Optional
 
 from .bom_csv import BomGroup
 from .copper_zones import EmptyCopperZone
@@ -100,18 +101,28 @@ _PASSIVE_CLASSES = {
     ("Resistors", "Chip Resistor - Surface Mount"): RESISTANCE,
     ("Resistors", "Through Hole Resistors"): RESISTANCE,
     ("Resistors", "Current Sense Resistors / Shunt Resistors"): RESISTANCE,
+    ("Resistors", "Current Sense Resistors/Shunt Resistors"): RESISTANCE,
     ("Capacitors", "Multilayer Ceramic Capacitors MLCC - SMD/SMT"): CAPACITANCE,
     ("Capacitors", "Multilayer Ceramic Capacitors MLCC - Leaded"): CAPACITANCE,
     ("Capacitors", "Aluminum Electrolytic Capacitors - SMD"): CAPACITANCE,
     ("Capacitors", "Aluminum Electrolytic Capacitors - Leaded"): CAPACITANCE,
     ("Capacitors", "Tantalum Capacitors"): CAPACITANCE,
+    ("Capacitors", "Film Capacitors"): CAPACITANCE,
+    ("Capacitors", "Polypropylene Film Capacitors (CBB)"): CAPACITANCE,
+    ("Capacitors", "Through Hole Ceramic Capacitors"): CAPACITANCE,
+    ("Capacitors", "Hybrid Aluminum Electrolytic Capacitors"): CAPACITANCE,
+    ("Capacitors", "Polymer Aluminum Capacitors"): CAPACITANCE,
     ("Inductors, Coils, Chokes", "Inductors (SMD)"): INDUCTANCE,
     ("Inductors, Coils, Chokes", "Power Inductors"): INDUCTANCE,
     ("Inductors, Coils, Chokes", "Molding Power Inductors"): INDUCTANCE,
+    (
+        "Inductors, Coils, Chokes",
+        "Color Ring Inductors / Through Hole Inductors",
+    ): INDUCTANCE,
 }
 
 
-def _catalog_nominal(description: str, quantity: Quantity) -> str | None:
+def _catalog_nominal(description: str, quantity: Quantity) -> Optional[str]:
     """Require a single, standalone catalog value with an explicit unit."""
     # Look for competing values before parsing. A range or tolerance must
     # never make a second number look like the nominal. Hz is not henries.
@@ -133,37 +144,65 @@ def _catalog_nominal(description: str, quantity: Quantity) -> str | None:
 
 
 def passive_value_findings(
-    groups: Sequence[BomGroup], lookup: Callable[[str], Mapping[str, str]]
+    groups: Sequence[BomGroup], lookup: Callable[[str], Optional[Mapping[str, str]]]
 ) -> list[Finding]:
-    """Compare the actual output variant with the local catalog, even for one part."""
+    """Compare the output BOM. A lookup returns None for an unavailable catalog."""
     findings = []
     unchecked = []
+    unavailable = []
     for group in groups:
         if not group.lcsc:
             continue
-        refs = [ref for ref in group.references if quantity_for_reference(ref)]
+        refs = {
+            ref: expected
+            for ref in group.references
+            if (expected := quantity_for_reference(ref)) is not None
+        }
         if not refs:
             continue
         details = lookup(group.lcsc)
+        if details is None:
+            unavailable.extend(refs)
+            continue
         quantity = _PASSIVE_CLASSES.get(
             (details.get("category"), details.get("subcategory"))
         )
+        if quantity is None:
+            unchecked.extend(refs)
+            continue
         description = details.get("description")
-        if quantity is None or not isinstance(description, str):
+        catalog = (
+            _catalog_nominal(description, quantity)
+            if isinstance(description, str)
+            else None
+        )
+        # With no resistance value we cannot rule out a zero-ohm jumper.
+        if quantity == RESISTANCE and catalog is None:
             unchecked.extend(refs)
             continue
-        catalog = _catalog_nominal(description, quantity)
+
+        # A resistor value like 10k cannot be parsed as capacitance. Compare
+        # classes first, exempting zero-ohm links placed in other positions.
+        conflicts = tuple(ref for ref, expected in refs.items() if expected != quantity)
+        if conflicts and catalog != "0Ω":
+            findings.append(
+                Finding(
+                    Severity.WARNING,
+                    "Part types",
+                    f"{group.lcsc}: unexpected component type on {', '.join(conflicts)}",
+                    f"The catalog lists {group.lcsc} under {details['category']}. "
+                    "The reference designators indicate a different "
+                    "type of component. Check the assignment before ordering.",
+                    conflicts,
+                )
+            )
+        matched = tuple(ref for ref, expected in refs.items() if expected == quantity)
+        if not matched:
+            continue
         board = canonicalize(group.comment, quantity)
-        if catalog is None or board is None:
-            unchecked.extend(refs)
-            continue
-        matched = []
-        for ref in refs:
-            if quantity_for_reference(ref) == quantity:
-                matched.append(ref)
-            else:
-                unchecked.append(ref)
-        if matched and board != catalog:
+        if board is None or catalog is None:
+            unchecked.extend(matched)
+        elif board != catalog:
             findings.append(
                 Finding(
                     Severity.WARNING,
@@ -172,9 +211,20 @@ def passive_value_findings(
                     f"The BOM specifies {board}. The local catalog lists {group.lcsc} "
                     f"as {catalog}. Cancel to check the value or choose a different "
                     "part. Generate anyway keeps the current assignment.",
-                    tuple(matched),
+                    matched,
                 )
             )
+    if unavailable:
+        findings.append(
+            Finding(
+                Severity.INFO,
+                "Part values",
+                "The parts catalog is unavailable. Some passive values were not checked.",
+                "Download the parts catalog or wait for its update to finish, "
+                "then run Generate again.",
+                tuple(unavailable),
+            )
+        )
     if unchecked:
         findings.append(
             Finding(
