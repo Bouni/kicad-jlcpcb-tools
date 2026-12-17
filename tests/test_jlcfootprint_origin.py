@@ -4,9 +4,10 @@ import math
 
 import pytest
 
-from jlcfootprint.fit import Placement, align, package_origin, pair_by_name
+from jlcfootprint.fit import Placement, align, centreless, package_origin, pair_by_name
 from jlcfootprint.geometry import Pad, easyeda_pads_to_mm, pad_box_centre
-from jlcfootprint.resolver import Verdict, resolve
+from jlcfootprint.records import SymbolPin
+from jlcfootprint.resolver import APPLIED_STATUSES, Verdict, resolve
 from tools.jlcfootprint import validate_board as validator
 from tools.jlcfootprint.kicad_library import footprints_available, library_pads
 
@@ -155,6 +156,295 @@ def test_the_solver_and_the_origin_agree_on_a_hand_built_offset_drawing():
     origin = package_origin(align(matched_k, matched_j))
 
     assert origin == pytest.approx((0.2, 0.0), abs=1e-9)
+
+
+# ----------------------------------------------------------------------------
+# Centreless pads: a position that need not be the copper's centre
+# ----------------------------------------------------------------------------
+
+
+def lead(number: str, x: float, y: float) -> Pad:
+    """Return one PG-TSDSON-8-FL lead pad as a KiCad footprint draws it."""
+    return Pad(number, x, y, 1.1, 0.4, shape="roundrect")
+
+
+def custom(number: str, x: float, y: float) -> Pad:
+    """Return a custom pad as the readers give it: its anchor, at an anchor-sized size."""
+    return Pad(number, x, y, 0.000001, 0.000001, shape="custom")
+
+
+def jlc_rect(
+    number: str, x: float, y: float, width: float, height: float, rotation: float
+) -> Pad:
+    """Return one JLC pad as easyeda_pads_to_mm gives it."""
+    return Pad(number, x, y, width, height, rotation, shape="RECT")
+
+
+# An Infineon PG-TSDSON-8-FL footprint (Bouni/kicad-jlcpcb-tools#901) that draws the
+# drain pad and the source bar as custom pads anchored at a corner of their copper:
+# the drain's copper box is centred at (0.357, 0) and the bar's at (-1.1, -0.325).
+TSDSON_PADS = [
+    lead("1", -1.45, -0.975),
+    lead("2", -1.45, -0.325),
+    lead("3", -1.45, 0.325),
+    custom("3", -0.9, 0.525),
+    lead("4", -1.45, 0.975),
+    lead("5", 1.45, 0.975),
+    lead("6", 1.45, 0.325),
+    lead("7", 1.45, -0.325),
+    custom("8", 1.212, -1.175),
+    lead("8", 1.45, -0.975),
+]
+# JLC's drawing for C3279301, TSDSON-8-FL_L3.3-W3.3-P0.65-BL, in millimetres.
+TSDSON_JLC = [
+    jlc_rect("1", -0.9749, 1.5004, 0.35, 1.0, 180.0),
+    jlc_rect("2", -0.3249, 1.5004, 0.35, 1.0, 180.0),
+    jlc_rect("3", 0.3249, 1.5004, 0.35, 1.0, 180.0),
+    jlc_rect("4", 0.9749, 1.5004, 0.35, 1.0, 180.0),
+    jlc_rect("5", 0.9751, -1.5004, 0.35, 0.9, 180.0),
+    jlc_rect("6", 0.3251, -1.5004, 0.35, 0.9, 180.0),
+    jlc_rect("7", -0.3249, -1.5004, 0.35, 0.9, 180.0),
+    jlc_rect("8", -0.9751, -1.5004, 0.35, 0.9, 180.0),
+    jlc_rect("8", 0.0051, -0.3851, 1.7, 2.3, 270.0),
+    jlc_rect("3", -0.3051, 1.2499, 0.5, 1.6, 270.0),
+]
+# JLC's drawing for C20069145, SOT-89-3_L4.5-W2.5-P1.50-LS4.0-BR: the tab and the
+# middle lead are one polygon pad, named at a point 0.81 mm from its outline's box.
+SOT89_JLC = [
+    Pad("2", -1.3562, 0.0001, 5.377, 1.9, shape="POLY"),
+    Pad("3", 1.3562, -1.5, 1.575, 0.672, shape="RECT"),
+    Pad("1", 1.3562, 1.5, 1.575, 0.672, shape="RECT"),
+]
+
+
+def resolve_tsdson() -> Verdict:
+    """Resolve the #901 TSDSON footprint against JLC's drawing."""
+    return resolve(
+        TSDSON_PADS,
+        "INFINEON-PG-TSDSON-8-FL",
+        "ok",
+        "TSDSON-8-FL_L3.3-W3.3-P0.65-BL",
+        TSDSON_JLC,
+        [],
+    )
+
+
+def test_a_verdict_whose_pairs_include_a_centreless_pad_has_no_origin():
+    """Solved on the corner anchors, the TSDSON's placement moves JLC's origin, so the pad box stands."""
+    verdict = resolve_tsdson()
+
+    assert (verdict.status, verdict.rotation) == ("green", 270)
+    assert verdict.placement is not None
+    # Pads 3 and 8 are each a lead and a custom pad, so all four of their pairs.
+    assert verdict.placement.centreless_pairs == 4
+    # Both footprints' leads are centred on their origins, so a placement on the
+    # copper would carry JLC's origin onto the footprint's; the two corner
+    # anchors pull it to (0.12, -0.04).
+    assert package_origin(verdict.placement) == pytest.approx(
+        (0.118, -0.035), abs=0.005
+    )
+    assert verdict.origin is None
+    plain = Verdict(status="green", placement=placement(0, 1.0, 1.0))
+    assert plain.origin is not None
+
+
+def test_a_custom_tab_on_the_other_side_is_not_passed():
+    """The grading skips a custom pad, so only its pull on the placement shows that it misses."""
+    leads = [
+        Pad("1", -1.0, -0.65, 0.6, 0.4, shape="rect"),
+        Pad("2", -1.0, 0.65, 0.6, 0.4, shape="rect"),
+        Pad("3", 1.0, 0.65, 0.6, 0.4, shape="rect"),
+        Pad("4", 1.0, -0.65, 0.6, 0.4, shape="rect"),
+    ]
+    kicad = [*leads, Pad("5", 0.0, -2.0, 2.0, 1.0, shape="custom")]
+    jlc = [pad._replace(shape="RECT") for pad in leads]
+
+    for tab_y, expected in ((-2.0, "green"), (2.0, "red"), (3.0, "red")):
+        verdict = resolve(
+            kicad,
+            "X",
+            "ok",
+            "SOT-X",
+            [*jlc, Pad("5", 0.0, tab_y, 2.0, 1.0, shape="RECT")],
+            [],
+        )
+        assert verdict.status == expected, tab_y
+
+
+def test_a_jlc_polygon_pad_withholds_a_green_verdicts_origin():
+    """A pin paired with an EasyEDA polygon pad leaves a green verdict with no origin."""
+    kicad = [
+        Pad("1", -1.0, -0.65, 0.6, 0.4, shape="rect"),
+        Pad("2", -1.0, 0.65, 0.6, 0.4, shape="rect"),
+        Pad("3", 1.0, 0.65, 0.6, 0.4, shape="rect"),
+        Pad("4", 1.0, -0.65, 0.6, 0.4, shape="rect"),
+        Pad("5", 0.0, -2.0, 2.0, 1.0, shape="rect"),
+    ]
+    jlc = [pad._replace(shape="RECT") for pad in kicad]
+
+    plain = resolve(kicad, "X", "ok", "SOT-X", jlc, [])
+    poly = resolve(
+        kicad, "X", "ok", "SOT-X", [*jlc[:4], jlc[4]._replace(shape="POLY")], []
+    )
+
+    assert (plain.status, plain.rotation) == ("green", 0)
+    assert plain.origin == pytest.approx((0.0, 0.0), abs=1e-9)
+    assert (poly.status, poly.rotation) == ("green", 0)
+    assert poly.placement is not None
+    assert poly.placement.centreless_pairs == 1
+    assert poly.origin is None
+
+
+@pytest.mark.parametrize(
+    ("shape", "expected"),
+    [
+        ("custom", True),
+        ("POLY", True),
+        ("POLYGON", True),
+        ("RECT", False),
+        ("roundrect", False),
+    ],
+)
+def test_custom_and_both_easyeda_polygon_shapes_are_centreless(shape, expected):
+    """KiCad's custom pads and EasyEDA Pro's POLY and classic POLYGON pads, nothing else."""
+    assert centreless(Pad("1", 0.0, 0.0, 1.0, 1.0, shape=shape)) is expected
+
+
+def test_a_mirrored_numbering_is_still_caught_when_the_other_pads_are_one_row():
+    """A reflection across one row of leads fits it exactly, so the custom tab is what tells."""
+    kicad = [
+        Pad("1", -2.0, -1.5, 1.2, 0.8, shape="roundrect"),
+        Pad("2", -2.0, 0.0, 1.2, 0.8, shape="roundrect"),
+        Pad("3", -2.0, 1.5, 1.2, 0.8, shape="roundrect"),
+        Pad("4", 1.0, 0.0, 2.0, 3.0, shape="custom"),
+    ]
+    jlc = [
+        Pad("1", -2.0, 1.5, 1.2, 0.8, shape="RECT"),
+        Pad("2", -2.0, 0.0, 1.2, 0.8, shape="RECT"),
+        Pad("3", -2.0, -1.5, 1.2, 0.8, shape="RECT"),
+        Pad("4", 1.0, 0.0, 2.0, 3.0, shape="RECT"),
+    ]
+
+    mirrored = resolve(kicad, "X", "ok", "SOT-X", jlc, [])
+    swapped = {"1": "3", "3": "1"}
+    same = resolve(
+        kicad,
+        "X",
+        "ok",
+        "SOT-X",
+        [pad._replace(number=swapped.get(pad.number, pad.number)) for pad in jlc],
+        [],
+    )
+
+    assert (mirrored.status, mirrored.fit) == ("red", "mirror")
+    assert (same.status, same.rotation) == ("green", 0)
+
+
+@needs_footprints
+def test_a_sot89_tab_decides_which_way_round():
+    """KiCad's SOT-89-3 anchors its tab on the lead row and JLC's polygon tab is named across from it.
+
+    Pins 1 and 3 alone fit JLC's drawing at 180 degrees and its mirror at 0 equally
+    well: only the tab says which side the package is on, and neither footprint's
+    tab gives its copper.  Neither numbering passes, and neither carries an origin.
+    """
+    kicad = library_pads("Package_TO_SOT_SMD", "SOT-89-3")
+    swapped = {"1": "3", "3": "1"}
+
+    for jlc in (
+        SOT89_JLC,
+        [pad._replace(number=swapped.get(pad.number, pad.number)) for pad in SOT89_JLC],
+    ):
+        verdict = resolve(
+            kicad,
+            "Package_TO_SOT_SMD:SOT-89-3",
+            "ok",
+            "SOT-89-3_L4.5-W2.5-P1.50-LS4.0-BR",
+            jlc,
+            [],
+        )
+        assert verdict.status == "red"
+        assert verdict.placement is not None
+        assert verdict.placement.centreless_pairs == 1
+        assert verdict.origin is None
+
+
+def test_a_mirrored_numbering_is_caught_when_duplicates_could_pair_either_way():
+    """Two pads 3 either side of pins 1 and 2 and a custom pad 4 still show a mirrored numbering."""
+    kicad = [
+        Pad("1", -2.0, -1.0, 0.6, 0.4, shape="roundrect"),
+        Pad("2", -2.0, 1.0, 0.6, 0.4, shape="roundrect"),
+        Pad("3", -3.0, 0.0, 0.6, 0.4, shape="roundrect"),
+        Pad("3", -1.0, 0.0, 0.6, 0.4, shape="roundrect"),
+        custom("4", 1.0, 0.0),
+    ]
+    jlc = [Pad(pad.number, pad.x, pad.y, 0.6, 0.4, shape="RECT") for pad in kicad]
+
+    mirrored = resolve(
+        kicad, "X", "ok", "SOT-X", [pad._replace(y=-pad.y) for pad in jlc], []
+    )
+    same = resolve(kicad, "X", "ok", "SOT-X", jlc, [])
+
+    assert (mirrored.status, mirrored.fit) == ("red", "mirror")
+    assert (same.status, same.rotation) == ("green", 0)
+
+
+WHOLE_DIODE = [
+    Pad("1", -2.0, 0.0, 1.5, 2.0, 0.0, "K", shape="rect"),
+    Pad("2", 2.0, 0.0, 1.5, 2.0, 0.0, "A", shape="rect"),
+]
+
+
+def split_terminal(number: str, x: float, function: str, shape: str) -> list[Pad]:
+    """Return a terminal drawn as two like pads, the smaller of them shaped ``shape``."""
+    return [
+        Pad(number, x, 0.5, 1.5, 1.0, 0.0, function, shape="rect"),
+        Pad(number, x, -0.3, 1.5, 0.9, 0.0, function, shape=shape),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kicad", "jlc"),
+    [
+        # A centreless pad that is not the one that pairs, on either side.
+        (WHOLE_DIODE, [WHOLE_DIODE[0], *split_terminal("2", 2.0, "A", "poly")]),
+        ([WHOLE_DIODE[0], *split_terminal("2", 2.0, "A", "custom")], WHOLE_DIODE),
+        # The other terminal split, and the whole one a polygon pad.
+        (
+            WHOLE_DIODE,
+            [
+                *split_terminal("1", -2.0, "K", "rect"),
+                Pad("2", 2.0, 0.0, 1.5, 2.0, shape="poly"),
+            ],
+        ),
+    ],
+    ids=["jlc", "kicad", "other-terminal-split"],
+)
+def test_a_centreless_pad_in_a_split_terminal_withholds_the_origin(kicad, jlc):
+    """A split terminal sits at the anchor of its pads, a centreless one too, whichever pad pairs."""
+    pins = [SymbolPin("1", "A"), SymbolPin("2", "K")]
+
+    verdict = resolve(
+        kicad, "Diode_SMD:D_SMA", "ok", "SMA_L4.3-W2.6-LS5.2-FD", jlc, pins
+    )
+
+    assert (verdict.method, verdict.rotation) == ("polarity", 180)
+    assert verdict.status in APPLIED_STATUSES
+    assert verdict.placement is not None
+    assert verdict.placement.centreless_pairs == 1
+    assert verdict.origin is None
+
+
+def test_centreless_pads_are_solved_on_their_anchors():
+    """Only the origin is withheld: the placement still solves on the anchors."""
+    kicad = [custom("1", -1.0, 0.0), custom("2", 1.0, 0.0)]
+    jlc = [Pad("1", -1.2, 0.0, 0.6, 0.6), Pad("2", 0.8, 0.0, 0.6, 0.6)]
+
+    matched_k, matched_j, _ = pair_by_name(kicad, jlc)
+    solved = align(matched_k, matched_j)
+
+    assert solved.centreless_pairs == 2
+    assert package_origin(solved) == pytest.approx((0.2, 0.0), abs=1e-9)
 
 
 # ----------------------------------------------------------------------------

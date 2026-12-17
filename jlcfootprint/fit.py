@@ -38,6 +38,9 @@ SIZE_RATIO = 1.5
 # holder in test_jlcfootprint_two_pad_polarity.py (C7498149), whose pads differ in
 # shape, gives 0.263 (0.947 against 0.684), so 0.1 sits well clear of both.
 SHAPE_MARGIN = 0.1
+# Pad shapes whose stored position need not be the centre of the pad's copper: KiCad's
+# custom pads, and EasyEDA's polygon pads (Pro ``POLY``, classic ``POLYGON``).
+CENTRELESS_SHAPES = frozenset({"custom", "poly", "polygon"})
 
 
 @dataclass
@@ -47,6 +50,8 @@ class Placement:
     ``rotation_deg`` is snapped to 90 and ``offset_x/y`` is the translation that keeps
     the matched centroids together under that snapped angle, which is what a CPL
     position means and what keeps a pin-1-origin footprint from drifting.
+    ``centreless_pairs`` counts the matched pairs of numbers with a :func:`centreless`
+    pad on either side (:func:`count_centreless_pairs`).
     """
 
     rotation_deg: int
@@ -57,6 +62,7 @@ class Placement:
     residual: float
     angular_rms: float
     matched: int
+    centreless_pairs: int = 0
 
 
 @dataclass
@@ -86,6 +92,51 @@ class FunctionPairing:
     leftovers: list[Pad]
     differences: list[tuple[str, str, str]]
     eliminated: Optional[tuple[str, str]] = None
+
+
+def centreless(pad: Pad) -> bool:
+    """Return True when the pad's stored position need not be the centre of its copper.
+
+    A KiCad custom pad sits at its anchor wherever its primitives put the copper
+    (KiCad's SOT-89-3 tab is anchored on the lead row), and an EasyEDA polygon pad
+    at the point its record names whatever its outline covers (JLC's SOT-89 tab is
+    named across from the leads).  Two such points need not be the same point of
+    the terminal, so a placement solved on them can be off by the difference.
+    """
+    return pad.shape.lower() in CENTRELESS_SHAPES
+
+
+def count_centreless_pairs(
+    kicad: dict[str, Pad],
+    jlc: dict[str, Pad],
+    kicad_pads: Optional[list[Pad]] = None,
+    jlc_pads: Optional[list[Pad]] = None,
+) -> int:
+    """Return how many matched pairs are of a number with a :func:`centreless` pad.
+
+    The count is deliberately broad: it takes any pad of the number on either side
+    (``kicad_pads`` and ``jlc_pads`` when given), not only the pad that paired.  A
+    number drawn as several like pads is solved on their anchor, and a split
+    terminal pairs through one pad standing for all of them, so a centreless pad
+    can move the placement without being the one that paired.  A part counted
+    when its centreless pad moved nothing only keeps the pad box.
+    """
+    numbers_k = {
+        pad.number
+        for pad in (kicad.values() if kicad_pads is None else kicad_pads)
+        if centreless(pad)
+    }
+    numbers_j = {
+        pad.number
+        for pad in (jlc.values() if jlc_pads is None else jlc_pads)
+        if centreless(pad)
+    }
+    return sum(
+        1
+        for key in kicad
+        if key in jlc
+        and (kicad[key].number in numbers_k or jlc[key].number in numbers_j)
+    )
 
 
 def _number_key(number: str) -> tuple[int, int, str]:
@@ -383,7 +434,10 @@ def align(
     """Solve the rigid alignment of pads matched by dict key and return the placement.
 
     Given the footprints' pads, a number drawn as a different count of pads on the two
-    sides is solved on its anchors (:func:`_solve_points`).
+    sides is solved on its anchors (:func:`_solve_points`).  ``centreless_pairs``
+    is :func:`count_centreless_pairs`.  Those pairs stay in the solve: the grading
+    does not check a KiCad custom pad, so where it lands is checked only through
+    the pull it has on the placement.
     """
     points_k, points_j = _solve_points(kicad, jlc, kicad_pads, jlc_pads)
     transform = solve_transform(points_k, points_j)
@@ -414,6 +468,7 @@ def align(
         residual=transform.residual,
         angular_rms=rms,
         matched=len(kicad),
+        centreless_pairs=count_centreless_pairs(kicad, jlc, kicad_pads, jlc_pads),
     )
 
 
