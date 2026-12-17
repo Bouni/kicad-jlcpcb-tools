@@ -44,10 +44,24 @@ jobs:
         id: pcm
         run: python3 -m scripts.release_versions info "$TAG" >> "$GITHUB_OUTPUT"
 
+      # A zip already on the release, from an earlier run for this tag, is
+      # reused and never replaced: a new build differs from it (zip records
+      # when each file was checked out), and the plugin manager may list its
+      # checksum already or be about to.
+      - name: Download the zip already on the release, if any
+        id: zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release download "$TAG" --pattern "KiCAD-PCM-$TAG.zip" --dir PCM; then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create archive
         env:
           PCM_VERSION: ${{ steps.pcm.outputs.version }}
           PCM_STATUS: ${{ steps.pcm.outputs.status }}
+          REUSE_ZIP: ${{ steps.zip.outputs.reused == 'true' }}
         run: sh ./PCM/create_pcm_archive.sh "$TAG" "$PCM_VERSION" "$PCM_STATUS"
 
       - name: Read the KiCad version range from the archive metadata
@@ -58,12 +72,15 @@ jobs:
             PCM/archive/metadata.json >> "$GITHUB_ENV"
 
       - name: Upload zip as asset to release
+        if: steps.zip.outputs.reused != 'true'
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: ./PCM/KiCAD-PCM-${{ env.TAG }}.zip
           asset_name: KiCAD-PCM-${{ env.TAG }}.zip
-          overwrite: true
+          # Two runs for one tag can both find no zip and build one each: the
+          # second upload fails here, before it starts a rebuild.
+          overwrite: false
           tag: ${{ env.TAG }}
 
       - name: Trigger custom kicad repo rebuild

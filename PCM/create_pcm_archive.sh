@@ -26,6 +26,49 @@ sed_inplace() {
 	rm -f "$2.bak"
 }
 
+export_zip_data() {
+	echo "Gather data for repo rebuild"
+	DOWNLOAD_SHA256=$(shasum --algorithm 256 "$ZIP_FILE" | awk '{print $1}')
+	DOWNLOAD_SIZE=$(wc -c < "$ZIP_FILE" | tr -d '[:space:]')
+	DOWNLOAD_URL="https:\/\/github.com\/Bouni\/kicad-jlcpcb-tools\/releases\/download\/$TAG\/KiCAD-PCM-$TAG.zip"
+	INSTALL_SIZE=$(unzip -l "$ZIP_FILE" | awk 'END{print $1}')
+
+	if [ -n "${GITHUB_ENV:-}" ]; then
+		echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+		echo "STATUS=$STATUS" >> "$GITHUB_ENV"
+		echo "DOWNLOAD_SHA256=$DOWNLOAD_SHA256" >> "$GITHUB_ENV"
+		echo "DOWNLOAD_SIZE=$DOWNLOAD_SIZE" >> "$GITHUB_ENV"
+		echo "DOWNLOAD_URL=$DOWNLOAD_URL" >> "$GITHUB_ENV"
+		echo "INSTALL_SIZE=$INSTALL_SIZE" >> "$GITHUB_ENV"
+	else
+		echo "VERSION=$VERSION"
+		echo "STATUS=$STATUS"
+		echo "DOWNLOAD_SHA256=$DOWNLOAD_SHA256"
+		echo "DOWNLOAD_SIZE=$DOWNLOAD_SIZE"
+		echo "DOWNLOAD_URL=$DOWNLOAD_URL"
+		echo "INSTALL_SIZE=$INSTALL_SIZE"
+	fi
+}
+
+# With REUSE_ZIP=true, $ZIP_FILE is the zip already on the release: report
+# its checksum and sizes rather than build a new one. A new build differs from
+# it, since zip records when each file was checked out, and the plugin manager
+# may list the published zip's checksum already.
+if [ "${REUSE_ZIP:-false}" = true ]; then
+	echo "Reuse $ZIP_FILE"
+	rm -rf "$ARCHIVE_DIR"
+	mkdir -p "$ARCHIVE_DIR"
+	unzip -p "$ZIP_FILE" metadata.json > "$METADATA_FILE"
+	for field in "\"version\": \"$VERSION\"" "\"status\": \"$STATUS\""; do
+		if ! grep -q "$field" "$METADATA_FILE"; then
+			echo "$ZIP_FILE does not have $field"
+			exit 1
+		fi
+	done
+	export_zip_data
+	exit 0
+fi
+
 echo "Clean up old files"
 rm -f PCM/*.zip
 rm -rf "$ARCHIVE_DIR"
@@ -69,24 +112,4 @@ done
 echo "Zip PCM archive"
 (cd "$ARCHIVE_DIR" && zip -r "../KiCAD-PCM-$TAG.zip" .)
 
-echo "Gather data for repo rebuild"
-DOWNLOAD_SHA256=$(shasum --algorithm 256 "$ZIP_FILE" | awk '{print $1}')
-DOWNLOAD_SIZE=$(wc -c < "$ZIP_FILE" | tr -d '[:space:]')
-DOWNLOAD_URL="https:\/\/github.com\/Bouni\/kicad-jlcpcb-tools\/releases\/download\/$TAG\/KiCAD-PCM-$TAG.zip"
-INSTALL_SIZE=$(unzip -l "$ZIP_FILE" | awk 'END{print $1}')
-
-if [ -n "${GITHUB_ENV:-}" ]; then
-	echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-	echo "STATUS=$STATUS" >> "$GITHUB_ENV"
-	echo "DOWNLOAD_SHA256=$DOWNLOAD_SHA256" >> "$GITHUB_ENV"
-	echo "DOWNLOAD_SIZE=$DOWNLOAD_SIZE" >> "$GITHUB_ENV"
-	echo "DOWNLOAD_URL=$DOWNLOAD_URL" >> "$GITHUB_ENV"
-	echo "INSTALL_SIZE=$INSTALL_SIZE" >> "$GITHUB_ENV"
-else
-	echo "VERSION=$VERSION"
-	echo "STATUS=$STATUS"
-	echo "DOWNLOAD_SHA256=$DOWNLOAD_SHA256"
-	echo "DOWNLOAD_SIZE=$DOWNLOAD_SIZE"
-	echo "DOWNLOAD_URL=$DOWNLOAD_URL"
-	echo "INSTALL_SIZE=$INSTALL_SIZE"
-fi
+export_zip_data

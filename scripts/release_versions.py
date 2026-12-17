@@ -288,15 +288,14 @@ def nightlies_in(entries: list[dict]) -> list[tuple[str, KicadRange]]:
 def check_unlisted(version: str, entries: list[dict]) -> None:
     """Refuse to package a version the plugin manager lists already.
 
-    A new archive differs from the published one (it records when its files
-    were checked out) but replaces it at the same download URL, so KiCad would
-    refuse installs on the checksum until the rebuild, or for good if it fails.
-    A listed version needs nothing more.
+    A listed version needs nothing more, so a run for one is a mistake to show.
+    (kicad-pcm.yml reuses the zip on the release and never replaces it, so the
+    listed checksum stays right either way.)
     """
     if any(entry["version"] == version for entry in entries):
         raise ReleaseError(
-            f"{version} is in the plugin manager already. Packaging it again would "
-            "replace its zip and break installs on the checksum."
+            f"{version} is in the plugin manager already, so there is nothing to "
+            "publish."
         )
 
 
