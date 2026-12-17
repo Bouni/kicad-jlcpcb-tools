@@ -139,6 +139,24 @@ class PluginSession:
         self.check_board()
         return self.board if self.board is not None else self.read_board()
 
+    def read_for(self, action: str) -> Optional[BoardSnapshot]:  # noqa: UP045
+        """Read the board for an operation, or report why it stops before writing.
+
+        None means the operation stops; a notice says why. A board that was
+        closed or replaced is reported as ``report`` reports it. Any other
+        failed read names ``action`` and says nothing was changed, unlike a
+        batch written and then not read again, which ``apply`` reports.
+        """
+        try:
+            return self.read_board()
+        except Exception as error:
+            self.report(
+                error,
+                f"Unable to {action}: the PCB could not be read, so nothing "
+                f"was changed ({error}).",
+            )
+            return None
+
     def apply(
         self,
         label: str,

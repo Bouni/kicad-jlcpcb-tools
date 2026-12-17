@@ -162,9 +162,9 @@ class Assignments:
         self.session = session
 
     def _find(
-        self, references: Sequence[str]
+        self, references: Sequence[str], action: str
     ) -> Optional[tuple[list[tuple[str, ComponentRecord]], list[Message]]]:  # noqa: UP045
-        """Read the board and find the footprint each reference names.
+        """Read the board for ``action`` and find the footprint each reference names.
 
         Return those an edit can reach, in order, and a line for each
         footprint set aside because it shares its UUID. None means there is
@@ -173,10 +173,7 @@ class Assignments:
         session = self.session
         if session.store is None:
             return None
-        try:
-            board = session.read_board()
-        except BoardChanged as error:
-            session.report(error)
+        if (board := session.read_for(action)) is None:
             return None
         return _editable(
             board,
@@ -209,10 +206,7 @@ class Assignments:
             require_catalog and not session.catalog.available()
         ):
             return Outcome(False)
-        try:
-            board = session.read_board()
-        except BoardChanged as error:
-            session.report(error)
+        if (board := session.read_for("apply LCSC assignments")) is None:
             return Outcome(False)
         messages = []
         parts = {}
@@ -343,7 +337,7 @@ class Assignments:
     def clear(self, references: Sequence[str]) -> Outcome:
         """Clear the LCSC numbers of the footprints these references find."""
         session = self.session
-        if (found := self._find(references)) is None:
+        if (found := self._find(references, "clear LCSC assignments")) is None:
             return Outcome(False)
         targets, skipped = found
         if not targets or not session.apply(
@@ -368,7 +362,7 @@ class Assignments:
     def toggle(self, references: Sequence[str], *, bom: bool, pos: bool) -> Outcome:
         """Flip the BOM exclusion, the position exclusion, or both, by reference."""
         session = self.session
-        if (found := self._find(references)) is None:
+        if (found := self._find(references, "change assembly exclusions")) is None:
             return Outcome(False)
         targets, skipped = found
         updates = []

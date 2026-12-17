@@ -1,5 +1,6 @@
 """The session reads and writes the board, and reports what goes wrong once."""
 
+from collections.abc import Callable
 from dataclasses import replace
 import sqlite3
 from types import SimpleNamespace
@@ -310,4 +311,48 @@ def test_errors_are_reported_by_kind(app: SimpleNamespace) -> None:
         ("The PCB editor no longer has an open board", board_error, True),
         ("Unable to apply LCSC assignments: database is locked", catalog_error, False),
     ]
+    assert session.reliable
+
+
+@pytest.mark.parametrize(
+    ("operation", "action"),
+    [
+        (lambda s: s.assign({"R1": "C1"}), "apply LCSC assignments"),
+        (lambda s: s.clear(["R1"]), "clear LCSC assignments"),
+        (
+            lambda s: s.toggle(["R1"], bom=True, pos=False),
+            "change assembly exclusions",
+        ),
+        (lambda s: s.save_preferences(["R1"]), "save part preferences"),
+        (lambda s: s.apply_preferences(["R1"]), "apply part preferences"),
+        (
+            lambda s: s.fill_empty_assignments(),
+            "fill assignments from part preferences",
+        ),
+    ],
+    ids=["assign", "clear", "toggle", "save", "apply", "fill"],
+)
+def test_an_operation_whose_board_read_fails_stops_before_writing(
+    app: SimpleNamespace, operation: Callable[[Any], Any], action: str
+) -> None:
+    """A read that fails before the write is reported with the operation's name.
+
+    Nothing was written, so the session stays reliable, unlike a batch
+    written and then not read again.
+    """
+    session = app.session(app.fake.component("R1", fields={"LCSC": "C2"}))
+
+    def unreadable() -> Any:
+        raise RuntimeError("footprint list unavailable")
+
+    session.backend.snapshot = unreadable
+
+    outcome = operation(session)
+
+    assert not outcome.ok
+    assert session.notices.texts == [
+        f"Unable to {action}: the PCB could not be read, so nothing was changed "
+        "(footprint list unavailable)."
+    ]
+    assert session.backend.applied == []
     assert session.reliable

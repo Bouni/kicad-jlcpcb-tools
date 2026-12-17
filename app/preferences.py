@@ -66,10 +66,11 @@ class Preferences:
         session = self.session
         if session.store is None:
             return Outcome(False)
+        if (board := session.read_for("save part preferences")) is None:
+            return Outcome(False)
         parts = []
         skipped = []
         try:
-            board = session.read_board()
             for reference in dict.fromkeys(references):
                 if len(board.by_reference(reference)) > 1:
                     skipped.append(cannot_tell_apart(reference, "reference"))
@@ -94,10 +95,11 @@ class Preferences:
         session = self.session
         if session.store is None:
             return Outcome(False)
+        if (board := session.read_for("apply part preferences")) is None:
+            return Outcome(False)
         assignments = {}
         skipped = []
         try:
-            board = session.read_board()
             for reference in dict.fromkeys(references):
                 if len(board.by_reference(reference)) > 1:
                     skipped.append(cannot_tell_apart(reference, "reference"))
@@ -140,11 +142,14 @@ class Preferences:
         session = self.session
         if session.store is None:
             return Outcome(False)
+        if (
+            board := session.read_for("fill assignments from part preferences")
+        ) is None:
+            return Outcome(False)
         messages = []
         remembered = {}
         assignments = {}
         try:
-            board = session.read_board()
             for part in session.store.rows(board):
                 # Each row holds its own footprint's facts, whatever its reference.
                 if (
