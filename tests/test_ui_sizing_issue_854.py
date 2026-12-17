@@ -654,6 +654,7 @@ def test_partselector_dialog_unconstrained_label_and_input_heights(
         "HighResWxSize": lambda _win, size: size,
         "getVersion": lambda: "test",
         "loadBitmapScaled": lambda *_args: None,
+        "warning_colour": lambda: None,
     }
 
     full_stubs = mainwindow_stubs(
