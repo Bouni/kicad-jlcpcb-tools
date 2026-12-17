@@ -275,7 +275,7 @@ def _step(name: str) -> str:
 
 
 def test_the_release_zip_is_never_replaced() -> None:
-    """A retry reuses the zip on the release, and a racing second build fails to upload."""
+    """Runs for one tag take turns and reuse the zip; none replaces it on upload."""
     assert "REUSE_ZIP: ${{ steps.zip.outputs.reused == 'true' }}" in _step(
         "Create archive"
     )
@@ -283,6 +283,13 @@ def test_the_release_zip_is_never_replaced() -> None:
     assert "if: steps.zip.outputs.reused != 'true'" in upload
     assert "overwrite: false" in upload
     assert "overwrite: true" not in _WORKFLOW.read_text(encoding="utf-8")
+    # Runs for one tag take turns, so a retry beside a running call reuses its zip.
+    job = _WORKFLOW.read_text(encoding="utf-8").split("  create_archive:\n", 1)[1]
+    assert (
+        "    concurrency:\n"
+        "      group: kicad-pcm-${{ inputs.tag || github.event.release.tag_name }}\n"
+        "      cancel-in-progress: false\n"
+    ) in job.split("\n    steps:\n", 1)[0]
 
 
 def test_release_dispatch_passes_the_archive_kicad_range(tmp_path: Path) -> None:

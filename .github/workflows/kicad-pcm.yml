@@ -30,6 +30,12 @@ permissions:
 jobs:
   create_archive:
     runs-on: ubuntu-latest
+    # One run per tag at a time, so a second run (a manual retry beside the
+    # nightly's call, say) starts after the first has uploaded its zip, and
+    # reuses it.
+    concurrency:
+      group: kicad-pcm-${{ inputs.tag || github.event.release.tag_name }}
+      cancel-in-progress: false
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
@@ -78,8 +84,9 @@ jobs:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: ./PCM/KiCAD-PCM-${{ env.TAG }}.zip
           asset_name: KiCAD-PCM-${{ env.TAG }}.zip
-          # Two runs for one tag can both find no zip and build one each: the
-          # second upload fails here, before it starts a rebuild.
+          # Runs of this workflow for one tag take turns (see concurrency), but
+          # one from an older copy of it does not: if two runs both build a
+          # zip, the second upload fails here, before it starts a rebuild.
           overwrite: false
           tag: ${{ env.TAG }}
 
