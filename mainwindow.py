@@ -1027,15 +1027,16 @@ class JLCPCBTools(wx.Frame):
         drawings and variants, or checks the board through SWIG. Reads of
         footprints go through ``_read_board`` instead. It is also the
         session's check of the board, until the session can tell from the
-        backend whether the board has gained design variants.
+        backend whether the board has gained design variants. A session that
+        refuses the board gives its reason first, as its own check does.
         """
+        if not self.session.reliable:
+            raise BoardChanged(self.session.refusal)
         board = self.pcbnew.GetBoard()
         identity = board_identity(board)
         expected = self.session.board_token
         if expected is not None and identity != expected:
             raise BoardChanged(BOARD_REPLACED)
-        if not self.session.reliable:
-            raise BoardChanged(self.session.refusal)
         if not getattr(self, "_variant_mode", False) and _board_has_variants(board):
             raise BoardChanged(
                 "The PCB now contains variants. Reopen JLCPCB Tools to edit them."

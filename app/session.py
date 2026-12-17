@@ -14,6 +14,7 @@ from typing import Any, Optional, Protocol
 
 from ..kicad_backend import (
     BOARD_REPLACED,
+    BOARD_REPLACED_REASON,
     BOARD_UNREAD,
     BOARD_UNRESTORED,
     BoardBackend,
@@ -63,8 +64,7 @@ class PluginSession:
     unavailable; ``settings`` are the plugin's settings. ``board_token``
     names the board the session edits; without one, it is the first board
     the session's own check sees. ``guard``, if given, checks the board in
-    the session's place: it must raise BoardChanged for another board, and
-    once ``reliable`` is false.
+    the session's place: it must raise BoardChanged for another board.
     """
 
     def __init__(
@@ -84,7 +84,8 @@ class PluginSession:
         self.board: Optional[BoardSnapshot] = None  # noqa: UP045
         self.board_token = board_token
         self.reliable = True
-        # What the board check says once the session is not reliable.
+        # What the board check says once the session is not reliable: the
+        # reason it stopped on.
         self.refusal = BOARD_UNRESTORED
         self.generating = False
         self._guard = guard
@@ -96,10 +97,15 @@ class PluginSession:
     def check_board(self) -> None:
         """Raise BoardChanged unless the board is still the one this session edits.
 
-        After a board change or a write that could not be undone, the
-        session refuses the board until the plugin is reopened. A ``guard``
-        makes this check in its place.
+        After a board change, or a write that could not be undone or read
+        back, the session refuses the board until the plugin is reopened. It
+        gives the reason it stopped on before it looks at the board again,
+        since that stays true whatever the editor holds now: a board closed
+        since, or back again, would hide that an edit landed. A ``guard``
+        makes the rest of this check in its place.
         """
+        if not self.reliable:
+            raise BoardChanged(self.refusal)
         if self._guard is not None:
             self._guard()
             return
@@ -108,8 +114,6 @@ class PluginSession:
             self.board_token = token
         if token != self.board_token:
             raise BoardChanged(BOARD_REPLACED)
-        if not self.reliable:
-            raise BoardChanged(self.refusal)
 
     def _hold(self, snapshot: BoardSnapshot) -> BoardSnapshot:
         """Hold a snapshot, refusing one of another board."""
@@ -148,7 +152,10 @@ class PluginSession:
         nothing is not written, since KiCad marks the board modified for
         every write it wraps. ``recheck``, if given, runs once a write is
         known to be needed, and stops it by raising. Problems are reported
-        to the notifier, worded by ``label``.
+        to the notifier, worded by ``label``. A board error, or a write that
+        could not be undone, stops the session with that error as its
+        refusal. A batch read back from another board has landed all the
+        same, so it is reported as a board that could not be read again.
         """
         try:
             self.check_board()
@@ -158,11 +165,17 @@ class PluginSession:
                 return True
             if recheck is not None:
                 recheck()
-            self._hold(self.backend.apply(label, edits))
+            snapshot = self.backend.apply(label, edits)
+            if (
+                self.board_token is not None
+                and snapshot.info.board_token != self.board_token
+            ):
+                # The batch landed on this board; what was read is another's.
+                raise BoardUnread(f"{BOARD_UNREAD} ({BOARD_REPLACED_REASON})")
+            self._hold(snapshot)
         except (BoardChanged, EditRecoveryFailed) as error:
             self.reliable = False
-            if isinstance(error, BoardUnread):
-                self.refusal = BOARD_UNREAD
+            self.refusal = str(error)
             self.notifier.notice(Notice(str(error), error, blocking=True))
             return False
         except Exception as error:

@@ -169,11 +169,24 @@ def test_a_recheck_runs_only_when_a_write_is_needed(app: SimpleNamespace) -> Non
     assert calls == [2]
 
 
-@pytest.mark.parametrize("problem", ["recovery", "closed", "replaced"])
+@pytest.mark.parametrize(
+    ("problem", "reason"),
+    [
+        ("recovery", "Board edit recovery failed"),
+        ("closed", "no longer has an open board"),
+        ("replaced", "applied to the open PCB"),
+    ],
+)
 def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
-    app: SimpleNamespace, problem: str
+    app: SimpleNamespace, problem: str, reason: str
 ) -> None:
-    """After a write could not be undone or the board went, editing stops."""
+    """After a write could not be undone or the board went, editing stops.
+
+    Every later read gives the reason the session stopped on, even with the
+    board back. A batch read back from another board landed all the same,
+    so that reason is that the board could not be read again, not that it
+    was replaced.
+    """
     session = app.session(app.fake.component("R1"), app.fake.component("R2"))
     r1, r2 = session.read_board().components
     if problem == "recovery":
@@ -202,10 +215,13 @@ def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
     assert notice.blocking and isinstance(
         notice.error, (app.api.BoardChanged, app.api.EditRecoveryFailed)
     )
+    assert reason in notice.text
+    assert isinstance(notice.error, app.api.BoardUnread) == (problem == "replaced")
     assert not session.reliable
     session.backend.board = app.fake.board_info()
-    with pytest.raises(app.api.BoardChanged, match="could not be restored"):
+    with pytest.raises(app.api.BoardChanged, match=reason) as raised:
         session.read_board()
+    assert str(raised.value) == notice.text
 
 
 def test_a_write_that_cannot_be_read_back_says_so_on_every_later_read(
@@ -230,6 +246,39 @@ def test_a_write_that_cannot_be_read_back_says_so_on_every_later_read(
     assert not session.reliable
     with pytest.raises(app.api.BoardChanged, match="applied to the open PCB"):
         session.read_board()
+    # Nor does a board closed since, or another opened, hide that it landed.
+    for board in (None, app.fake.board_info(token="another-board")):
+        session.backend.board = board
+        with pytest.raises(app.api.BoardChanged, match="applied to the open PCB"):
+            session.check_board()
+
+
+def test_an_edit_refused_before_writing_keeps_its_reason(
+    app: SimpleNamespace,
+) -> None:
+    """A board refused before the write stops editing with the guard's own words.
+
+    Nothing was written, so a later check must not say that an edit could
+    not be restored, even once the guard would pass again.
+    """
+    session = app.session(app.fake.component("R1"))
+    (r1,) = session.read_board().components
+    refusal = "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
+
+    def guard() -> None:
+        raise app.api.BoardChanged(refusal)
+
+    session._guard = guard
+    assert not session.apply(
+        "toggle", [_edit(app, r1, flags=(("exclude_from_bom", True),))]
+    )
+    session._guard = lambda: None
+
+    assert session.notices.texts == [refusal]
+    assert session.backend.applied == []
+    with pytest.raises(app.api.BoardChanged) as raised:
+        session.check_board()
+    assert str(raised.value) == refusal
 
 
 def test_the_session_remembers_parts_for_a_view(app: SimpleNamespace) -> None:

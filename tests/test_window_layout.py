@@ -597,6 +597,11 @@ def test_the_window_checks_its_board_and_writes_through_the_plugins_commit(
     window.session.reliable = False
     with pytest.raises(mainwindow.BoardChanged, match="could not be restored"):
         window._legacy_board()
+    # The reason the session stopped on comes first, whatever the editor holds.
+    window.session.refusal = "A board edit was applied, but not read again."
+    monkeypatch.setattr(window.pcbnew, "GetBoard", lambda: None)
+    with pytest.raises(mainwindow.BoardChanged, match="applied, but not read again"):
+        window._legacy_board()
 
 
 def test_the_window_refuses_a_board_it_was_not_opened_for(
