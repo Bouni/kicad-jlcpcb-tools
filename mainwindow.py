@@ -1444,6 +1444,9 @@ class JLCPCBTools(wx.Frame):
                 self.store = controller.cache
                 self._migrate_legacy_assignments()
                 if not self.session.reliable:
+                    # The recovery made the window refuse the board; the
+                    # matrix turns its controls off to match.
+                    controller._update_enabled()
                     return
                 controller.refresh()
                 if not controller.session.reliable:

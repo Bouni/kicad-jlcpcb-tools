@@ -190,14 +190,20 @@ class VariantMainController:
             name = ""
         return self.cache.assembly_rows(snapshot, name)
 
-    def _update_enabled(self) -> None:
-        # The window's session counts too: once it refuses the board, a
-        # refresh that reads the board again must not bring the controls back.
-        ready = (
+    def _ready(self) -> bool:
+        """Whether the matrix may change anything now.
+
+        The window's session counts too: once it refuses the board, a refresh
+        that reads the board again must not bring the controls back.
+        """
+        return (
             self.session.reliable
             and self.dialog.session.reliable
             and not self.session.generating
         )
+
+    def _update_enabled(self) -> None:
+        ready = self._ready()
         available = self.session.output_variant in {
             item.name for item in self.session.snapshot.variants
         }
@@ -445,8 +451,7 @@ class VariantMainController:
             target is not None
             and target.variant is not None
             and self.view.selected_component_ids()
-            and self.session.reliable
-            and not self.session.generating
+            and self._ready()
         )
         self.dialog.enable_part_specific_toolbar_buttons(enabled)
         self.dialog.right_toolbar.EnableTool(8, enabled)

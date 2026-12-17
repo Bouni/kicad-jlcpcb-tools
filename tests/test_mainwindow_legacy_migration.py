@@ -622,7 +622,8 @@ def test_initialisation_stops_once_recovery_leaves_the_board_unreliable(
     window._maybe_show_schematic_storage_notice.assert_not_called()
     window._initialize_catalog_parts.assert_not_called()
     controller.refresh.assert_not_called()
-    controller._update_enabled.assert_not_called()
+    # An open matrix is told, so it turns its controls off.
+    assert controller._update_enabled.call_count == (mode == "variant")
 
 
 def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
@@ -665,6 +666,7 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
     assert not window.session.reliable
     assert window._project_storage_unavailable and window.store is None
     controller.refresh.assert_not_called()
+    controller._update_enabled.assert_called_once_with()
     calls: list[str] = []
     with pytest.raises(mainwindow.BoardChanged, match="applied to the open PCB"):
         window.backend.legacy_variant_edit(
