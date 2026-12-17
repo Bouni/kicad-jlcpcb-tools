@@ -465,6 +465,28 @@ def test_settings_recovery_to_unfetched_catalog_preserves_generation(
     assert_generate_reaches_review(context, unchecked=True)
 
 
+def test_resistor_with_a_capacitor_assignment_reaches_review(
+    generation_window: Callable[[str], SimpleNamespace],
+) -> None:
+    """R1's 10k cannot be parsed as capacitance, but its class still conflicts."""
+    context = generation_window("healthy")
+    window = context.window
+    with closing(sqlite3.connect(context.path)) as database, database:
+        database.execute(
+            'UPDATE parts SET "First Category" = ?, "Second Category" = ?, "Description" = ?',
+            ("Capacitors", "Multilayer Ceramic Capacitors MLCC - SMD/SMT", "100nF"),
+        )
+    window._invalidate_catalog_details()
+    window.generate_fabrication_data()
+    context.message_box.assert_not_called()
+    (finding,) = window.review_generation_findings.call_args.args[0]
+    assert finding.severity.name == "WARNING"
+    assert finding.references == ("R1",)
+    assert "C100" in finding.title
+    assert window.store.get_part("R1")["lcsc"] == "C100"
+    assert window.store.get_generation_count() == 0
+
+
 def test_uncached_incomplete_catalog_record_does_not_block_generation(
     generation_window: Callable[[str], SimpleNamespace],
 ) -> None:

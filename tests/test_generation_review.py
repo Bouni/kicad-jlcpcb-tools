@@ -83,7 +83,15 @@ _INDUCTOR = ("Inductors, Coils, Chokes", "Inductors (SMD)")
         (_CAPACITOR, "C1", "47n", "10nF 22nf", "INFO"),
         (_RESISTOR, "R1", "10k", "0603 ±1%", "INFO"),
         (_RESISTOR, "R1", "DNI", "1kΩ", "INFO"),
-        (_CAPACITOR, "R1", "100n", "47nF", "INFO"),
+        (_CAPACITOR, "R1", "100n", "47nF", "WARNING"),
+        (_CAPACITOR, "R5", "10k", "100nF 25V", "WARNING"),
+        (_CAPACITOR, "R1", "0", "100nF", "WARNING"),
+        (_RESISTOR, "L1", "1uH", "0Ω jumper", None),
+        (_RESISTOR, "L1", "1uH", "0mΩ", None),
+        (_RESISTOR, "L1", "1uH", "1mΩ", "WARNING"),
+        (_RESISTOR, "R1", "10k", "0Ω", "WARNING"),
+        (_RESISTOR, "L1", "1uH", "0Ω 10Ω", "INFO"),
+        (_INDUCTOR, "C1", "2n2", "2.2nH", "WARNING"),
         (("Resistors", "Resistor Networks & Arrays"), "RN1", "1k", "10kΩ", "INFO"),
     ],
 )
@@ -95,7 +103,7 @@ def test_passive_review_requires_one_comparable_nominal(
     description: str,
     expected: Optional[str],
 ) -> None:
-    """Only positive evidence of a different nominal value needs a decision."""
+    """Only a clear type or nominal value mismatch needs a decision."""
     group = BomGroup(value, (ref,), "0603", "C100")
     record = {"category": part[0], "subcategory": part[1], "description": description}
     findings = review.passive_value_findings([group], lambda _: record)
@@ -103,6 +111,21 @@ def test_passive_review_requires_one_comparable_nominal(
         [] if expected is None else [expected]
     )
     assert review.needs_review(findings) == (expected == "WARNING")
+
+
+def test_type_warning_names_only_conflicting_references(review: ModuleType) -> None:
+    """Sharing a BOM row must not implicate the matching capacitor or an IC."""
+    group = BomGroup("100n", ("C1", "R5", "U1", "L2"), "0603", "C14663")
+    part = {
+        "category": _CAPACITOR[0],
+        "subcategory": _CAPACITOR[1],
+        "description": "100nF 25V",
+    }
+    (finding,) = review.passive_value_findings([group], lambda _: part)
+    assert finding.severity == review.Severity.WARNING
+    assert finding.references == ("R5", "L2")
+    assert "C14663" in finding.title
+    assert "Capacitors" in finding.detail
 
 
 def test_passive_review_only_checks_assigned_passives(review: ModuleType) -> None:

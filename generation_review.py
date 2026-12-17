@@ -141,7 +141,11 @@ def passive_value_findings(
     for group in groups:
         if not group.lcsc:
             continue
-        refs = [ref for ref in group.references if quantity_for_reference(ref)]
+        refs = {
+            ref: expected
+            for ref in group.references
+            if (expected := quantity_for_reference(ref)) is not None
+        }
         if not refs:
             continue
         details = lookup(group.lcsc)
@@ -153,17 +157,32 @@ def passive_value_findings(
             unchecked.extend(refs)
             continue
         catalog = _catalog_nominal(description, quantity)
-        board = canonicalize(group.comment, quantity)
-        if catalog is None or board is None:
+        if catalog is None:
             unchecked.extend(refs)
             continue
-        matched = []
-        for ref in refs:
-            if quantity_for_reference(ref) == quantity:
-                matched.append(ref)
-            else:
-                unchecked.append(ref)
-        if matched and board != catalog:
+
+        # A resistor value like 10k cannot be parsed as capacitance. Compare
+        # classes first, exempting zero-ohm links placed in other positions.
+        conflicts = tuple(ref for ref, expected in refs.items() if expected != quantity)
+        if conflicts and catalog != "0Ω":
+            findings.append(
+                Finding(
+                    Severity.WARNING,
+                    "Part types",
+                    f"{group.lcsc}: unexpected component type on {', '.join(conflicts)}",
+                    f"The catalog lists {group.lcsc} under {details['category']} "
+                    f"({catalog}). The reference designators indicate a different "
+                    "type of component. Check the assignment before ordering.",
+                    conflicts,
+                )
+            )
+        matched = tuple(ref for ref, expected in refs.items() if expected == quantity)
+        if not matched:
+            continue
+        board = canonicalize(group.comment, quantity)
+        if board is None:
+            unchecked.extend(matched)
+        elif board != catalog:
             findings.append(
                 Finding(
                     Severity.WARNING,
@@ -172,7 +191,7 @@ def passive_value_findings(
                     f"The BOM specifies {board}. The local catalog lists {group.lcsc} "
                     f"as {catalog}. Cancel to check the value or choose a different "
                     "part. Generate anyway keeps the current assignment.",
-                    tuple(matched),
+                    matched,
                 )
             )
     if unchecked:

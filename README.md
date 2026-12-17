@@ -368,6 +368,11 @@ example, if R1 changes to 100 kΩ but its LCSC number still identifies a 10 kΩ
 resistor, the review shows both values. **Cancel** lets you correct the part.
 **Generate anyway** leaves the assignment intact and checks it again next time.
 
+The review also warns when a reference suggests a different part type, such as
+a resistor assigned a capacitor. Zero-ohm resistors used as jumpers in other
+positions are exempt from this type check. A zero-ohm part assigned to a 10 kΩ
+resistor still triggers the value warning.
+
 The comparison uses the current BOM and catalog even on the first export.
 It recognizes equivalent values such as `4K7` and `4.7kΩ`. Assigned passives
 with missing or ambiguous data are listed as unchecked in the log and in the
