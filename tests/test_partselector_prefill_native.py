@@ -121,3 +121,66 @@ def test_only_an_edit_in_the_box_ends_the_wait_for_a_catalog(
         wait_until(ui.wx, lambda: not selector)
 
     window_ui.run(check)
+
+
+def test_a_field_text_is_offered_as_a_number_only_once_the_box_is_edited(
+    window_ui: Any,
+) -> None:
+    """C8051 names the C8051F020 the results show, not the part listed as C8051."""
+    window_ui.board.names = []
+    window_ui.board.current = ""
+
+    def check(ui: Any) -> None:
+        prefill = importlib.import_module(
+            ui.selector_module.__package__ + ".search_prefill"
+        )
+        row = {"LCSC Part": "C1234567", "MFR.Part": "C8051F020", "Stock": "10000"}
+        named = [tuple(row.get(field, "") for field in ui.selector_module.DB_FIELDS)]
+        ui.catalog.search.side_effect = lambda parameters: (
+            named if parameters["keyword"] == "C8051" else []
+        )
+        # A Value of C8051 on a footprint naming no package searches as the MPN does.
+        own = prefill.prefill_search("U1", "C8051", "MyLib:Custom")
+        mpn = (prefill.FieldPrefill("MPN", "C8051"),)
+        selector = ui.selector_module.PartSelectorDialog(
+            ui.dialog, {"U1": own}, prefill=mpn
+        )
+        ui.dialog._part_selector = selector
+        selector.Show()
+        offer = selector.typed_lcsc_button
+
+        def opened_on_the_field() -> None:
+            # Events the selector's own writes to the box queued would arrive
+            # here; none may count as an edit for the searches that follow.
+            pump(ui.wx)
+            assert selector.keyword.GetValue() == "C8051"
+            assert not selector.search_timer.IsRunning()
+            selector.search()
+            assert not offer.IsShown()
+
+        opened_on_the_field()
+        selector.refresh_catalog()
+        assert not offer.IsShown()
+        # Opened again without a catalog: the parts' own text, then the field's.
+        ui.dialog._catalog_ready = False
+        selector.update_for({"U1": own}, prefill=mpn)
+        pump(ui.wx)
+        assert not offer.IsShown()
+        ui.dialog._catalog_ready = True
+        selector.refresh_catalog()
+        opened_on_the_field()
+
+        # Typed over and put back: the number is the user's to assign.
+        selector.keyword.SetValue("C805")
+        selector.keyword.SetValue("C8051")
+        pump(ui.wx)
+        selector.search_timer.Stop()
+        selector.search()
+        assert offer.IsShown()
+        assert offer.GetLabel() == (
+            "C8051 is in the library but not in these results. Assign it"
+        )
+        selector.Close()
+        wait_until(ui.wx, lambda: not selector)
+
+    window_ui.run(check)

@@ -153,6 +153,8 @@ class PartSelectorDialog(wx.Dialog):
         self._reselect_lcsc: Optional[str] = None
         self._prefill_note_text = ""
         self._prefill_waiting = False
+        # Set while the box holds a field's text the user has not edited.
+        self._keyword_from_field = False
         # Set while the opening searches run, whose note the searches keep.
         self._opening = False
         lcsc_selection = self.get_existing_selection(self.parts)
@@ -874,7 +876,8 @@ class PartSelectorDialog(wx.Dialog):
         are always the box's own search, so that text is searched again unless
         it was the last search made.  Without a catalog nothing can be tried,
         so the parts' own text is shown and the field searches wait for the
-        catalog to arrive.
+        catalog to arrive.  A field's text in the box is not offered as an
+        LCSC number (see ``update_typed_lcsc_offer``).
         """
         self._opening = True
         try:
@@ -884,11 +887,13 @@ class PartSelectorDialog(wx.Dialog):
             missed: list[FieldPrefill] = []
             tried: set[str] = set()
             last: Optional[str] = None
+            rows: list[Any] = []
             for prefill in self.prefill if available else ():
                 if prefill.text in tried:
                     continue
                 tried.add(prefill.text)
                 self.keyword.ChangeValue(prefill.text)
+                self._keyword_from_field = True
                 last = prefill.text
                 rows = self.search()
                 if names_part(prefill.text, (str(row[_MPN_FIELD]) for row in rows)):
@@ -897,10 +902,14 @@ class PartSelectorDialog(wx.Dialog):
                     return
                 missed.append(prefill)
             self.keyword.ChangeValue(own)
+            self._keyword_from_field = False
             self.keyword.SetInsertionPointEnd()
             self._show_prefill_note(missed)
             if last != own:
                 self.search()
+            else:
+                # The last field search was the parts' own, its offer withheld.
+                self.update_typed_lcsc_offer(rows)
         except Exception:
             # A field search the selector moved on from has filled the list and
             # its count, and maybe the note; a failed search must not leave
@@ -1026,12 +1035,14 @@ class PartSelectorDialog(wx.Dialog):
 
         Used to avoid continuous searches
         when input fields are still being changed by the user.  An edit in the
-        keyword box also ends a wait for the catalog to run the field searches
-        in: the box is the user's from then on, even if the edit puts back the
-        text it opened with, as Undo does.
+        keyword box makes the box the user's, even if the edit puts back the
+        text it opened with, as Undo does: it ends a wait for the catalog to
+        run the field searches in, and a field's text the box held can be
+        offered as an LCSC number from then on.
         """
         if event is not None and event.GetEventObject() is self.keyword:
             self._prefill_waiting = False
+            self._keyword_from_field = False
         self.search_timer.StartOnce(750)
 
     def refresh_catalog(self) -> None:
@@ -1122,7 +1133,16 @@ class PartSelectorDialog(wx.Dialog):
         return result
 
     def update_typed_lcsc_offer(self, parts: Any) -> None:
-        """Offer the searched number when the results do not show it."""
+        """Offer the searched number when the results do not show it.
+
+        A field's text the selector put in the box names a part by its MPN or
+        part number, not by LCSC number: an MPN field's C8051 names the
+        C8051F020 the results show, while the catalog lists another part as
+        C8051.  So it is offered only once the user has edited the box.
+        """
+        if self._keyword_from_field:
+            self._show_typed_lcsc_offer(None)
+            return
         if self.parent.library.is_download_running():
             # Update library is rewriting the catalog, so no lookup can say whether
             # the number is listed; offer nothing until the new one is published.

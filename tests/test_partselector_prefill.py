@@ -371,6 +371,119 @@ def test_an_edit_to_another_filter_leaves_the_field_searches_waiting(
     assert selector.keyword.GetValue() == MPN
 
 
+# An MPN field's text with an LCSC number's shape, the start of the C8051F020's
+# MPN while the catalog lists another part as C8051.
+NUMBER = "C8051"
+NUMBER_OFFER = f"{NUMBER} is in the library but not in these results. Assign it"
+
+
+def _number_named_by_mpn(catalog: Any) -> None:
+    """Make NUMBER name the C8051F020 by MPN and another part by LCSC number."""
+    catalog.found = {NUMBER: [("C1234567", "C8051F020")]}
+    catalog.parent._catalog_get_part_details = lambda lcsc, **_kwargs: (
+        {"type": "Extended", "stock": "120"} if lcsc == NUMBER else {}
+    )
+
+
+def _offer(selector: Any) -> str:
+    """Return the typed-number button's label while it shows, or "" while hidden."""
+    button = selector.typed_lcsc_button
+    if not button.Show.call_args or not button.Show.call_args.args[0]:
+        return ""
+    return button.SetLabel.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "route", ["open", "reopen", "catalog-arrives", "catalog-refresh", "next-search"]
+)
+def test_a_field_text_is_not_offered_as_an_lcsc_number(
+    catalog: Any, prefill: ModuleType, route: str
+) -> None:
+    """C8051 names the C8051F020 listed, so the part listed as C8051 is not offered.
+
+    The offer would assign another part than the row the search found.  A
+    reopen finds the field's text again even after the box was edited, and
+    neither a catalog nor a search with other filters edits the box.
+    """
+    _number_named_by_mpn(catalog)
+    mpn = (prefill.FieldPrefill("MPN", NUMBER),)
+    catalog.available = route != "catalog-arrives"
+    if route == "reopen":
+        selector = _open(catalog, {"U9": ""})
+        _typed(selector, NUMBER)
+        selector.search()
+        assert _offer(selector) == NUMBER_OFFER
+        selector.update_for({"U1": ""}, prefill=mpn)
+    else:
+        selector = _open(catalog, {"U1": ""}, mpn)
+    if route in {"catalog-arrives", "catalog-refresh"}:
+        catalog.available = True
+        selector.refresh_catalog()
+    elif route == "next-search":
+        selector.search_dwell(SimpleNamespace(GetEventObject=lambda: selector.package))
+        selector.search()
+
+    assert catalog.searches[-1] == NUMBER
+    assert selector.keyword.GetValue() == NUMBER
+    assert _offer(selector) == ""
+
+
+def test_an_edit_to_the_box_lets_its_number_be_offered(
+    catalog: Any, prefill: ModuleType
+) -> None:
+    """Typed, even back to the field's text, the number is the user's to assign."""
+    _number_named_by_mpn(catalog)
+    selector = _open(catalog, {"U1": ""}, (prefill.FieldPrefill("MPN", NUMBER),))
+    assert _offer(selector) == ""
+
+    _typed(selector, "C805")
+    _typed(selector, NUMBER)
+    selector.search()
+
+    assert _offer(selector) == NUMBER_OFFER
+
+
+@pytest.mark.parametrize("route", ["open", "reopen"])
+def test_a_field_text_the_value_shares_is_not_offered_as_an_lcsc_number(
+    catalog: Any, prefill: ModuleType, route: str
+) -> None:
+    """A Value of C8051 on a footprint naming no package searches as the MPN does.
+
+    The box opens on the MPN's match all the same, so the number is withheld.
+    """
+    _number_named_by_mpn(catalog)
+    own = prefill.prefill_search("U1", NUMBER, "MyLib:Custom")
+    assert own == NUMBER
+    mpn = (prefill.FieldPrefill("MPN", NUMBER),)
+    if route == "reopen":
+        selector = _open(catalog, {"U9": ""})
+        selector.update_for({"U1": own}, prefill=mpn)
+    else:
+        selector = _open(catalog, {"U1": own}, mpn)
+
+    assert catalog.searches[-1] == NUMBER
+    assert selector.keyword.GetValue() == NUMBER
+    assert _offer(selector) == ""
+
+
+def test_the_parts_own_search_is_offered_after_a_field_search_of_its_text_misses(
+    catalog: Any, prefill: ModuleType
+) -> None:
+    """The box holds the parts' own search, offered as it always was, unsearched again."""
+    catalog.found = {NUMBER: [("C1234567", "PIC16C8051")]}
+    catalog.parent._catalog_get_part_details = lambda lcsc, **_kwargs: (
+        {"type": "Extended", "stock": "120"} if lcsc == NUMBER else {}
+    )
+    own = prefill.prefill_search("U1", NUMBER, "MyLib:Custom")
+
+    selector = _open(catalog, {"U1": own}, (prefill.FieldPrefill("MPN", NUMBER),))
+
+    assert catalog.searches == [NUMBER]
+    assert selector.keyword.GetValue() == NUMBER
+    assert _note(selector) == f'No part is named by MPN "{NUMBER}".'
+    assert _offer(selector) == NUMBER_OFFER
+
+
 def test_retargeting_replaces_the_note_with_the_new_parts_own(
     catalog: Any, prefill: ModuleType
 ) -> None:
