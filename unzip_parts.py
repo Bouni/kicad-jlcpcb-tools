@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import contextlib
+from collections.abc import Callable, Sequence
 import logging
 import os
 import tempfile
@@ -20,104 +20,70 @@ from .events import (
 )
 
 
-def _split_chunk_files(path, zipfile: str) -> list[str]:
-    """Return numerically ordered chunk filenames matching ``<zipfile>.<digits>``."""
-    prefix = f"{zipfile}."
-    chunks = []
-    for name in os.listdir(path):
-        if not name.startswith(prefix):
-            continue
-        suffix = name[len(prefix) :]
-        if not (suffix.isascii() and suffix.isdigit()):
-            continue
-        if not os.path.isfile(os.path.join(path, name)):
-            continue
-        chunks.append((int(suffix), name))
-    chunks.sort()
-    return [name for _index, name in chunks]
-
-
-def _validated_member_name(filename: str) -> str:
-    """Require a plain root-level archive member filename."""
-    if (
-        not filename
-        or filename in {".", ".."}
-        or any(character in filename for character in "/\\:")
-        or any(ord(character) < 32 or ord(character) == 127 for character in filename)
-    ):
-        raise ValueError(
-            f"Archive member must have a safe root-level name: {filename!r}"
-        )
-    return filename
-
-
-def unzip_parts(parent, path, zipfile: str) -> None:
-    """Unzip and merge split zip file."""
+def unzip_parts(
+    parent,
+    chunk_paths: Sequence[str | os.PathLike[str]],
+    destination_path: str | os.PathLike[str],
+    validate_candidate: Callable[[str], bool] | None = None,
+) -> None:
+    """Combine ordered chunk files, validate the extracted catalog, and swap it in."""
     logger = logging.getLogger(__name__)
-    split_files = _split_chunk_files(path, zipfile)
-    if not split_files:
-        raise FileNotFoundError(
-            f"No split archive chunks found for '{zipfile}' in '{path}'"
-        )
+    destination = os.fspath(destination_path)
+    expected_name = os.path.basename(destination)
+    chunks = [os.fspath(chunk) for chunk in chunk_paths]
+    if not chunks:
+        raise FileNotFoundError(f"No archive chunks provided for '{expected_name}'")
 
     logger.debug("Combine zip chunks")
     wx.PostEvent(parent, UnzipCombiningStartedEvent())
-    db_zip_file = os.path.join(path, zipfile)
+    target_dir = os.path.dirname(os.path.abspath(destination))
 
-    try:
+    with tempfile.TemporaryDirectory(
+        dir=target_dir, prefix=f".{expected_name}."
+    ) as staging_dir:
+        db_zip_file = os.path.join(staging_dir, f"{expected_name}.zip")
         with open(db_zip_file, "wb") as db:
-            for i, split_file_name in enumerate(split_files, 1):
-                split_path = os.path.join(path, split_file_name)
+            for i, split_path in enumerate(chunks, 1):
                 with open(split_path, "rb") as split_file:
                     while file_data := split_file.read(1024 * 1024):
                         db.write(file_data)
 
                 os.unlink(split_path)
-                progress = 100 / len(split_files) * i
+                progress = 100 / len(chunks) * i
                 wx.PostEvent(parent, UnzipCombiningProgressEvent(value=progress))
 
+        staged_path = os.path.join(staging_dir, expected_name)
         with ZipFile(db_zip_file, "r") as zf:
             logger.debug("Extract zip file")
             wx.PostEvent(parent, UnzipExtractingStartedEvent())
             file_members = [info for info in zf.infolist() if not info.is_dir()]
-            if not file_members:
-                raise BadZipFile("Zip archive contains no files")
+            if len(file_members) != 1:
+                raise BadZipFile(
+                    f"Expected 1 file in zip archive, found {len(file_members)}"
+                )
             file_info = file_members[0]
-            member_name = _validated_member_name(file_info.filename)
-            target_path = os.path.join(path, member_name)
+            if file_info.filename != expected_name:
+                raise BadZipFile(
+                    f"Expected archive member {expected_name!r}, "
+                    f"got {file_info.filename!r}"
+                )
             file_size = file_info.file_size
+            with (
+                zf.open(file_info) as source,
+                open(staged_path, "wb") as target,
+            ):
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    target.write(chunk)
+                    progress = (
+                        min(100.0, target.tell() / file_size * 100)
+                        if file_size > 0
+                        else 100.0
+                    )
+                    wx.PostEvent(parent, UnzipExtractingProgressEvent(value=progress))
 
-            temp_path = ""
-            try:
-                with (
-                    zf.open(file_info) as source,
-                    tempfile.NamedTemporaryFile(
-                        mode="wb",
-                        dir=path,
-                        prefix=f".{member_name}.",
-                        suffix=".tmp",
-                        delete=False,
-                    ) as target,
-                ):
-                    temp_path = target.name
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        target.write(chunk)
-                        progress = (
-                            min(100.0, target.tell() / file_size * 100)
-                            if file_size > 0
-                            else 100.0
-                        )
-                        wx.PostEvent(
-                            parent, UnzipExtractingProgressEvent(value=progress)
-                        )
-                os.replace(temp_path, target_path)
-                temp_path = ""
-            finally:
-                if temp_path:
-                    with contextlib.suppress(OSError):
-                        os.unlink(temp_path)
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(db_zip_file)
+        if validate_candidate is not None and not validate_candidate(staged_path):
+            raise ValueError(f"Extracted database failed validation: {expected_name}")
+
+        os.replace(staged_path, destination)
 
     wx.PostEvent(parent, UnzipExtractingCompletedEvent())
