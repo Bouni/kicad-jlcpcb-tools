@@ -37,7 +37,12 @@ class CountingBackend:
 
     def __init__(self, backend: Any) -> None:
         self.backend = backend
+        self.lock = backend.lock
         self.snapshots = 0
+
+    def info(self) -> Any:
+        """Name the board; this reads no footprints, so it is not counted."""
+        return self.backend.info()
 
     def snapshot(self) -> Any:
         """Read the whole board, counting the read."""
@@ -385,7 +390,7 @@ def test_a_write_that_could_not_be_undone_stops_every_later_action(
     second.Remove = MagicMock(side_effect=RuntimeError("cannot restore"))
     rows = dict(window.test_rows)
     window._apply_lcsc_assignments({"R1": "C200", "R2": "C200"})
-    assert not window.session.reliable
+    assert window.session.lock.tripped
     # The user retries with the storage notice gone and the list still shown.
     del second.SetField, second.Remove
     window._set_project_storage_error(None)
@@ -646,12 +651,12 @@ def test_a_read_back_that_finds_another_board_stops_further_edits(
         window.pcbnew.GetBoard = lambda: replacement
 
     window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=run_then_replace
+        window.pcbnew, commit=run_then_replace, lock=window.session.lock
     )
 
     act("picker", window, mainwindow, monkeypatch, "C200")
 
-    assert window.session.reliable is False
+    assert window.session.lock.tripped
     assert window._project_storage_unavailable is True
 
 
@@ -674,13 +679,13 @@ def test_a_read_back_that_fails_after_the_edit_is_kept_stops_further_edits(
         monkeypatch.setattr(board, "GetFootprints", unreadable)
 
     window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=run_then_fail_reads
+        window.pcbnew, commit=run_then_fail_reads, lock=window.session.lock
     )
 
     window._toggle_exclusions(bom=True, pos=False)
 
     assert board.footprints["R1"].GetAttributes() == 8
-    assert window.session.reliable is False
+    assert window.session.lock.tripped
     window.partlist_data_model.set_bom_pos.assert_not_called()
     assert window._project_storage_unavailable is True
     assert window.project_storage_status.SetToolTip.call_args.args[0] == (

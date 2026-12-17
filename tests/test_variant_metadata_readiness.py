@@ -344,7 +344,7 @@ def test_queued_supplier_results_report_invalidated_board_once_and_release_pendi
         assert len(ui.messages) == 1 and "Reopen JLCPCB Tools" in ui.messages[0]
         assert not controller.view._mutations_enabled
         assert not ui.dialog.generate_button.IsEnabled()
-        controller.refresh()
+        controller.refresh(asked=True)
         assert len(ui.messages) == 2
         assert not controller.view._mutations_enabled
 

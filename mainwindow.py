@@ -119,12 +119,7 @@ from .helpers import (
 from .impedance.integration import ImpedanceControls, ImpedanceStorageError
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
-from .kicad_backend import (
-    BOARD_REPLACED,
-    BOARD_REPLACED_REASON,
-    BoardChanged,
-    BoardSnapshot,
-)
+from .kicad_backend import BOARD_REPLACED_REASON, BoardChanged, BoardLock, BoardSnapshot
 from .kicad_backend.swig import SwigBackend
 from .kicad_backend.swig.board_items import collection_items
 from .kicad_backend.swig.read import board_identity, footprints_by_key
@@ -310,12 +305,18 @@ class JLCPCBTools(wx.Frame):
         self.pcbnew = kicad_provider.get_pcbnew()
         board = self.pcbnew.GetBoard()
         self._schematic_board_identity = board_identity(board)
+        # One lock for the board: the backend's, which the session uses and
+        # hands to the variant matrix, so all three refuse it for the same
+        # reason.
         self.session = PluginSession(
-            SwigBackend(self.pcbnew, commit=commit),
+            SwigBackend(
+                self.pcbnew,
+                commit=commit,
+                lock=BoardLock(self._schematic_board_identity),
+            ),
             self,
             _WindowCatalog(self),
-            board_token=board_identity(board),
-            guard=self._legacy_board,
+            guard=self._check_variants,
         )
         self.store: Optional[Store] = None
         self._refreshing_board = False
@@ -1022,27 +1023,27 @@ class JLCPCBTools(wx.Frame):
         self.logger.debug("kicad version: %s", kicad_pcbnew.GetBuildVersion())
 
     def _legacy_board(self) -> Any:
-        """Return the live SWIG board, after checking it is still the one opened.
+        """Return the live SWIG board, after the session checks it is still the one opened.
 
         Transitional: for code that still plots, saves, runs DRC, reads
         drawings and variants, or checks the board through SWIG. Reads of
-        footprints go through ``_read_board`` instead. It is also the
-        session's check of the board, until the session can tell from the
-        backend whether the board has gained design variants. A session that
-        refuses the board gives its reason first, as its own check does.
+        footprints go through ``_read_board`` instead.
         """
-        if not self.session.reliable:
-            raise BoardChanged(self.session.refusal)
-        board = self.pcbnew.GetBoard()
-        identity = board_identity(board)
-        expected = self.session.board_token
-        if expected is not None and identity != expected:
-            raise BoardChanged(BOARD_REPLACED)
-        if not getattr(self, "_variant_mode", False) and _board_has_variants(board):
+        self.session.check_board()
+        return self.pcbnew.GetBoard()
+
+    def _check_variants(self) -> None:
+        """Refuse a board that gained design variants since the window opened without them.
+
+        The session's guard, until the backend can say whether the board has
+        design variants.
+        """
+        if not getattr(self, "_variant_mode", False) and _board_has_variants(
+            self.pcbnew.GetBoard()
+        ):
             raise BoardChanged(
                 "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
             )
-        return board
 
     def _read_board(self) -> BoardSnapshot:
         """Read the open board again through the session, which holds the snapshot.
@@ -1444,14 +1445,12 @@ class JLCPCBTools(wx.Frame):
         ).is_file()
         if controller := getattr(self, "_variant_controller", None):
             try:
+                # The matrix shares the window's board lock, so a board the
+                # window refuses gets no store either.
                 controller.session._check_board()
-                # A board the window refuses gets no store, even when the
-                # matrix can still read it.
-                if not self.session.reliable:
-                    raise BoardChanged(self.session.refusal)
                 self.store = controller.cache
                 self._migrate_legacy_assignments()
-                if not self.session.reliable:
+                if self.session.lock.tripped:
                     # The recovery made the window refuse the board; the
                     # matrix turns its controls off to match.
                     controller._update_enabled()
@@ -1496,7 +1495,7 @@ class JLCPCBTools(wx.Frame):
                 )
             self._set_project_storage_error(None)
             self._migrate_legacy_assignments()
-            if not self.session.reliable:
+            if self.session.lock.tripped:
                 return
             self._impedance.attach_store(self.store)
             self._maybe_show_schematic_storage_notice(project_db_preexisted)
@@ -1705,6 +1704,8 @@ class JLCPCBTools(wx.Frame):
         except (sqlite3.Error, OSError, ValueError, RuntimeError) as error:
             self._legacy_migration_failed = True
             self._legacy_migration_block_preferences = True
+            if isinstance(error, BoardChanged):
+                raise
             self.logger.warning(
                 "Unable to recover legacy assignments; recovery data retained: %s",
                 error,

@@ -14,6 +14,7 @@ from types import MappingProxyType
 from typing import Any, Optional, Union
 
 from ..footprint_metadata import get_footprint_pad_metadata
+from ..kicad_backend import BOARD_UNRESTORED, BoardLock
 from ..kicad_backend.records import VariantDefinition
 from ..lcsc import is_lcsc_part, normalize_lcsc
 from ..part_assignments import (
@@ -225,13 +226,20 @@ def _record(fp: Any, name: str) -> Optional[_Record]:
 
 
 class VariantNativeAdapter:
-    """Operate on captured component/variant targets against one live board."""
+    """Operate on captured component/variant targets against one live board.
+
+    ``lock`` is the board's lock, shared with the rest of the plugin: the
+    adapter writes nothing once it is tripped, and trips it when a failed
+    write cannot be put back. Without one, it keeps a lock of its own.
+    """
 
     def __init__(
         self,
         board: Any,
         board_id: str,
         variant_factory: Optional[Callable[[str], Any]] = None,
+        *,
+        lock: Optional[BoardLock] = None,
     ) -> None:
         if not board_id:
             raise NativeVariantError("A runtime board identity is required")
@@ -239,7 +247,7 @@ class VariantNativeAdapter:
         self.board_id = board_id
         self.board_token = native_board_identity(board)
         self.variant_factory = variant_factory
-        self.unreliable = False
+        self.lock = lock if lock is not None else BoardLock()
 
     def is_current_board(self, board: Any) -> bool:
         """Check whether a board handle denotes this adapter's board lifetime."""
@@ -543,10 +551,7 @@ class VariantNativeAdapter:
         self, edits: Sequence[VariantEdit]
     ) -> tuple[dict[str, Any], list[_Write]]:
         """Validate every captured target and retain only raw native changes."""
-        if self.unreliable:
-            raise NativeVariantError(
-                "An earlier native rollback failed; reopen and inspect the board"
-            )
+        self.lock.check()
         before = self.snapshot()
         footprints = self._footprints()
         prepared: list[_Write] = []
@@ -618,8 +623,8 @@ class VariantNativeAdapter:
                     errors.append(
                         f"{write.component_id}/{write.variant_name}: {rollback_exc}"
                     )
-            self.unreliable = bool(errors)
             if errors:
+                self.lock.trip(BOARD_UNRESTORED)
                 raise NativeVariantError(
                     "Native edit failed and recovery is incomplete; generation disabled. "
                     + "; ".join(errors)

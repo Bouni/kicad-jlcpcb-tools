@@ -33,7 +33,11 @@ def test_the_session_holds_the_board_it_last_read(app: SimpleNamespace) -> None:
 def test_another_board_is_refused_and_the_held_snapshot_kept(
     app: SimpleNamespace,
 ) -> None:
-    """The board token must stay the one the session was opened for."""
+    """The board token must stay the one the session was opened for.
+
+    A read that finds another board trips the lock: the board is refused
+    for that reason from then on, closed since or back again.
+    """
     session = app.session(app.fake.component("R1"))
     held = session.read_board()
     session.backend.board = app.fake.board_info(token="another-board")
@@ -43,22 +47,68 @@ def test_another_board_is_refused_and_the_held_snapshot_kept(
     with pytest.raises(app.api.BoardChanged):
         session.held_board()
     assert session.board is held
-    session.backend.board = None
-    with pytest.raises(app.api.BoardChanged, match="no longer has an open board"):
-        session.check_board()
+    for board in (None, app.fake.board_info()):
+        session.backend.board = board
+        with pytest.raises(app.api.BoardChanged) as raised:
+            session.check_board()
+        assert str(raised.value) == app.api.BOARD_REPLACED
 
 
-def test_a_guard_checks_the_board_in_the_sessions_place(
+def test_a_closed_board_is_refused_until_the_plugin_is_reopened(
     app: SimpleNamespace,
 ) -> None:
-    """The window's check runs instead of the backend's description of the board."""
+    """A check that finds no board trips the lock, so its return is refused too."""
+    session = app.session(app.fake.component("R1"))
+    session.backend.board = None
+
+    for _ in range(2):
+        with pytest.raises(app.api.BoardChanged, match="no longer has an open board"):
+            session.read_board()
+        session.backend.board = app.fake.board_info()
+    assert session.lock.reason == "The PCB editor no longer has an open board"
+
+
+def test_a_guard_checks_the_board_once_the_lock_admits_it(
+    app: SimpleNamespace,
+) -> None:
+    """The backend names the board, then the window's guard checks it further.
+
+    Another board is refused without asking the guard, and a board the
+    guard refuses trips the lock in the guard's words.
+    """
     session = app.session(app.fake.component("R1"))
     checks = []
     session._guard = lambda: checks.append("checked")
-    session.backend.info = lambda: pytest.fail("the guard was not used")
 
     session.check_board()
     assert checks == ["checked"]
+    session.backend.board = app.fake.board_info(token="another-board")
+    with pytest.raises(app.api.BoardChanged, match="replaced"):
+        session.check_board()
+    assert checks == ["checked"]
+
+
+def test_a_lock_tripped_elsewhere_stops_reads_and_edits(
+    app: SimpleNamespace,
+) -> None:
+    """The lock is shared: once the matrix trips it, the session refuses too.
+
+    It refuses in the lock's words, before it looks at the board.
+    """
+    session = app.session(app.fake.component("R1"))
+    (r1,) = session.read_board().components
+    session.lock.trip(app.api.BOARD_UNRESTORED)
+    session.backend.info = lambda: pytest.fail("the board was looked at")
+
+    with pytest.raises(app.api.BoardChanged) as raised:
+        session.read_board()
+    assert str(raised.value) == app.api.BOARD_UNRESTORED
+    assert not session.apply(
+        "toggle", [_edit(app, r1, flags=(("exclude_from_bom", True),))]
+    )
+    (notice,) = session.notices
+    assert notice.blocking and notice.text == app.api.BOARD_UNRESTORED
+    assert session.backend.applied == []
 
 
 def test_a_batch_that_changes_nothing_is_not_written(app: SimpleNamespace) -> None:
@@ -116,7 +166,7 @@ def test_a_refused_batch_is_reported_and_editing_goes_on(
     (notice,) = session.notices
     assert notice.text.startswith("Unable to recover legacy assignments: ")
     assert not notice.blocking
-    assert session.reliable
+    assert not session.lock.tripped
     session.read_board()
 
 
@@ -134,18 +184,18 @@ def test_a_batch_for_a_board_the_session_did_not_open_writes_nothing(
 
     assert session.backend.applied == []
     (notice,) = session.notices
-    assert notice.blocking and not session.reliable
+    assert notice.blocking and session.lock.reason == notice.text
 
 
 def test_a_session_opened_without_a_token_keeps_the_first_board_it_sees(
     app: SimpleNamespace,
 ) -> None:
-    """With neither a token nor a guard, the first check names the board."""
+    """A lock made without a token is for the first board the check sees."""
     session = app.session(app.fake.component("R1"))
-    session.board_token = None
+    session.lock.board_token = None
 
     session.read_board()
-    assert session.board_token == session.backend.info().board_token
+    assert session.lock.board_token == session.backend.info().board_token
     session.backend.board = app.fake.board_info(token="another-board")
     with pytest.raises(app.api.BoardChanged, match="Reopen JLCPCB Tools"):
         session.read_board()
@@ -216,7 +266,7 @@ def test_a_write_that_leaves_the_board_unknown_stops_every_later_read(
         notice.error, (app.api.BoardChanged, app.api.EditRecoveryFailed)
     )
     assert reason in notice.text
-    assert not session.reliable
+    assert session.lock.reason == notice.text
     session.backend.board = app.fake.board_info()
     with pytest.raises(app.api.BoardChanged, match=reason) as raised:
         session.read_board()
@@ -242,7 +292,7 @@ def test_a_write_that_cannot_be_read_back_says_so_on_every_later_read(
     )
 
     assert session.notices.texts == [f"{app.api.BOARD_UNREAD} (read failed)"]
-    assert not session.reliable
+    assert session.lock.reason == session.notices.texts[0]
     with pytest.raises(app.api.BoardChanged, match="applied to the open PCB"):
         session.read_board()
     # Nor does a board closed since, or another opened, hide that it landed.
@@ -293,23 +343,24 @@ def test_the_session_remembers_parts_for_a_view(app: SimpleNamespace) -> None:
 def test_errors_are_reported_by_kind(app: SimpleNamespace) -> None:
     """A board error blocks editing; a catalog error is shown with its wording.
 
-    Neither marks the session unreliable: only a write can leave the board
-    in a state the session cannot vouch for.
+    The board error trips the lock, as any failed board check does; the
+    catalog error leaves it as it was.
     """
     session = app.session()
     board_error = app.api.BoardChanged("The PCB editor no longer has an open board")
     catalog_error = sqlite3.OperationalError("database is locked")
 
-    session.report(board_error)
     session.report(
         catalog_error, "Unable to apply LCSC assignments: database is locked"
     )
+    assert not session.lock.tripped
+    session.report(board_error)
 
     assert [(n.text, n.error, n.blocking) for n in session.notices] == [
-        ("The PCB editor no longer has an open board", board_error, True),
         ("Unable to apply LCSC assignments: database is locked", catalog_error, False),
+        ("The PCB editor no longer has an open board", board_error, True),
     ]
-    assert session.reliable
+    assert session.lock.reason == "The PCB editor no longer has an open board"
 
 
 @pytest.mark.parametrize(
@@ -335,8 +386,8 @@ def test_an_operation_whose_board_read_fails_stops_before_writing(
 ) -> None:
     """A read that fails before the write is reported with the operation's name.
 
-    Nothing was written, so the session stays reliable, unlike a batch
-    written and then not read again.
+    Nothing was written, and the board is still the one opened, so the lock
+    is not tripped, unlike for a batch written and then not read again.
     """
     session = app.session(app.fake.component("R1", fields={"LCSC": "C2"}))
 
@@ -353,4 +404,4 @@ def test_an_operation_whose_board_read_fails_stops_before_writing(
         "(footprint list unavailable)."
     ]
     assert session.backend.applied == []
-    assert session.reliable
+    assert not session.lock.tripped

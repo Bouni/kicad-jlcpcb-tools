@@ -578,7 +578,11 @@ def test_a_kicad_with_no_dialect_is_refused_before_the_window_opens() -> None:
 def test_the_window_checks_its_board_and_writes_through_the_plugins_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The session checks the board through the window and writes in KiCad's wrapper."""
+    """The backend and session share one board lock, and writes go through KiCad's wrapper.
+
+    The window's guard refuses a board that gained variants, and that
+    reason stays, whatever the editor holds afterwards.
+    """
     calls: list[str] = []
 
     def commit(write: Callable[[], None]) -> None:
@@ -592,17 +596,18 @@ def test_the_window_checks_its_board_and_writes_through_the_plugins_commit(
     board.GetVariantNamesForUI.return_value = ["Default", "A"]
 
     assert calls == ["wrapper", "write"]
+    assert window.backend.lock is window.session.lock
     with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
         window.session.check_board()
     board.GetVariantNamesForUI.return_value = ["Default"]
-    window.session.reliable = False
-    with pytest.raises(mainwindow.BoardChanged, match="could not be restored"):
+    with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
         window._legacy_board()
-    # The reason the session stopped on comes first, whatever the editor holds.
-    window.session.refusal = "A board edit was applied, but not read again."
     monkeypatch.setattr(window.pcbnew, "GetBoard", lambda: None)
-    with pytest.raises(mainwindow.BoardChanged, match="applied, but not read again"):
+    with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
         window._legacy_board()
+    with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
+        window.backend.legacy_variant_edit(lambda: calls.append("write"), lambda: True)
+    assert calls == ["wrapper", "write"]
 
 
 def test_the_window_refuses_a_board_it_was_not_opened_for(

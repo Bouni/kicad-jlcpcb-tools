@@ -19,7 +19,7 @@ from .test_impedance_generation_recovery import _choices
 from .test_impedance_output_variant import _approve, _variant_controls
 from .test_mainwindow_impedance_flow import _reports, _window, runtime
 from .variant_data_support import session_module
-from .variant_native_support import Snapshot, State
+from .variant_native_support import Snapshot, State, backend_api
 
 __all__ = ["harness", "modules", "runtime"]
 
@@ -46,7 +46,7 @@ def _generation(
     )
     adapter = SimpleNamespace(
         board=state.live,
-        unreliable=False,
+        lock=backend_api.BoardLock(),
         is_current_board=lambda board: board is state.live,
         snapshot=lambda: state.assembly,
     )

@@ -185,7 +185,9 @@ def workflow() -> Iterator[types.SimpleNamespace]:
             board = Board(window.footprints)
             window.store = Store(records, board)
             window.pcbnew = swig_doubles.editor(board)
-            window.session.backend = mainwindow.SwigBackend(window.pcbnew)
+            window.session.backend = mainwindow.SwigBackend(
+                window.pcbnew, lock=window.session.lock
+            )
             window.partlist_data_model = models.datamodel.PartListDataModel(1.0)
             window.library = MagicMock()
             window.library.is_download_running.return_value = False

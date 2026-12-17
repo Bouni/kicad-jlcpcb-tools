@@ -10,7 +10,7 @@ Stubs installed through :func:`temporary_modules` are removed again afterwards,
 which keeps one test file's fakes from becoming another's surprise.
 """
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from enum import Enum
 import importlib
@@ -20,6 +20,7 @@ import logging
 from pathlib import Path
 import sys
 import types
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import MagicMock
 
@@ -361,20 +362,49 @@ def mainwindow_stubs(
     return stubs
 
 
+class _WindowBoard:
+    """The backend of a window built without its constructor, until a test gives one.
+
+    It only names the board the window's ``pcbnew`` has open, as a backend's
+    ``info`` does, for the session's board check, and holds the board's lock,
+    which the session uses.
+    """
+
+    def __init__(
+        self, window: Any, board_identity: Callable[[Any], str], lock: Any
+    ) -> None:
+        self._window = window
+        self._board_identity = board_identity
+        self.lock = lock
+
+    def info(self) -> SimpleNamespace:
+        """Name the open board, raising BoardChanged when there is none."""
+        board = self._window.pcbnew.GetBoard()
+        return SimpleNamespace(
+            board_token=self._board_identity(board), file_name=board.GetFileName()
+        )
+
+
 def attach_session(window: Any, backend: Any = None) -> Any:
     """Give a window built without its constructor the session it holds.
 
     The window's backend, store and settings live on its session, so a test
-    attaches one before setting them. The session checks the board through
-    the window, as the constructor's does.
+    attaches one before setting them. The session uses the backend's lock
+    and checks for design variants through the window, as the constructor's
+    does. A test that gives the session a backend later hands it
+    ``window.session.lock``.
     """
     # The window's own module, which a scoped load has already unregistered.
     mainwindow = type(window).__init__.__globals__
+    if backend is None:
+        backend = _WindowBoard(
+            window, mainwindow["board_identity"], mainwindow["BoardLock"]()
+        )
     window.session = mainwindow["PluginSession"](
         backend,
         window,
         mainwindow["_WindowCatalog"](window),
-        guard=window._legacy_board,
+        guard=window._check_variants,
     )
     return window
 

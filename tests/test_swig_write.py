@@ -717,13 +717,14 @@ def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
     with pytest.raises(swig.api.EditRecoveryFailed, match="recovery failed"):
         backend.apply("assign", batch)
     assert (first.fields["LCSC"].text, second.fields["LCSC"].text) == ("C100", "C999")
+    assert backend.lock.reason == swig.api.EDIT_RECOVERY_FAILED
     retry = [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
-    with pytest.raises(swig.api.EditRecoveryFailed):
+    with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
         backend.edits_needed(retry)
-    with pytest.raises(swig.api.EditRecoveryFailed):
+    with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
         backend.apply("again", retry)
     calls: list[str] = []
-    with pytest.raises(swig.api.EditRecoveryFailed):
+    with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
         backend.legacy_variant_edit(
             lambda: calls.append("apply"), lambda: not calls.append("needed")
         )
@@ -929,15 +930,19 @@ def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
         "another board": "The PCB editor now has another board",
     }[failure]
     assert str(raised.value) == f"{swig.api.BOARD_UNREAD} ({reason})"
+    assert backend.lock.reason == str(raised.value)
     assert fp.fields["LCSC"].text == "C999"
     monkeypatch.undo()
     retry = [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
-    with pytest.raises(swig.api.BoardUnread):
-        backend.edits_needed(retry)
-    with pytest.raises(swig.api.BoardUnread):
-        backend.apply("again", retry)
+    for refused in (
+        lambda: backend.edits_needed(retry),
+        lambda: backend.apply("again", retry),
+    ):
+        with pytest.raises(swig.api.BoardChanged) as again:
+            refused()
+        assert str(again.value) == str(raised.value)
     calls: list[str] = []
-    with pytest.raises(swig.api.BoardUnread, match=swig.api.BOARD_UNREAD):
+    with pytest.raises(swig.api.BoardChanged, match=swig.api.BOARD_UNREAD):
         backend.legacy_variant_edit(
             lambda: calls.append("apply"), lambda: not calls.append("needed")
         )
@@ -966,6 +971,21 @@ def test_a_variant_edit_enters_the_commit_only_when_it_changes_the_board(
     backend = make(swig, Footprint("R1"), commit=commit if has_commit else None)
     backend.legacy_variant_edit(lambda: calls.append("apply"), lambda: needed)
     assert calls == expected
+
+
+def test_a_board_the_wrapper_refuses_trips_the_lock(swig: SimpleNamespace) -> None:
+    """A variant edit the action wrapper refuses for its board refuses later edits."""
+
+    def commit(write: Callable[[], None]) -> None:
+        raise swig.api.BoardChanged("The original PCB is no longer open")
+
+    backend = make(swig, Footprint("R1"), commit=commit)
+    with pytest.raises(swig.api.BoardChanged):
+        backend.legacy_variant_edit(lambda: None, lambda: True)
+
+    assert backend.lock.reason == "The original PCB is no longer open"
+    with pytest.raises(swig.api.BoardChanged, match="no longer open"):
+        backend.legacy_variant_edit(lambda: None, lambda: False)
 
 
 def _running_kicad(pcbnew: Any, board: Any) -> SimpleNamespace:
@@ -1128,3 +1148,33 @@ def test_native_repeated_fields_are_all_written_and_kicad_keeps_one(
     assert pcbnew.SaveBoard(filename, board)
     loaded = pcbnew.LoadBoard(filename).FindFootprintByReference("R1")
     assert _texts(dialect, loaded, "LCSC") == ["C999"]
+
+
+def test_a_lock_tripped_elsewhere_stops_every_edit(swig: SimpleNamespace) -> None:
+    """The board's lock is shared: a refusal from the matrix or the window counts.
+
+    Nothing is checked against the board, nor any undo step opened.
+    """
+    fp = Footprint("R1", {"LCSC": "C100"})
+    lock = swig.api.BoardLock()
+    committed: list[str] = []
+    backend = swig.SwigBackend(
+        swig_doubles.editor(swig_doubles.Board([fp])),
+        commit=lambda write: committed.append("commit"),
+        lock=lock,
+    )
+    batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
+    lock.trip(swig.api.BOARD_UNRESTORED)
+
+    for refused in (
+        lambda: backend.edits_needed(batch),
+        lambda: backend.apply("assign", batch),
+        lambda: backend.legacy_variant_edit(
+            lambda: committed.append("apply"), lambda: True
+        ),
+    ):
+        with pytest.raises(swig.api.BoardChanged) as raised:
+            refused()
+        assert str(raised.value) == swig.api.BOARD_UNRESTORED
+    assert backend.lock is lock and committed == []
+    assert fp.fields["LCSC"].text == "C100"

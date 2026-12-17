@@ -116,10 +116,11 @@ def app(tmp_path: Path) -> Iterator[SimpleNamespace]:
             settings: Optional[dict[str, Any]] = None,  # noqa: UP045
             store: bool = True,
         ) -> Any:
-            backend = fake.FakeBackend(components)
+            lock = modules["kicad_backend"].BoardLock("fake-board")
+            backend = fake.FakeBackend(components, lock=lock)
             notices = Notices()
             made = modules["app.session"].PluginSession(
-                backend, notices, catalog or Catalog(), board_token="fake-board"
+                backend, notices, catalog or Catalog()
             )
             made.settings = {} if settings is None else settings
             if store:

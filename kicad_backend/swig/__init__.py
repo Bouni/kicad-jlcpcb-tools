@@ -8,13 +8,7 @@ from collections.abc import Callable, Sequence
 import logging
 from typing import Any, Optional
 
-from .. import (
-    BOARD_UNREAD,
-    EDIT_RECOVERY_FAILED,
-    BoardChanged,
-    BoardUnread,
-    EditRecoveryFailed,
-)
+from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread
 from ..records import BoardInfo, BoardSnapshot, ComponentEdit
 from .dialects import select
 from .read import board_identity, read_info, read_snapshot
@@ -34,14 +28,23 @@ class SwigBackend:
     ``commit`` runs a write inside KiCad's action wrapper, which gives it
     one undo step and marks the board modified; the action plugin supplies
     it. Without one, writes run directly, as in standalone mode.
+
+    ``lock`` is the board's lock, shared with the rest of the plugin; the
+    backend checks it before every edit and trips it when a write can no
+    longer be trusted. Without one, the backend keeps a lock of its own.
     """
 
-    def __init__(self, pcbnew: Any, commit: Optional[Commit] = None) -> None:  # noqa: UP045
+    def __init__(
+        self,
+        pcbnew: Any,
+        commit: Optional[Commit] = None,  # noqa: UP045
+        *,
+        lock: Optional[BoardLock] = None,  # noqa: UP045
+    ) -> None:
         self._pcbnew = pcbnew
         self._dialect = select(pcbnew)
         self._commit = commit
-        self._unreliable = False
-        self._unread = False
+        self.lock = lock if lock is not None else BoardLock()
 
     def _board(self) -> Any:
         """Return the editor's board, or raise BoardChanged when it has none."""
@@ -61,20 +64,11 @@ class SwigBackend:
         """
         return read_snapshot(self._board(), self._dialect)
 
-    def _check_reliable(self) -> None:
-        """Refuse every edit once a failed write could not be undone.
-
-        Refuse them too once a kept write could not be read back.
-        """
-        if self._unreliable:
-            raise EditRecoveryFailed(EDIT_RECOVERY_FAILED)
-        if self._unread:
-            raise BoardUnread(BOARD_UNREAD)
-
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""
-        self._check_reliable()
-        return edits_needed(self._board(), self._dialect, edits)
+        with self.lock.watch():
+            self.lock.check()
+            return edits_needed(self._board(), self._dialect, edits)
 
     def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
         """Write a batch inside KiCad's action wrapper, then read the board again.
@@ -84,39 +78,36 @@ class SwigBackend:
         nothing, opens none. Inside the step the footprints are checked
         again, since one can change in between. A read that fails once the
         step is kept, even because the editor no longer has the board or has
-        another one, raises BoardUnread, and every later edit is refused, so
-        none is worked out from what was read before it.
+        another one, raises BoardUnread. That, a write that cannot be
+        undone, or any board refusal trips the lock, so no later edit is
+        worked out from what was read before it.
         """
-        self._check_reliable()
-        board = self._board()
-        if not edits_needed(board, self._dialect, edits):
-            return self.snapshot()
-        edited = board_identity(board)
+        with self.lock.watch():
+            self.lock.check()
+            board = self._board()
+            if not edits_needed(board, self._dialect, edits):
+                return self.snapshot()
+            edited = board_identity(board)
 
-        def write() -> None:
-            try:
+            def write() -> None:
                 apply_edits(self._board(), self._dialect, edits)
-            except EditRecoveryFailed:
-                self._unreliable = True
-                raise
 
-        if self._commit is None:
-            write()
-        else:
-            self._commit(write)
-        try:
-            if board_identity(self._board()) != edited:
-                raise BoardChanged("The PCB editor now has another board")
-            snapshot = self.snapshot()
-        except Exception as error:
-            self._unread = True
-            raise BoardUnread(f"{BOARD_UNREAD} ({error})") from error
-        # A failed redraw cannot undo a write that was checked and kept.
-        try:
-            self._pcbnew.Refresh()
-        except Exception as error:
-            _LOGGER.warning("Unable to redraw the PCB after %s: %s", label, error)
-        return snapshot
+            if self._commit is None:
+                write()
+            else:
+                self._commit(write)
+            try:
+                if board_identity(self._board()) != edited:
+                    raise BoardChanged("The PCB editor now has another board")
+                snapshot = self.snapshot()
+            except Exception as error:
+                raise BoardUnread(f"{BOARD_UNREAD} ({error})") from error
+            # A failed redraw cannot undo a write that was checked and kept.
+            try:
+                self._pcbnew.Refresh()
+            except Exception as error:
+                _LOGGER.warning("Unable to redraw the PCB after %s: %s", label, error)
+            return snapshot
 
     def legacy_variant_edit(
         self, apply: Callable[[], None], needed: Callable[[], bool]
@@ -125,11 +116,12 @@ class SwigBackend:
 
         Transitional: variant edits still go through the variant adapter, and
         reach the wrapper here until they move behind ``apply``. Like
-        ``apply``, it refuses once a failed write could not be undone, or a
-        kept one could not be read back.
+        ``apply``, it refuses once the board's lock is tripped, and trips it
+        when the wrapper refuses the board.
         """
-        self._check_reliable()
-        if self._commit is None or not needed():
-            apply()
-        else:
-            self._commit(apply)
+        with self.lock.watch():
+            self.lock.check()
+            if self._commit is None or not needed():
+                apply()
+            else:
+                self._commit(apply)

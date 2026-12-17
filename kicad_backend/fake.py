@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, uuid5
 from . import (
     EDIT_RECOVERY_FAILED,
     BoardChanged,
+    BoardLock,
     EditRecoveryFailed,
     EditRejected,
     StaleTarget,
@@ -150,7 +151,8 @@ class FakeBackend:
     then fails, as a KiCad setter can; ``fail_restores`` names those that
     cannot be put back afterwards. ``applied`` records the label of each
     batch that changed the board, as KiCad would give it an undo step; a
-    batch that changes nothing is checked and not recorded.
+    batch that changes nothing is checked and not recorded. ``lock`` is the
+    board's lock, as for ``SwigBackend``.
     """
 
     def __init__(
@@ -158,6 +160,7 @@ class FakeBackend:
         components: Iterable[ComponentRecord] = (),
         *,
         info: Optional[BoardInfo] = None,  # noqa: UP045
+        lock: Optional[BoardLock] = None,  # noqa: UP045
     ) -> None:
         self.components = tuple(components)
         self.board: Optional[BoardInfo] = info or board_info()  # noqa: UP045
@@ -165,7 +168,7 @@ class FakeBackend:
         self.fail_writes: set[str] = set()
         self.fail_restores: set[str] = set()
         self.applied: list[str] = []
-        self.unreliable = False
+        self.lock = lock if lock is not None else BoardLock()
 
     def info(self) -> BoardInfo:
         """Describe the board; raise BoardChanged once it is closed."""
@@ -192,8 +195,7 @@ class FakeBackend:
         Return each target's key and place on the board, with its new state.
         """
         batch = check_batch(edits)
-        if self.unreliable:
-            raise EditRecoveryFailed(EDIT_RECOVERY_FAILED)
+        self.lock.check()
         self.info()
         components = keyed_components(self.components)
         places = {component.key: place for place, component in enumerate(components)}
@@ -216,10 +218,11 @@ class FakeBackend:
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch without writing; return whether it changes the board."""
-        return any(
-            state.revision != self.components[place].default.revision
-            for _key, place, state in self._prepare(edits)
-        )
+        with self.lock.watch():
+            return any(
+                state.revision != self.components[place].default.revision
+                for _key, place, state in self._prepare(edits)
+            )
 
     def _put(self, place: int, component: ComponentRecord) -> None:
         """Replace the footprint at one place on the board."""
@@ -229,36 +232,36 @@ class FakeBackend:
 
     def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
         """Write a batch footprint by footprint, undoing it all if one write fails."""
-        prepared = self._prepare(edits)
-        if all(
-            state.revision == self.components[place].default.revision
-            for _key, place, state in prepared
-        ):
+        with self.lock.watch():
+            prepared = self._prepare(edits)
+            if all(
+                state.revision == self.components[place].default.revision
+                for _key, place, state in prepared
+            ):
+                return self.snapshot()
+            written = []
+            try:
+                for key, place, state in prepared:
+                    component = self.components[place]
+                    if state.revision == component.default.revision:
+                        continue
+                    written.append((key, place, component))
+                    self._put(
+                        place,
+                        replace(
+                            component,
+                            reference=_reference(state, component.reference),
+                            states={"": state},
+                        ),
+                    )
+                    if key in self.fail_writes:
+                        raise RuntimeError(f"Writing {component.reference} failed")
+            except RuntimeError as error:
+                for key, place, component in reversed(written):
+                    if key not in self.fail_restores:
+                        self._put(place, component)
+                if any(key in self.fail_restores for key, _place, _c in written):
+                    raise EditRecoveryFailed(EDIT_RECOVERY_FAILED) from error
+                raise EditRejected(str(error)) from error
+            self.applied.append(label)
             return self.snapshot()
-        written = []
-        try:
-            for key, place, state in prepared:
-                component = self.components[place]
-                if state.revision == component.default.revision:
-                    continue
-                written.append((key, place, component))
-                self._put(
-                    place,
-                    replace(
-                        component,
-                        reference=_reference(state, component.reference),
-                        states={"": state},
-                    ),
-                )
-                if key in self.fail_writes:
-                    raise RuntimeError(f"Writing {component.reference} failed")
-        except RuntimeError as error:
-            for key, place, component in reversed(written):
-                if key not in self.fail_restores:
-                    self._put(place, component)
-            if any(key in self.fail_restores for key, _place, _c in written):
-                self.unreliable = True
-                raise EditRecoveryFailed(EDIT_RECOVERY_FAILED) from error
-            raise EditRejected(str(error)) from error
-        self.applied.append(label)
-        return self.snapshot()

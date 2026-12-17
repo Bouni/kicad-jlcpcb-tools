@@ -6,6 +6,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
+from ..kicad_backend import BOARD_REPLACED
+
 if TYPE_CHECKING:
     from .native import (
         BoardVariantSnapshot,
@@ -29,7 +31,13 @@ class AssignmentSession:
 
 
 class VariantSession:
-    """Own one board lifetime, coherent projection and independent output target."""
+    """Own one board lifetime, coherent projection and independent output target.
+
+    Whether the board may be trusted at all is the board lock's, shared with
+    the window through the adapter. ``reliable`` says only whether the
+    matrix's last read and projection are coherent, which ``refresh``
+    restores.
+    """
 
     def __init__(
         self,
@@ -38,6 +46,7 @@ class VariantSession:
         get_board: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.adapter = adapter
+        self.lock = adapter.lock
         self.cache = cache
         self.get_board = get_board
         self.snapshot: BoardVariantSnapshot
@@ -53,13 +62,22 @@ class VariantSession:
         )
 
     def _check_board(self) -> None:
-        board = self.get_board() if self.get_board is not None else self.adapter.board
-        if not self.adapter.is_current_board(board):
+        """Refuse a board the lock refuses, then one the adapter was not made for.
+
+        Another board, or none, trips the lock, so the window refuses it too.
+        """
+        try:
+            self.lock.check()
+            board = (
+                self.get_board() if self.get_board is not None else self.adapter.board
+            )
+            if board is None or not self.adapter.is_current_board(board):
+                self.lock.trip(BOARD_REPLACED)
+                raise VariantSessionError(BOARD_REPLACED)
+        except Exception:
             self.reliable = False
             self._assignment = None
-            raise VariantSessionError(
-                "The PCB was replaced or saved under another name. Reopen JLCPCB Tools."
-            )
+            raise
         self.cache.ensure_current_board()
 
     @staticmethod
@@ -77,10 +95,6 @@ class VariantSession:
         """Publish one native snapshot, retaining failure as an explicit state."""
         self._check_board()
         try:
-            if self.adapter.unreliable:
-                raise VariantSessionError(
-                    "A native edit could not be fully restored. Inspect the PCB and reopen JLCPCB Tools before continuing."
-                )
             snapshot = self.adapter.snapshot()
         except Exception:
             self.reliable = False
