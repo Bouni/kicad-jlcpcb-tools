@@ -93,6 +93,7 @@ def _make_window(
         _project_storage_unavailable=False,
         _catalog_get_part_details=MagicMock(return_value={}),
         _legacy_board=MagicMock(return_value=SimpleNamespace()),
+        session=SimpleNamespace(board_token=None, reliable=True, generating=False),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),
         settings=settings,

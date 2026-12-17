@@ -190,8 +190,20 @@ class VariantMainController:
             name = ""
         return self.cache.assembly_rows(snapshot, name)
 
+    def _ready(self) -> bool:
+        """Whether the matrix may change anything now.
+
+        The window's session counts too: once it refuses the board, a refresh
+        that reads the board again must not bring the controls back.
+        """
+        return (
+            self.session.reliable
+            and self.dialog.session.reliable
+            and not self.session.generating
+        )
+
     def _update_enabled(self) -> None:
-        ready = self.session.reliable and not self.session.generating
+        ready = self._ready()
         available = self.session.output_variant in {
             item.name for item in self.session.snapshot.variants
         }
@@ -439,8 +451,7 @@ class VariantMainController:
             target is not None
             and target.variant is not None
             and self.view.selected_component_ids()
-            and self.session.reliable
-            and not self.session.generating
+            and self._ready()
         )
         self.dialog.enable_part_specific_toolbar_buttons(enabled)
         self.dialog.right_toolbar.EnableTool(8, enabled)
@@ -485,13 +496,18 @@ class VariantMainController:
         )
 
     def _apply(self, edits: Sequence[Any]) -> None:
-        """Apply captured edits within the editor's native action transaction."""
+        """Apply captured edits within the editor's native action transaction.
+
+        The window's own session is asked first. Once it refuses the board,
+        as after a write it could not read back, the matrix opens no undo
+        step either, though its read is from before that write.
+        """
+        self.dialog.session.check_board()
         try:
-            callback = getattr(self.dialog, "_board_action", None)
-            if callback is None or not self.session.edits_needed(edits):
-                self.session.apply(edits)
-            else:
-                callback(lambda: self.session.apply(edits))
+            self.dialog.backend.legacy_variant_edit(
+                lambda: self.session.apply(edits),
+                lambda: self.session.edits_needed(edits),
+            )
         except Exception:
             # Native compensation can successfully reread newer external state.
             # Publish that recovered view before accepting another grid action.
@@ -652,7 +668,12 @@ class VariantMainController:
             self.recompute()
 
     def begin_generation(self, corrections: Any) -> None:
-        """Freeze the explicit output source before preparing any fabrication data."""
+        """Freeze the explicit output source before preparing any fabrication data.
+
+        As for an edit, the window's own session is asked first, so a board
+        it refuses produces no fabrication data either.
+        """
+        self.dialog.session.check_board()
         snapshot, variant = self.session.begin_generation()
         self._publish_output()
         self.dialog.fabrication.begin_generation(

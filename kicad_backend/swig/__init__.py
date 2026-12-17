@@ -8,10 +8,16 @@ from collections.abc import Callable, Sequence
 import logging
 from typing import Any, Optional
 
-from .. import EDIT_RECOVERY_FAILED, BoardChanged, EditRecoveryFailed
+from .. import (
+    BOARD_UNREAD,
+    EDIT_RECOVERY_FAILED,
+    BoardChanged,
+    BoardUnread,
+    EditRecoveryFailed,
+)
 from ..records import BoardInfo, BoardSnapshot, ComponentEdit
 from .dialects import select
-from .read import read_info, read_snapshot
+from .read import board_identity, read_info, read_snapshot
 from .write import apply_edits, edits_needed
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,6 +41,7 @@ class SwigBackend:
         self._dialect = select(pcbnew)
         self._commit = commit
         self._unreliable = False
+        self._unread = False
 
     def _board(self) -> Any:
         """Return the editor's board, or raise BoardChanged when it has none."""
@@ -55,9 +62,14 @@ class SwigBackend:
         return read_snapshot(self._board(), self._dialect)
 
     def _check_reliable(self) -> None:
-        """Refuse every edit once a failed write could not be undone."""
+        """Refuse every edit once a failed write could not be undone.
+
+        Refuse them too once a kept write could not be read back.
+        """
         if self._unreliable:
             raise EditRecoveryFailed(EDIT_RECOVERY_FAILED)
+        if self._unread:
+            raise BoardUnread(BOARD_UNREAD)
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""
@@ -70,11 +82,16 @@ class SwigBackend:
         The whole batch is checked against the board before KiCad opens an
         undo step, so a batch the board refuses, or one that changes
         nothing, opens none. Inside the step the footprints are checked
-        again, since one can change in between.
+        again, since one can change in between. A read that fails once the
+        step is kept, even because the editor no longer has the board or has
+        another one, raises BoardUnread, and every later edit is refused, so
+        none is worked out from what was read before it.
         """
         self._check_reliable()
-        if not edits_needed(self._board(), self._dialect, edits):
+        board = self._board()
+        if not edits_needed(board, self._dialect, edits):
             return self.snapshot()
+        edited = board_identity(board)
 
         def write() -> None:
             try:
@@ -87,10 +104,32 @@ class SwigBackend:
             write()
         else:
             self._commit(write)
-        snapshot = self.snapshot()
+        try:
+            if board_identity(self._board()) != edited:
+                raise BoardChanged("The PCB editor now has another board")
+            snapshot = self.snapshot()
+        except Exception as error:
+            self._unread = True
+            raise BoardUnread(f"{BOARD_UNREAD} ({error})") from error
         # A failed redraw cannot undo a write that was checked and kept.
         try:
             self._pcbnew.Refresh()
         except Exception as error:
             _LOGGER.warning("Unable to redraw the PCB after %s: %s", label, error)
         return snapshot
+
+    def legacy_variant_edit(
+        self, apply: Callable[[], None], needed: Callable[[], bool]
+    ) -> None:
+        """Run a design-variant edit inside KiCad's action wrapper when it changes anything.
+
+        Transitional: variant edits still go through the variant adapter, and
+        reach the wrapper here until they move behind ``apply``. Like
+        ``apply``, it refuses once a failed write could not be undone, or a
+        kept one could not be read back.
+        """
+        self._check_reliable()
+        if self._commit is None or not needed():
+            apply()
+        else:
+            self._commit(apply)

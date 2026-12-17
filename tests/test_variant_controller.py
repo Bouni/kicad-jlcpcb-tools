@@ -70,6 +70,92 @@ def test_modeless_variant_edits_use_the_native_action_boundary(window_ui: Any) -
     window_ui.run(check)
 
 
+def test_once_the_window_refuses_the_board_the_next_toggle_opens_no_undo_step(
+    window_ui: Any,
+) -> None:
+    """A toggle opens one undo step; after the window refuses the board, none.
+
+    The window refuses it once a legacy recovery's write is kept but the board
+    can't be read again, and the matrix still holds its read from before.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        backend = ui.dialog.backend
+        commit = backend._commit
+        steps: list[bool] = []
+
+        def counted(write: Any) -> None:
+            steps.append(True)
+            commit(write)
+
+        with patch.object(backend, "_commit", counted):
+            focus(ui, "A", "bom")
+            c.toggle(("bom",))
+            assert steps == [True]
+            assert not _state(ui, "A").bom
+            ui.dialog.session.reliable = False
+            ui.dialog.session.refusal = "The window refuses this board."
+            c.toggle(("bom",))
+        assert steps == [True]
+        assert not _state(ui, "A").bom
+        assert ui.messages == ["The window refuses this board."]
+
+    window_ui.run(check)
+
+
+def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_nothing(
+    window_ui: Any,
+) -> None:
+    """A refresh that reads the board again leaves the matrix's controls off.
+
+    The matrix can still read the board, but the window refuses it, so
+    neither Refresh, the timer nor selecting a cell brings the controls
+    back, and generation stops before it freezes an output.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        _choose_output(ui, "B")
+        _assert_editing(ui, True)
+        focus(ui, "A")
+        part_controls = (
+            ui.dialog.select_part_button,
+            ui.dialog.remove_lcsc_number_button,
+            ui.dialog.toggle_bom_pos_button,
+            ui.dialog.toggle_bom_button,
+            ui.dialog.toggle_pos_button,
+        )
+        assert all(control.IsEnabled() for control in part_controls)
+        c.view.ClearSelection()
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        assert not c.view.selected_component_ids()
+        ui.dialog.session.reliable = False
+        ui.dialog.session.refusal = "The window refuses this board."
+        c.refresh()
+        c._on_timer(None)
+        c.view.select_components(("component-1",), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        assert c.view.selected_target.variant == "A"
+        assert c.view.selected_component_ids() == ("component-1",)
+        assert c.session.reliable and not c.view._mutations_enabled
+        for control in (
+            c.output_choice,
+            ui.dialog.generate_button,
+            ui.dialog.right_toolbar,
+            *part_controls,
+        ):
+            assert not control.IsEnabled()
+        with pytest.raises(
+            ui.mainwindow.BoardChanged, match="The window refuses this board."
+        ):
+            c.begin_generation(())
+        assert not c.session.generating
+        assert ui.messages == []
+
+    window_ui.run(check)
+
+
 def test_output_header_is_independent_of_selection_editing_and_refresh(
     window_ui: Any,
 ) -> None:

@@ -27,7 +27,7 @@ make_window = support.make_window
 
 
 def test_native_refresh_failure_still_publishes_successful_assignment(
-    make_window: Callable[..., Any], mainwindow: Any
+    make_window: Callable[..., Any], mainwindow: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A redraw failure cannot turn a completed native edit into a stale GUI choice."""
     window = make_window()
@@ -44,13 +44,16 @@ def test_native_refresh_failure_still_publishes_successful_assignment(
     window.start_assembly_enrichment.assert_called_once_with(["R1"])
     mainwindow.wx.PostEvent.assert_called_once()
     assert window._project_storage_unavailable is False
-    assert "native redraw failed" in str(window.logger.warning.call_args_list)
+    assert "after apply LCSC assignments: native redraw failed" in caplog.text
 
 
 def test_board_replacement_after_assignment_disables_stale_feedback(
     make_window: Callable[..., Any],
 ) -> None:
-    """A native redraw switching boards cannot publish the old board's cached facts."""
+    """A native redraw switching boards cannot publish the old board's cached facts.
+
+    The assignment was written all the same, so its log lines still appear.
+    """
     window = make_window()
     window.store.cache_lcsc_metadata("C200", "SMT", 2)
     original = window.pcbnew.GetBoard()
@@ -72,6 +75,8 @@ def test_board_replacement_after_assignment_disables_stale_feedback(
     assert window.test_rows == {}
     window.footprint_list.Enable.assert_called_with(False)
     window.start_assembly_enrichment.assert_not_called()
+    logged = [call.args[0] for call in window.logger.info.call_args_list]
+    assert any(text.startswith("Saved 1 part preference(s).") for text in logged)
 
 
 @pytest.mark.parametrize("lcsc", ["C200", ""])
@@ -844,3 +849,34 @@ def test_switching_data_folder_moves_the_store_to_its_saved_facts(
         "",
         None,
     )
+
+
+def test_an_assignment_shows_the_parts_cached_assembly_facts_at_once(
+    make_window: Callable[..., Any],
+) -> None:
+    """A number whose supplier facts are cached is shown with them, unasked.
+
+    The window reads the row from its own store once the edit lands, so the
+    application layer never reaches the store or the window.
+    """
+    window = make_window(
+        footprints=[Footprint("R1", lcsc="C100"), Footprint("R2", lcsc="C200")]
+    )
+    assert window.store.set_assembly_metadata("R2", "SMT", 2)
+
+    window.assign_parts(
+        SimpleNamespace(references=["R1"], lcsc="C200", type="Basic", stock=27)
+    )
+
+    (call,) = [
+        call
+        for call in window.partlist_data_model.set_assembly_metadata.call_args_list
+        if call.args[0] == "R1"
+    ]
+    part = call.args[1]
+    assert (part["lcsc"], part["assembly_process"], part["component_product_type"]) == (
+        "C200",
+        "SMT",
+        2,
+    )
+    assert call.kwargs == {"pending": False}

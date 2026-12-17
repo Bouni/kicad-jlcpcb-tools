@@ -139,7 +139,7 @@ def test_a_replaced_board_disables_assignment_instead_of_opening(
 ) -> None:
     """Select part reads the board's fields, so a board swapped out is reported."""
     window = make_window(footprints=[_u1(MPN="LM358DR")])
-    window._board_identity = "a board that was closed"
+    window.session.board_token = "a board that was closed"
     window.footprint_list.GetSelections.return_value = ["U1"]
     window._part_selector = None
     opened = MagicMock()

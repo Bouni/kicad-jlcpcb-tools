@@ -3,9 +3,9 @@
 Shared code reads the board through ``BoardBackend`` and sees only the
 immutable records in ``records``; ``fake`` holds a board in memory for
 tests. The ``swig`` package implements the interface over KiCad's SWIG
-bindings. Other code still works on SWIG objects, among them fabrication,
-DRC, the variant adapter and the board edits, until later changes move it
-behind the interface.
+bindings, and writes edits inside KiCad's undo step. Other code still works
+on SWIG objects, among them fabrication, DRC, the variant adapter and the
+editor's selection, until later changes move it behind the interface.
 """
 
 from collections.abc import Sequence
@@ -33,6 +33,17 @@ class BackendError(RuntimeError):
 
 class BoardChanged(BackendError):
     """The board was closed, or another board is open in its place."""
+
+
+class BoardUnread(BoardChanged):
+    """A batch was written and kept, but the board could not be read again.
+
+    What the caller read before the write no longer shows the board, and an
+    edit worked out from it could undo the write, so the board is refused as
+    if it had changed. The backend refuses every later edit, as it does once
+    a failed write could not be undone, so an editor holding a read of its
+    own, such as the variant matrix, cannot write from it either.
+    """
 
 
 class StaleTarget(BackendError):
@@ -65,6 +76,17 @@ class Unsupported(BackendError):
 # every edit it is asked for after that.
 EDIT_RECOVERY_FAILED = (
     "Board edit recovery failed; reopen the plugin and inspect the board before editing"
+)
+# What the plugin says once the board it was opened for is gone or replaced,
+# and once a board edit could not be put back. Both stop part assignments.
+BOARD_REPLACED_REASON = "The PCB was closed, replaced, or saved under another name."
+BOARD_REPLACED = f"{BOARD_REPLACED_REASON} Reopen JLCPCB Tools."
+BOARD_UNRESTORED = (
+    "A board edit could not be restored. Inspect the PCB and reopen JLCPCB Tools."
+)
+BOARD_UNREAD = (
+    "A board edit was applied to the open PCB, but the PCB could not be read "
+    "again. Inspect the PCB and reopen JLCPCB Tools."
 )
 
 
@@ -101,19 +123,26 @@ class BoardBackend(Protocol):
         ``label`` says what the batch does, in the words the user chose the
         action by. The whole batch is checked before anything is written; a
         write that fails is undone. Raise EditRejected or StaleTarget with
-        nothing written, and EditRecoveryFailed when a failed write could not
-        be undone.
+        nothing written, EditRecoveryFailed when a failed write could not be
+        undone, and BoardUnread when the write was kept but the board could
+        not be read again, which includes finding another board, or none, in
+        its place: the batch landed all the same.
         """
         ...
 
 
 __all__ = [
+    "BOARD_REPLACED",
+    "BOARD_REPLACED_REASON",
+    "BOARD_UNREAD",
+    "BOARD_UNRESTORED",
     "EDIT_RECOVERY_FAILED",
     "BackendError",
     "BoardBackend",
     "BoardChanged",
     "BoardInfo",
     "BoardSnapshot",
+    "BoardUnread",
     "ComponentEdit",
     "ComponentRecord",
     "ComponentState",

@@ -10,9 +10,9 @@ from typing import Any, Optional
 
 from .board_parts import find_component, is_listed, part_facts
 from .enrichment.cache import AssemblyMetadataCache
-from .helpers import natural_sort_collation
 from .kicad_backend.records import BoardSnapshot, ComponentRecord
 from .lcsc import normalize_lcsc
+from .natural_sort import natural_sort_collation
 from .variant.generation_counter import generation_count_transaction
 
 

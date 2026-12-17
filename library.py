@@ -45,8 +45,9 @@ from .global_db import (
     legacy_db_path,
     migrate_legacy_global_databases,
 )
-from .helpers import PLUGIN_PATH, dict_factory, natural_sort_collation
+from .helpers import PLUGIN_PATH, dict_factory
 from .lcsc import Lcsc, is_lcsc_part, normalize_lcsc
+from .natural_sort import natural_sort_collation
 from .partselector_columns import DB_FIELDS, SORTABLE_COLUMN_INDEX_TO_DB
 from .search_escape import escape_fts_phrase, escape_like_term
 from .unzip_parts import unzip_parts

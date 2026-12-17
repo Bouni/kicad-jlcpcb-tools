@@ -701,7 +701,10 @@ def test_a_failed_read_back_does_not_stop_the_fields_being_put_back(
 def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
     swig: SimpleNamespace,
 ) -> None:
-    """The other footprints are still put back, and the backend refuses to go on."""
+    """The other footprints are still put back, and the backend refuses to go on.
+
+    That includes the variant edits that reach the wrapper through it.
+    """
     first, second = Footprint("R1", {"LCSC": "C100"}), Footprint("R2", {"LCSC": "C200"})
     second.fail_after = "LCSC"
     second.reject_text = "C200"
@@ -719,6 +722,12 @@ def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
         backend.edits_needed(retry)
     with pytest.raises(swig.api.EditRecoveryFailed):
         backend.apply("again", retry)
+    calls: list[str] = []
+    with pytest.raises(swig.api.EditRecoveryFailed):
+        backend.legacy_variant_edit(
+            lambda: calls.append("apply"), lambda: not calls.append("needed")
+        )
+    assert calls == []
     assert backend.snapshot().components
 
 
@@ -875,6 +884,88 @@ def test_writes_go_through_the_commit_and_the_editor_is_redrawn(
         "Unable to redraw the PCB after apply LCSC assignments: native redraw failed"
         in caplog.text
     )
+
+
+@pytest.mark.parametrize("failure", ["footprints", "board", "another board"])
+def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The write stays, and the failed read is raised as the board being unread.
+
+    So is a read that finds the editor without its board, or with another
+    one: the edit has landed all the same. The caller then works out no edit
+    from what it read before the write, which could undo it. Nor can any
+    other caller: the backend refuses every later edit, the variant edits
+    that reach the wrapper through it included, even once the board reads
+    again.
+    """
+    fp = Footprint("R1", {"LCSC": "C100"})
+    board = swig_doubles.Board([fp])
+    pcbnew = swig_doubles.editor(board)
+
+    def unreadable() -> list[Footprint]:
+        raise RuntimeError("footprint list unavailable")
+
+    def commit(write: Callable[[], None]) -> None:
+        write()
+        if failure == "footprints":
+            monkeypatch.setattr(board, "GetFootprints", unreadable)
+        elif failure == "board":
+            monkeypatch.setattr(pcbnew, "GetBoard", lambda: None)
+        else:
+            other = swig_doubles.Board([Footprint("R9", {"LCSC": "C1"})])
+            monkeypatch.setattr(pcbnew, "GetBoard", lambda: other)
+
+    backend = swig.SwigBackend(pcbnew, commit=commit)
+    batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
+
+    with pytest.raises(swig.api.BoardUnread) as raised:
+        backend.apply("apply LCSC assignments", batch)
+
+    assert isinstance(raised.value, swig.api.BoardChanged)
+    reason = {
+        "footprints": "footprint list unavailable",
+        "board": "The PCB editor no longer has an open board",
+        "another board": "The PCB editor now has another board",
+    }[failure]
+    assert str(raised.value) == f"{swig.api.BOARD_UNREAD} ({reason})"
+    assert fp.fields["LCSC"].text == "C999"
+    monkeypatch.undo()
+    retry = [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
+    with pytest.raises(swig.api.BoardUnread):
+        backend.edits_needed(retry)
+    with pytest.raises(swig.api.BoardUnread):
+        backend.apply("again", retry)
+    calls: list[str] = []
+    with pytest.raises(swig.api.BoardUnread, match=swig.api.BOARD_UNREAD):
+        backend.legacy_variant_edit(
+            lambda: calls.append("apply"), lambda: not calls.append("needed")
+        )
+    assert calls == []
+    assert backend.snapshot().components
+
+
+@pytest.mark.parametrize(
+    ("has_commit", "needed", "expected"),
+    [
+        (False, True, ["apply"]),
+        (True, False, ["apply"]),
+        (True, True, ["enter", "apply"]),
+    ],
+)
+def test_a_variant_edit_enters_the_commit_only_when_it_changes_the_board(
+    swig: SimpleNamespace, has_commit: bool, needed: bool, expected: list[str]
+) -> None:
+    """The transitional route for variant edits mirrors ``apply``'s rule."""
+    calls: list[str] = []
+
+    def commit(write: Callable[[], None]) -> None:
+        calls.append("enter")
+        write()
+
+    backend = make(swig, Footprint("R1"), commit=commit if has_commit else None)
+    backend.legacy_variant_edit(lambda: calls.append("apply"), lambda: needed)
+    assert calls == expected
 
 
 def _running_kicad(pcbnew: Any, board: Any) -> SimpleNamespace:
