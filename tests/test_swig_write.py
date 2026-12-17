@@ -886,17 +886,18 @@ def test_writes_go_through_the_commit_and_the_editor_is_redrawn(
     )
 
 
-@pytest.mark.parametrize("failure", ["footprints", "board"])
+@pytest.mark.parametrize("failure", ["footprints", "board", "another board"])
 def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
     swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """The write stays, and the failed read is raised as the board being unread.
 
-    So is a read that finds the editor without its board: the edit has
-    landed all the same. The caller then works out no edit from what it read
-    before the write, which could undo it. Nor can any other caller: the
-    backend refuses every later edit, the variant edits that reach the
-    wrapper through it included, even once the board reads again.
+    So is a read that finds the editor without its board, or with another
+    one: the edit has landed all the same. The caller then works out no edit
+    from what it read before the write, which could undo it. Nor can any
+    other caller: the backend refuses every later edit, the variant edits
+    that reach the wrapper through it included, even once the board reads
+    again.
     """
     fp = Footprint("R1", {"LCSC": "C100"})
     board = swig_doubles.Board([fp])
@@ -909,8 +910,11 @@ def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
         write()
         if failure == "footprints":
             monkeypatch.setattr(board, "GetFootprints", unreadable)
-        else:
+        elif failure == "board":
             monkeypatch.setattr(pcbnew, "GetBoard", lambda: None)
+        else:
+            other = swig_doubles.Board([Footprint("R9", {"LCSC": "C1"})])
+            monkeypatch.setattr(pcbnew, "GetBoard", lambda: other)
 
     backend = swig.SwigBackend(pcbnew, commit=commit)
     batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
@@ -922,6 +926,7 @@ def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
     reason = {
         "footprints": "footprint list unavailable",
         "board": "The PCB editor no longer has an open board",
+        "another board": "The PCB editor now has another board",
     }[failure]
     assert str(raised.value) == f"{swig.api.BOARD_UNREAD} ({reason})"
     assert fp.fields["LCSC"].text == "C999"

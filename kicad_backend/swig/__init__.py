@@ -17,7 +17,7 @@ from .. import (
 )
 from ..records import BoardInfo, BoardSnapshot, ComponentEdit
 from .dialects import select
-from .read import read_info, read_snapshot
+from .read import board_identity, read_info, read_snapshot
 from .write import apply_edits, edits_needed
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,13 +83,15 @@ class SwigBackend:
         undo step, so a batch the board refuses, or one that changes
         nothing, opens none. Inside the step the footprints are checked
         again, since one can change in between. A read that fails once the
-        step is kept, even because the editor no longer has the board, raises
-        BoardUnread, and every later edit is refused, so none is worked out
-        from what was read before it.
+        step is kept, even because the editor no longer has the board or has
+        another one, raises BoardUnread, and every later edit is refused, so
+        none is worked out from what was read before it.
         """
         self._check_reliable()
-        if not edits_needed(self._board(), self._dialect, edits):
+        board = self._board()
+        if not edits_needed(board, self._dialect, edits):
             return self.snapshot()
+        edited = board_identity(board)
 
         def write() -> None:
             try:
@@ -103,6 +105,8 @@ class SwigBackend:
         else:
             self._commit(write)
         try:
+            if board_identity(self._board()) != edited:
+                raise BoardChanged("The PCB editor now has another board")
             snapshot = self.snapshot()
         except Exception as error:
             self._unread = True
