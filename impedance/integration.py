@@ -1376,14 +1376,13 @@ class ImpedanceControls:
                     if not self._reset_config(exc):
                         return False
             # After the load, so settings that can't load can still be reset.
-            if (
+            reset_left_off = (
                 self._needs_kicad is not None
                 and prepared_source is not None
                 and not config.enabled
-            ):
-                # Generate's reset left impedance off: generate without it.
-                return True
-            self._require_kicad_10()
+            )
+            if not reset_left_off:
+                self._require_kicad_10()
             if requested_enabled is not None:
                 config = replace(config, enabled=requested_enabled)
             self.check_board()
@@ -1397,6 +1396,10 @@ class ImpedanceControls:
                 raise ValidationError(
                     "The prepared board changed. Generate again before review."
                 )
+            if reset_left_off:
+                # Generate's reset left impedance off, on a KiCad that can't
+                # review it, and the prepared board is unchanged.
+                return True
             with (
                 TemporaryDirectory(prefix="jlcpcb-impedance-preview-") as scratch,
                 closing(CaptureSession(self, Path(scratch))) as captures,

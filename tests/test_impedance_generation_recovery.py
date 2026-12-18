@@ -222,6 +222,7 @@ def test_generation_configure_rejects_a_changed_prepared_source(
     assert len(harness.errors) == 1 and "prepared board changed" in harness.errors[0]
 
 
+@pytest.mark.parametrize("kicad_version", ["10.0", "9.0"])
 @pytest.mark.parametrize("reset", [False, True])
 @pytest.mark.parametrize("repair_geometry_during_reset", [False, True])
 def test_invalid_configuration_reset_remains_available_when_source_snapshot_fails(
@@ -231,8 +232,10 @@ def test_invalid_configuration_reset_remains_available_when_source_snapshot_fail
     tmp_path: Path,
     reset: bool,
     repair_geometry_during_reset: bool,
+    kicad_version: str,
 ) -> None:
     """A failed prepared snapshot cannot prevent an explicit guarded settings reset."""
+    harness.kicad_version = kicad_version
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
@@ -290,14 +293,25 @@ def test_invalid_configuration_reset_remains_available_when_source_snapshot_fail
     window.logger.exception.assert_not_called()
 
 
-@pytest.mark.parametrize("when", ["reset_modal", "capture", "review_modal"])
+@pytest.mark.parametrize(
+    ("when", "kicad_version"),
+    [
+        ("reset_modal", "10.0"),
+        ("capture", "10.0"),
+        ("review_modal", "10.0"),
+        # KiCad 7-9 open no review after a reset, so only the reset can see an edit.
+        ("reset_modal", "9.0"),
+    ],
+)
 def test_guarded_reset_stops_generation_after_prepared_source_changes(
     harness: SimpleNamespace,
     runtime: Any,
     monkeypatch: pytest.MonkeyPatch,
     when: str,
+    kicad_version: str,
 ) -> None:
     """A retained disabled reset cannot permit export with stale copper findings."""
+    harness.kicad_version = kicad_version
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
@@ -368,14 +382,25 @@ def test_generate_after_guarded_reset_respects_configuration_modal_result(
     window.logger.exception.assert_not_called()
 
 
-@pytest.mark.parametrize("when", ["before_capture", "capture", "after_modal"])
+@pytest.mark.parametrize(
+    ("when", "kicad_version"),
+    [
+        ("before_capture", "10.0"),
+        ("capture", "10.0"),
+        ("after_modal", "10.0"),
+        # KiCad 7-9 open no review after a reset, so only the reset can see a failure.
+        ("before_capture", "9.0"),
+    ],
+)
 def test_known_prepared_source_read_failure_stops_generation_after_retained_reset(
     harness: SimpleNamespace,
     runtime: Any,
     monkeypatch: pytest.MonkeyPatch,
     when: str,
+    kicad_version: str,
 ) -> None:
     """A later unreadable source cannot use the initial-unavailable recovery exception."""
+    harness.kicad_version = kicad_version
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
@@ -789,13 +814,11 @@ def test_generate_on_older_kicad_stops_without_opening_review(
     assert not harness.snapshots
 
 
-@pytest.mark.parametrize("source_fails", [True, False])
 def test_reset_during_generate_on_older_kicad_generates_without_impedance(
     harness: SimpleNamespace,
     runtime: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    source_fails: bool,
 ) -> None:
     """On KiCad 9 a reset leaves impedance off, so Generate goes on without it."""
     harness.kicad_version = "9.0"
@@ -805,15 +828,6 @@ def test_reset_during_generate_on_older_kicad_generates_without_impedance(
     harness.database.record = corrupt
     controls.attach_store(harness.store)
     harness.reset_result = harness.wx.ID_YES
-    if source_fails:
-        adapter = importlib.import_module(
-            f"{harness.integration.__package__}.pcbnew_adapter"
-        )
-        monkeypatch.setattr(
-            adapter,
-            "snapshot_board",
-            MagicMock(side_effect=RuntimeError("unsupported snapshot geometry")),
-        )
     destination = tmp_path / "fabrication.zip"
 
     def archive_files(entries: Any = ()) -> None:
