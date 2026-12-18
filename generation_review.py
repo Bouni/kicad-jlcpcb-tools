@@ -181,10 +181,15 @@ def passive_value_findings(
             unchecked.extend(refs)
             continue
 
-        # A resistor value like 10k cannot be parsed as capacitance. Compare
-        # classes first, exempting zero-ohm links placed in other positions.
-        conflicts = tuple(ref for ref, expected in refs.items() if expected != quantity)
-        if conflicts and catalog != "0Ω":
+        # A jumper marked 0R can occupy an inductor slot. If the BOM still
+        # specifies an inductance (or capacitance), flag the substitution.
+        conflicts = tuple(
+            ref
+            for ref, expected in refs.items()
+            if expected != quantity
+            and (catalog != "0Ω" or canonicalize(group.comment, expected) is not None)
+        )
+        if conflicts:
             findings.append(
                 Finding(
                     Severity.WARNING,
