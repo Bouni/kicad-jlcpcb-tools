@@ -371,11 +371,15 @@ An intentional substitute keeps triggering the warning until the footprint's
 Value matches the assigned part. Reselecting the same part does not silence it.
 
 The review also warns when a reference suggests a different part type, such as
-a resistor assigned a capacitor, even if the capacitance is missing. Zero-ohm
-resistors used as jumpers in other positions are exempt from this type check.
-If the resistance is unclear, the part is listed as unchecked because it could
-be a jumper. A zero-ohm part assigned to a 10 kΩ resistor still triggers the
-value warning.
+a resistor assigned a capacitor, even if the capacitance is missing. A zero-ohm
+resistor triggers a warning when the plugin recognizes a capacitance on `C1`
+or an inductance on `L1`, such as `100nF` or `10uH`. This lets you label an
+intentional jumper `0R` or `0R (10uH slot)`. The check reads the whole Value,
+so extra text such as `100nF 50V` can also suppress this warning.
+
+A zero-ohm part assigned to a 10 kΩ resistor still triggers the value warning.
+If the catalog resistance is unclear, the part is listed as unchecked because
+it could be a jumper.
 
 Supported parts include film, through-hole ceramic, hybrid and polymer
 capacitors, color-ring inductors and current-sense resistors. Only the

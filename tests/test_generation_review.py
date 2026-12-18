@@ -89,8 +89,13 @@ _INDUCTOR = ("Inductors, Coils, Chokes", "Inductors (SMD)")
         (_INDUCTOR, "C1", "10n", None, "WARNING"),
         (_RESISTOR, "L1", "1uH", None, "INFO"),
         (_CAPACITOR, "R1", "0", "100nF", "WARNING"),
-        (_RESISTOR, "L1", "1uH", "0Ω jumper", None),
-        (_RESISTOR, "L1", "1uH", "0mΩ", None),
+        (_RESISTOR, "C1", "100nF", "0Ω", "WARNING"),
+        (_RESISTOR, "C1", "100n", "0Ω", "WARNING"),
+        (_RESISTOR, "L1", "1uH", "0Ω jumper", "WARNING"),
+        (_RESISTOR, "L1", "1uH", "0mΩ", "WARNING"),
+        (_RESISTOR, "L1", "0R", "0Ω", None),
+        (_RESISTOR, "L1", "0R (10uH slot)", "0Ω", None),
+        (_RESISTOR, "L1", "0R", "1mΩ", "WARNING"),
         (_RESISTOR, "L1", "1uH", "1mΩ", "WARNING"),
         (_RESISTOR, "R1", "10k", "0Ω", "WARNING"),
         (_RESISTOR, "L1", "1uH", "0Ω 10Ω", "INFO"),
@@ -214,6 +219,16 @@ def test_type_warning_names_only_conflicting_references(review: ModuleType) -> N
     assert "None" not in warning.detail
     assert unchecked.references == ("C1",)
     assert unchecked.severity == review.Severity.INFO
+
+
+def test_jumper_checks_each_reference_in_a_shared_row(review: ModuleType) -> None:
+    """The same BOM value can specify a capacitance but no inductance."""
+    group = BomGroup("100nF", ("L1", "C1"), "0603", "C21189")
+    part = {"category": _RESISTOR[0], "subcategory": _RESISTOR[1], "description": "0Ω"}
+    (warning,) = review.passive_value_findings([group], lambda _: part)
+    assert warning.severity == review.Severity.WARNING
+    assert warning.references == ("C1",)
+    assert "C21189" in warning.title
 
 
 def test_passive_review_only_checks_assigned_passives(review: ModuleType) -> None:
