@@ -763,8 +763,8 @@ class CorrectionManagerDialog(wx.Dialog):
         if unfinished:
             self._show_error(
                 "Correction Delete Error",
-                "Legacy corrections have not finished transferring into this "
-                "database, and would be added back after Delete all. Nothing was "
+                "Legacy corrections that have not been transferred into this "
+                "database would be added back after Delete all. Nothing was "
                 "deleted.\n\n" + "\n".join(map(str, unfinished)),
             )
             return False

@@ -1046,9 +1046,12 @@ class Library:
         """Name each legacy archive that could still add rules to a database.
 
         That is a transfer still pending or deferred and, for the global
-        database, an archive on disk that no transfer has examined yet. The
-        next retry would read it, and an earlier failure, such as unreadable
-        first-run bookkeeping, can stop a retry before it gets that far.
+        database, an archive on disk that no transfer has examined yet and
+        that holds rules, or cannot be read. The next retry would transfer
+        them, and an earlier failure, such as unreadable first-run bookkeeping,
+        can stop a retry before it gets that far. Selecting another parts
+        library transfers that catalog's rules too, so every catalog in the
+        data directory counts, not just the selected one.
         """
         issues = [
             CorrectionIssue(
@@ -1064,19 +1067,47 @@ class Library:
         if Path(target).resolve() != Path(self.globalcorrectionsdb_file).resolve():
             return tuple(issues)
         recorded = {*completed, *(key for key, _, _, _ in states)}
-        issues.extend(
-            CorrectionIssue(
-                "migration",
-                None,
-                "Delete all cannot keep this database empty until this archive "
-                "has been checked for legacy corrections; resolve the correction "
-                "file errors Corrections Manager reports, then reopen it to retry",
-                source=source,
-            )
+        archives = {
+            self._legacy_migration_key(source): (source, None)
             for source in self._legacy_correction_sources()
-            if self._legacy_migration_key(source) not in recorded
-            and Path(source).exists()
-        )
+        }
+        for config in LIBRARY_CONFIGS.values():
+            path = os.path.join(self.datadir, config.name)
+            archives.setdefault(
+                self._legacy_migration_key(path), (path, config.display_name)
+            )
+        for key, (source, library_name) in archives.items():
+            if key in recorded:
+                continue
+            problem = None
+            try:
+                if not self._legacy_rotation_rows(source):
+                    continue
+            except (sqlite3.Error, OSError) as error:
+                problem = error
+            if library_name is None:
+                message = (
+                    "Delete all cannot keep this database empty until this archive "
+                    "has been checked for legacy corrections; resolve the correction "
+                    "file errors Corrections Manager reports, then reopen it to retry"
+                )
+            elif problem is None:
+                message = (
+                    "Delete all cannot keep this database empty: the "
+                    f"{library_name} parts library holds legacy corrections that "
+                    "have not been transferred, and selecting that library would "
+                    "add them back; select it under Parts Library in Settings so "
+                    "they transfer, then review the list and try again"
+                )
+            else:
+                message = (
+                    f"Delete all cannot tell whether the {library_name} parts "
+                    "library holds legacy corrections that selecting it would add "
+                    f"back ({problem}); select it under Parts Library in Settings "
+                    "and download it again, or delete this file if you no longer "
+                    "use that library, then try again"
+                )
+            issues.append(CorrectionIssue("migration", None, message, source=source))
         return tuple(issues)
 
     def unfinished_correction_transfers(
@@ -1111,7 +1142,10 @@ class Library:
 
         The emptied database stays empty until the user adds rules again. A
         legacy transfer that has not finished would add its archive's rules
-        once it does, so nothing is deleted while one is pending or deferred.
+        once it does, so nothing is deleted while one is pending or deferred,
+        or while an archive no transfer has examined holds rules or cannot be
+        read. That includes the catalog of a parts library that is not
+        selected: selecting it transfers its rules.
         First-run defaults that have not arrived yet are recorded as settled
         with the delete, so a download still in flight, or a retry at the next
         start, adds nothing.

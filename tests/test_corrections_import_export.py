@@ -2073,6 +2073,25 @@ def test_delete_all_explains_an_unfinished_legacy_transfer_before_asking(
     assert final.corrections_list.rows == []
 
 
+def test_delete_all_names_another_parts_library_that_would_add_rules_back(
+    modules: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rules waiting in a parts library that is not selected are named first."""
+    library = make_library(modules.library, tmp_path, [("R1", 90, 0, 0)])
+    other = Path(library.datadir) / modules.library.LIBRARY_CONFIGS["all-parts"].name
+    write_rotation_archive(str(other), "R1")
+    dialog = manager(modules, library, monkeypatch)
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    assert dialog.delete_all_corrections() is False
+
+    modules.wx.MessageDialog.assert_not_called()
+    message = str(modules.wx.MessageBox.call_args)
+    assert "Full Library - All Parts" in message
+    assert str(other) in message
+    assert [row[1] for row in raw_rows(library)] == ["R1"]
+
+
 def test_issue787_make_local_then_delete_all_survives_reopening(
     modules: SimpleNamespace, project_library: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
