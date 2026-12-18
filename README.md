@@ -628,13 +628,16 @@ two-part versions belong to nightlies:
       rebuild fails this workflow too. This needs the `PERSONAL_TOKEN`
       secret: a fine-grained token for bouni-kicad-repository only, with read and write access to Actions.
 1. Automatically in the <b>bouni-kicad-repository</b>, the 'Rebuild repository' (rebuild.yml) workflow runs 'generate.py'
-   1. generate.py adds the version with its status to packages.json, keeps the newest 14 nightlies, and updates
+   1. generate.py adds the version with its status to packages.json, keeps the newest nightlies
+      (`DEVELOPMENT_KEEP` in generate.py) and any older one still needed for some KiCad version, and updates
       repository.json
 1. The plugin should now be visible to users via the plugin manager.
 
 If a step fails, for example because the token has expired, run 'KiCAD PCM packaging' again from the Actions tab with
 the tag once the cause is fixed. It reuses the zip an earlier run put on the release, and never replaces it: a new
 build would differ from it, and installs would fail on the checksum the plugin manager lists. It refuses a tag the
-plugin manager already lists, which needs nothing more. Tags from before nightly builds cannot be
-packaged this way, because their commits lack scripts/release_versions.py: run 'Rebuild repository' in
+plugin manager already lists, which needs nothing more. If several nightlies failed, re-run only the newest,
+and any older one that installs on a KiCad version the newest does not. generate.py refuses a nightly that the
+newer ones it keeps would drop at once, with "would be dropped at once", which does no harm. Tags from before nightly
+builds cannot be packaged this way, because their commits lack scripts/release_versions.py: run 'Rebuild repository' in
 bouni-kicad-repository by hand with the values of the release's zip instead.
