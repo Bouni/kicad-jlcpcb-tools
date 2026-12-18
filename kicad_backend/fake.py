@@ -194,8 +194,8 @@ class FakeBackend:
 
         Return each target's key and place on the board, with its new state.
         """
-        batch = check_batch(edits)
         self.lock.check()
+        batch = check_batch(edits)
         self.info()
         components = keyed_components(self.components)
         places = {component.key: place for place, component in enumerate(components)}

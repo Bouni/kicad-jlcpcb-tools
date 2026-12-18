@@ -732,6 +732,36 @@ def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
     assert backend.snapshot().components
 
 
+def test_a_failure_that_cannot_be_undone_trips_the_lock_where_it_happens(
+    swig: SimpleNamespace,
+) -> None:
+    """The lock trips in the write, whatever error the commit wrapper reports."""
+    first, second = Footprint("R1", {"LCSC": "C100"}), Footprint("R2", {"LCSC": "C200"})
+    second.fail_after = "LCSC"
+    second.reject_text = "C200"
+
+    def commit(write: Callable[[], None]) -> None:
+        try:
+            write()
+        except Exception as error:
+            raise RuntimeError("KiCad's action failed") from error
+
+    backend = make(swig, first, second, commit=commit)
+    batch = [
+        edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),)),
+        edit(swig, backend, "R2", set_fields=(("LCSC", "C999"),)),
+    ]
+
+    with pytest.raises(RuntimeError, match="action failed"):
+        backend.apply("assign", batch)
+    assert backend.lock.reason == swig.api.EDIT_RECOVERY_FAILED
+    retry = [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
+    with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
+        backend.edits_needed(retry)
+    with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
+        backend.apply("again", retry)
+
+
 def test_a_failed_modified_notification_undoes_the_whole_batch(
     swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

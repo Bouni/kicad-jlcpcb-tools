@@ -90,7 +90,8 @@ class SwigBackend:
             edited = board_identity(board)
 
             def write() -> None:
-                apply_edits(self._board(), self._dialect, edits)
+                with self.lock.watch():
+                    apply_edits(self._board(), self._dialect, edits)
 
             if self._commit is None:
                 write()

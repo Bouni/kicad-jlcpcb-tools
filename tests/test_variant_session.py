@@ -108,18 +108,23 @@ def test_generation_blocks_mutations_and_detects_assembly_changes_not_timestamps
     assert session.begin_generation()[1] == "B"
 
 
-def test_save_as_invalidates_captured_assignment(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize("change", ["save_as", "closed"])
+def test_save_as_invalidates_captured_assignment(tmp_path: Path, change: str) -> None:
+    """A board saved under another name, or none open, refuses the matrix for good."""
     _, session, _, _, board = _native_session(tmp_path)
     context = session.begin_assignment((session.snapshot.target("component-1", "A"),))
-    board.filename = tmp_path / "renamed.kicad_pcb"
+    if change == "save_as":
+        board.filename = tmp_path / "renamed.kicad_pcb"
+    else:
+        session.get_board = lambda: None
     with pytest.raises(session_module.VariantSessionError) as raised:
         session.accept_assignment(context)
     assert str(raised.value) == backend_api.BOARD_REPLACED
     assert not session.reliable
     assert session._assignment is None
     assert session.lock.reason == backend_api.BOARD_REPLACED
+    with pytest.raises(backend_api.BoardChanged, match="Reopen JLCPCB Tools"):
+        session.refresh()
 
 
 def test_a_lock_tripped_by_the_window_stops_the_matrix(tmp_path: Path) -> None:

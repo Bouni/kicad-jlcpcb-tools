@@ -291,6 +291,28 @@ def test_a_write_that_cannot_be_undone_stops_further_edits(
         )
 
 
+def test_a_refused_board_is_refused_before_its_batch_is_checked(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """Once the board's lock is tripped, any batch gets the lock's reason.
+
+    That includes a batch no backend may write.
+    """
+    api = backend_modules.api
+    backend = board([Part("R1")]).backend
+    (r1,) = backend.snapshot().components
+    twice = [
+        _edit(api, r1, set_fields=(("LCSC", "C1"),)),
+        _edit(api, r1, flags=(("exclude_from_bom", True),)),
+    ]
+    backend.lock.trip(api.BOARD_UNREAD)
+
+    for call in (backend.edits_needed, partial(backend.apply, "assign")):
+        with pytest.raises(api.BoardChanged) as raised:
+            call(twice)
+        assert str(raised.value) == api.BOARD_UNREAD
+
+
 @pytest.mark.parametrize("method", ["edits_needed", "apply"])
 def test_an_edit_that_finds_the_board_closed_trips_the_lock(
     board: MakeBoard, backend_modules: SimpleNamespace, method: str
