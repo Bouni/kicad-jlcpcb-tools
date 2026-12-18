@@ -594,12 +594,6 @@ class CorrectionManagerDialog(wx.Dialog):
         self.logger.warning("%s: %s", title, error)
         wx.MessageBox(str(error), title, wx.OK | wx.ICON_ERROR, self)
 
-    def _selection_matches_database(self) -> bool:
-        """Refuse to reuse a selected row identity in a different database."""
-        return self.selected_record is None or os.path.realpath(
-            self.selection_db_path
-        ) == os.path.realpath(self.parent.library.correctionsdb_file)
-
     def _confirm_replacement(
         self, correction: AnyCorrection, conflicts: Sequence[StoredCorrection]
     ) -> bool:
@@ -640,12 +634,16 @@ class CorrectionManagerDialog(wx.Dialog):
 
     def save_correction(self, *_: object) -> bool:
         """Validate input and save or repair one row in a single transaction."""
-        if not self._selection_matches_database():
-            self._show_error(
-                "Correction Save Error",
-                "The corrections database changed. Select the row again before saving.",
-            )
-            self.populate_corrections_list(preserve_inputs=True)
+        # Save writes to the active database, so that must be the one the user
+        # is working in: the selected row's, or else the one the list shows.
+        shown = (
+            self.selection_db_path
+            if self.selected_record is not None
+            else self.correction_snapshot.db_path
+        )
+        if not self._displayed_database_is_active(
+            shown, "Correction Save Error", "Nothing was saved."
+        ):
             return False
         library = self.parent.library
         target = str(library.correctionsdb_file)
@@ -671,7 +669,12 @@ class CorrectionManagerDialog(wx.Dialog):
             ):
                 self.populate_corrections_list(selected=(kind, conflicts[0].rowid))
                 return True
-            if conflicts and not self._confirm_replacement(correction, conflicts):
+            if conflicts and (
+                not self._confirm_replacement(correction, conflicts)
+                or not self._displayed_database_is_active(
+                    target, "Correction Save Error", "Nothing was saved."
+                )
+            ):
                 return False
             rowid = library.save_correction_data(
                 correction,
@@ -694,12 +697,7 @@ class CorrectionManagerDialog(wx.Dialog):
         """Delete only the selected stored row, even for null or duplicate patterns."""
         if self.selected_record is None:
             return False
-        if not self._selection_matches_database():
-            self._show_error(
-                "Correction Delete Error",
-                "The corrections database changed. Select the row again before deleting.",
-            )
-            self.populate_corrections_list(preserve_inputs=True)
+        if not self._displayed_database_is_active(self.selection_db_path):
             return False
         try:
             self.parent.library.delete_correction_row(
@@ -716,22 +714,30 @@ class CorrectionManagerDialog(wx.Dialog):
         wx.PostEvent(self.parent, PopulateFootprintListEvent())
         return True
 
-    def _displayed_database_is_active(self, db_path: str) -> bool:
+    def _displayed_database_is_active(
+        self,
+        db_path: str,
+        title: str = "Correction Delete Error",
+        outcome: str = "Nothing was deleted.",
+    ) -> bool:
         """Refuse, and show the active list, when it is not the one displayed.
 
-        The question's dialog runs the event loop, which can apply a deferred
-        catalog-directory switch and so change the active database while the
-        user is reading it.
+        The manager's own modal loop, and any question it asks, can apply a
+        deferred catalog-directory switch and so change the active database
+        while the user is looking at another one.
         """
         if os.path.realpath(db_path) == os.path.realpath(
             self.parent.library.correctionsdb_file
         ):
             return True
         self._show_error(
-            "Correction Delete Error",
-            "The corrections database changed. Nothing was deleted. "
+            title,
+            f"The corrections database changed. {outcome} "
             "Review the list again, then try again.",
         )
+        # A selected row belongs to the old database, and keeping it would
+        # refuse every later Save. The typed values stay in the editor.
+        self._clear_selection()
         self.populate_corrections_list(preserve_inputs=True)
         return False
 

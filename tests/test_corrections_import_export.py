@@ -916,6 +916,64 @@ def test_stale_selection_cannot_modify_different_active_database(
 
 
 @pytest.mark.parametrize("operation", ["save_correction", "delete_correction"])
+def test_switch_to_an_empty_database_while_idle_does_not_strand_the_editor(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path, operation: str
+) -> None:
+    """A refused edit forgets the old row, so an empty new list is no dead end."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    dialog.populate_corrections_list()
+    select(dialog, 0)
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    # The manager's own modal loop applies the deferred switch while it is idle.
+    library.globalcorrectionsdb_file = switched
+    library.correctionsdb_file = switched
+    set_inputs(dialog, "R1", "270")
+
+    assert getattr(dialog, operation)() is False
+
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    assert dialog.corrections_list.rows == []
+    assert dialog.selected_record is None
+    assert field_values(dialog) == ("R1", "270", "0", "0")
+    assert dialog.save_correction() is True
+    assert [row[1:] for row in raw_rows(library)] == [("R1", 270, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+
+
+def test_save_without_a_selection_checks_the_database_the_list_shows(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path
+) -> None:
+    """A new rule typed against one list cannot land in a database not shown."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    dialog.populate_corrections_list()
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    library.insert_correction_data("R1", 180, (0, 0), db_path=switched)
+    library.globalcorrectionsdb_file = switched
+    library.correctionsdb_file = switched
+    set_inputs(dialog, "R1", "270")
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    assert dialog.save_correction() is False
+
+    modules.wx.MessageDialog.assert_not_called()
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    assert [row[1:] for row in raw_rows(library)] == [("R1", 180, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+    assert dialog.correction_snapshot.db_path == switched
+    assert field_values(dialog) == ("R1", "270", "0", "0")
+
+
+@pytest.mark.parametrize("operation", ["save_correction", "delete_correction"])
 @pytest.mark.parametrize("change", ["deleted", "reused", "edited"])
 @pytest.mark.parametrize(
     "dirty, refresh", [(False, False), (True, False), (True, True)]
@@ -1858,6 +1916,60 @@ def test_delete_all_rechecks_the_database_after_the_question(
         assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
     # The list now shows the database a second Delete all would empty.
     assert [row.pattern for row in dialog.correction_snapshot.rows] == ["SWITCHED"]
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_replacement_save_rechecks_the_database_after_the_question(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path, selected: bool
+) -> None:
+    """A switch while "Regex exists!" is open cannot send the edit to a hidden database."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    library.insert_correction_data("R2", 180, (0, 0))
+    dialog.populate_corrections_list()
+    if selected:
+        # Renaming R2 to R1 is an edit of R2 that replaces R1.
+        select(dialog, 1)
+        assert dialog.selected_record is not None
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    library.insert_correction_data("SWITCHED", 180, (0, 0), db_path=switched)
+    set_inputs(dialog, "R1", "270")
+
+    def switch_catalog_then_yes() -> int:
+        """Apply the deferred directory switch from inside the modal loop."""
+        library.globalcorrectionsdb_file = switched
+        library.correctionsdb_file = switched
+        return modules.wx.ID_YES
+
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = (
+        switch_catalog_then_yes
+    )
+
+    assert dialog.save_correction() is False
+
+    assert "Regex exists!" in modules.wx.MessageDialog.call_args.args[2]
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    modules.wx.PostEvent.assert_not_called()
+    assert [row[1:] for row in raw_rows(library)] == [("SWITCHED", 180, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+    assert field_values(dialog) == ("R1", "270", "0", "0")
+    # The old database's row is no longer selected, so the next Save goes
+    # to the database the list now shows.
+    assert dialog.selected_record is None
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = None
+
+    assert dialog.save_correction() is True
+
+    assert [row[1:] for row in raw_rows(library)] == [
+        ("SWITCHED", 180, 0.0, 0.0),
+        ("R1", 270, 0.0, 0.0),
+    ]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
 
 
 def test_delete_all_refuses_when_the_transfer_state_cannot_be_read(
