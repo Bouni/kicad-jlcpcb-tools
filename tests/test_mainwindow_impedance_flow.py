@@ -632,7 +632,9 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
-        pcbnew=SimpleNamespace(GetBoard=lambda: board),
+        pcbnew=SimpleNamespace(
+            GetBoard=lambda: board, GetMajorMinorVersion=lambda: "10.0"
+        ),
         _legacy_board=lambda: board,
     )
     window._impedance = runtime.ImpedanceControls(window, MagicMock())

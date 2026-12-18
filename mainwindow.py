@@ -116,7 +116,11 @@ from .helpers import (
     getVersion,
     loadBitmapScaled,
 )
-from .impedance.integration import ImpedanceControls, ImpedanceStorageError
+from .impedance.integration import (
+    ImpedanceControls,
+    ImpedanceStorageError,
+    NeedsNewerKiCad,
+)
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
 from .kicad_backend import BOARD_REPLACED_REASON, BoardChanged, BoardLock, BoardSnapshot
@@ -3238,6 +3242,10 @@ class JLCPCBTools(wx.Frame):
                 ),
                 self.logger,
             )
+        except NeedsNewerKiCad as error:
+            self.logger.warning("Fabrication generation stopped: %s", error)
+            self.report_generation_step("Stopped: controlled impedance needs KiCad 10")
+            return False, None
         except ImpedanceValidationError as error:
             self.logger.info(
                 "Controlled-impedance review is required before generation: %s",

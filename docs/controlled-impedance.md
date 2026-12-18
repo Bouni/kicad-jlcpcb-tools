@@ -938,7 +938,9 @@ cached captures and prior review, while identical refill output can be reused.
 
 The safe native snapshot currently requires KiCad 10's named-net serialization
 and raw native file-plugin API. Unsupported runtimes fail with an actionable
-error instead of dropping or remapping geometry.
+error instead of dropping or remapping geometry. On KiCad 9 and older the
+toolbar reads **Needs KiCad 10**, and Configure and Generate say why before
+any review opens.
 
 Variable-bearing tables that the native bindings expose only as opaque cells,
 and dimension text that changes when detached, fail explicitly rather than

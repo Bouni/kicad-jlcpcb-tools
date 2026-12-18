@@ -365,7 +365,8 @@ def test_native_control_open_and_save_budgets(
         """Keep native window creation, showing, and destruction in one GUI owner."""
         integration_api = importlib.import_module(f"{package_name}.integration")
         frame.pcbnew = SimpleNamespace(
-            GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path))
+            GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path)),
+            GetMajorMinorVersion=lambda: "10.0",
         )
         host_controls = integration_api.ImpedanceControls(frame, frame.CreateToolBar())
         host_controls.attach_store(SimpleNamespace(dbfile=database.path))

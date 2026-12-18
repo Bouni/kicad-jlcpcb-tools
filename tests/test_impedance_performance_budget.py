@@ -476,7 +476,9 @@ def test_configure_entry_and_save_cleanup_maximum_250ms(
         return True
 
     parent = SimpleNamespace(
-        pcbnew=SimpleNamespace(GetBoard=lambda: source),
+        pcbnew=SimpleNamespace(
+            GetBoard=lambda: source, GetMajorMinorVersion=lambda: "10.0"
+        ),
         prepare_copper_zones=prepare_copper,
         settings={},
     )
