@@ -2607,3 +2607,259 @@ def test_delete_all_corrections_refuses_a_set_that_is_no_longer_stored(
     assert library.read_correction_data().rows == stored
     assert library.delete_all_corrections(expected_records=stored) == 2
     assert library.read_correction_data().rows == ()
+
+
+@pytest.mark.parametrize("state", ["deferred", "pending"])
+def test_delete_all_corrections_refuses_while_a_legacy_transfer_is_unfinished(
+    modules: SimpleNamespace, library: Any, state: str
+) -> None:
+    """Rules still waiting in an archive would return, so nothing is deleted yet (#947)."""
+    seed_raw(library, [("existing", 90, 0, 0)])
+    if state == "deferred":
+        Path(library.rotationsdb_file).write_bytes(b"unreadable legacy archive")
+    else:
+        seed_legacy(library.rotationsdb_file, [("legacy", 270)])
+        execute(
+            library.globalcorrectionsdb_file,
+            "CREATE TRIGGER reject_insert BEFORE INSERT ON correction "
+            "BEGIN SELECT RAISE(ABORT, 'storage failure'); END",
+        )
+    library.migrate_corrections()
+    assert {
+        status
+        for (status,) in execute(
+            library.globalcorrectionsdb_file,
+            "SELECT status FROM correction_migration_state",
+        )
+    } == {state}
+    before = raw_rows(library)
+
+    with pytest.raises(
+        modules.data.CorrectionDataError, match="transfer is unfinished"
+    ) as refused:
+        library.delete_all_corrections()
+
+    assert library.rotationsdb_file in str(refused.value)
+    assert library.unfinished_correction_transfers() == refused.value.issues
+    assert raw_rows(library) == before
+    if state == "deferred":
+        Path(library.rotationsdb_file).unlink()
+        seed_legacy(library.rotationsdb_file, [("legacy", 270)])
+    else:
+        execute(library.globalcorrectionsdb_file, "DROP TRIGGER reject_insert")
+    assert library.migrate_corrections() == ()
+    assert correction_values(library) == [
+        ("existing", 90, (0.0, 0.0)),
+        ("legacy", 270, (0.0, 0.0)),
+    ]
+
+    assert library.delete_all_corrections() == 2
+
+    reopened = fresh_library(library)
+    assert reopened.migrate_corrections() == ()
+    assert raw_rows(reopened) == []
+    assert reopened.unfinished_correction_transfers() == ()
+
+
+def test_delete_all_corrections_settles_first_run_defaults_still_on_the_way(
+    modules: SimpleNamespace, library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late first download, or its retry on reopening, cannot refill the wipe (#947)."""
+    prepare_constructor_storage(library)
+    scheduled = []
+
+    def queued_thread(
+        *, target: Callable[..., Any], args: tuple[Any, ...], daemon: bool
+    ) -> SimpleNamespace:
+        return SimpleNamespace(start=lambda: scheduled.append((target, args)))
+
+    monkeypatch.setattr(modules.library, "Thread", queued_thread)
+    http_get = MagicMock(return_value=response("Pattern,Rotation\nremote-only,90\n"))
+    monkeypatch.setattr(modules.library.requests, "get", http_get)
+    instance = modules.library.Library(library.parent)
+    assert len(scheduled) == 1
+    instance.insert_correction_data("custom", 180, (0, 0))
+
+    assert instance.delete_all_corrections() == 1
+
+    assert instance.has_correction_migration(modules.library._INITIAL_DEFAULTS_KEY)
+    target, args = scheduled.pop()
+    target(*args)
+    http_get.assert_called_once()
+    assert raw_rows(instance) == []
+    reopened = modules.library.Library(library.parent)
+    assert scheduled == []
+    assert raw_rows(reopened) == []
+    # Update is the explicit way back to the shared rules.
+    assert reopened.fetch_remote_corrections().inserted == 1
+    assert correction_values(reopened) == [("remote-only", 90, (0.0, 0.0))]
+
+
+@pytest.mark.parametrize("first_run", ["never-pending", "arrived", "both-recorded"])
+def test_delete_all_corrections_writes_seed_bookkeeping_only_while_it_is_pending(
+    modules: SimpleNamespace, library: Any, first_run: str
+) -> None:
+    """With no first-run download outstanding, the wipe leaves the records alone."""
+    library.insert_correction_data("R1", 90, (1, 2))
+    key = modules.library._INITIAL_DEFAULTS_KEY
+    if first_run != "never-pending":
+        execute(
+            library.globalcorrectionsdb_file,
+            "INSERT INTO correction_migrations VALUES (?, ?)",
+            (key, key),
+        )
+    if first_run == "both-recorded":
+        # Settling a second time would break the completion table's key.
+        execute(
+            library.globalcorrectionsdb_file,
+            "INSERT INTO correction_migration_state VALUES (?, ?, 'seed-pending', '[]')",
+            (key, library.globalcorrectionsdb_file),
+        )
+    before = migration_rows(library)
+
+    assert library.delete_all_corrections() == 1
+
+    assert migration_rows(library) == before
+
+
+@pytest.mark.parametrize("archive", ["rotations", "parts"])
+def test_delete_all_of_a_local_database_ignores_global_archives(
+    modules: SimpleNamespace, tmp_path: Path, archive: str
+) -> None:
+    """Legacy archives only ever transfer into the global database."""
+    library = make_library(modules.library, tmp_path, local=True)
+    library.insert_correction_data("LOCAL", 90, (0, 0))
+    seed_legacy(
+        library.rotationsdb_file if archive == "rotations" else library.partsdb_file,
+        [("legacy", 270)],
+    )
+
+    assert library.unfinished_correction_transfers() == ()
+    assert library.delete_all_corrections() == 1
+    assert raw_rows(library) == []
+
+
+def test_delete_all_corrections_refuses_while_another_parts_library_holds_legacy_rules(
+    modules: SimpleNamespace, library: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selecting that library would transfer its rules into the wiped database."""
+    prepare_constructor_storage(library)
+    settings = library.parent.settings["library"]
+    settings["selected_library"] = "current-parts"
+    other = Path(library.datadir) / modules.library.LIBRARY_CONFIGS["all-parts"].name
+    seed_legacy(other, [("R1", 270)])
+    monkeypatch.setattr(modules.library, "Thread", immediate_thread)
+    monkeypatch.setattr(
+        modules.library.requests,
+        "get",
+        MagicMock(return_value=response("Pattern,Rotation\nR1,90\n")),
+    )
+    current = modules.library.Library(library.parent)
+    assert correction_values(current) == [("R1", 90, (0.0, 0.0))]
+    before = raw_rows(current)
+
+    with pytest.raises(
+        modules.data.CorrectionDataError, match="Full Library - All Parts"
+    ) as refused:
+        current.delete_all_corrections()
+
+    assert [issue.source for issue in refused.value.issues] == [str(other)]
+    assert current.unfinished_correction_transfers() == refused.value.issues
+    assert raw_rows(current) == before
+    # Selecting it transfers its rules: here only R1, which is already stored.
+    settings["selected_library"] = "all-parts"
+    switched = modules.library.Library(library.parent)
+    assert correction_values(switched) == [("R1", 90, (0.0, 0.0))]
+    assert switched.unfinished_correction_transfers() == ()
+    assert switched.delete_all_corrections() == 1
+    for selected in ("current-parts", "all-parts", "current-parts"):
+        settings["selected_library"] = selected
+        assert raw_rows(modules.library.Library(library.parent)) == []
+
+
+@pytest.mark.parametrize("catalog", ["no-table", "empty-table", "transferred"])
+def test_delete_all_corrections_ignores_parts_libraries_with_nothing_to_add_back(
+    modules: SimpleNamespace, library: Any, catalog: str
+) -> None:
+    """A library whose selection cannot transfer a rule leaves Delete all free."""
+    active = library.partsdb_file
+    other = Path(library.datadir) / modules.library.LIBRARY_CONFIGS["all-parts"].name
+    library.insert_correction_data("C1", 90, (0, 0))
+    if catalog == "no-table":
+        execute(other, "CREATE TABLE parts (lcsc)")
+    elif catalog == "empty-table":
+        seed_legacy(other, [])
+    else:
+        seed_legacy(other, [("R1", 270)])
+        library.partsdb_file = str(other)
+        assert library.migrate_corrections() == ()
+        library.partsdb_file = active
+    stored = len(raw_rows(library))
+
+    assert library.unfinished_correction_transfers() == ()
+    assert library.delete_all_corrections() == stored
+
+    library.partsdb_file = str(other)
+    assert library.migrate_corrections() == ()
+    assert raw_rows(library) == []
+
+
+def test_delete_all_corrections_refuses_while_another_parts_library_is_unreadable(
+    modules: SimpleNamespace, library: Any
+) -> None:
+    """A library that cannot be read might still hold rules its selection transfers."""
+    other = Path(library.datadir) / modules.library.LIBRARY_CONFIGS["all-parts"].name
+    other.write_bytes(b"not a parts library")
+    library.insert_correction_data("C1", 90, (0, 0))
+
+    with pytest.raises(
+        modules.data.CorrectionDataError, match="cannot tell"
+    ) as refused:
+        library.delete_all_corrections()
+
+    assert [issue.source for issue in refused.value.issues] == [str(other)]
+    assert "download it again" in str(refused.value)
+    assert len(raw_rows(library)) == 1
+
+
+@pytest.mark.parametrize("archive", ["rotations", "parts"])
+@pytest.mark.parametrize("contents", ["no-table", "empty-table", "rows"])
+def test_delete_all_corrections_reads_an_unexamined_selected_archive(
+    modules: SimpleNamespace, library: Any, archive: str, contents: str
+) -> None:
+    """Only an archive that could still transfer a rule holds up the wipe."""
+    source = (
+        library.rotationsdb_file if archive == "rotations" else library.partsdb_file
+    )
+    library.insert_correction_data("C1", 90, (0, 0))
+    if contents == "no-table":
+        execute(source, "CREATE TABLE unrelated (value)")
+    else:
+        seed_legacy(source, [("R1", 270)] if contents == "rows" else [])
+
+    if contents == "rows":
+        with pytest.raises(
+            modules.data.CorrectionDataError, match="checked for legacy corrections"
+        ) as refused:
+            library.delete_all_corrections()
+        assert [issue.source for issue in refused.value.issues] == [source]
+        assert len(raw_rows(library)) == 1
+        return
+    assert library.unfinished_correction_transfers() == ()
+    assert library.delete_all_corrections() == 1
+    assert library.migrate_corrections() == ()
+    assert raw_rows(library) == []
+
+
+def test_unfinished_transfer_read_failure_names_the_database(
+    modules: SimpleNamespace, library: Any
+) -> None:
+    """A database that cannot be read is reported, not taken as settled."""
+    missing = str(Path(library.datadir) / "missing.db")
+
+    with pytest.raises(modules.data.CorrectionDataError) as refused:
+        library.unfinished_correction_transfers(missing)
+
+    assert [(issue.field, issue.source) for issue in refused.value.issues] == [
+        ("migration", missing)
+    ]

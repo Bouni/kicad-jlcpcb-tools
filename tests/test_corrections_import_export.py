@@ -916,6 +916,64 @@ def test_stale_selection_cannot_modify_different_active_database(
 
 
 @pytest.mark.parametrize("operation", ["save_correction", "delete_correction"])
+def test_switch_to_an_empty_database_while_idle_does_not_strand_the_editor(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path, operation: str
+) -> None:
+    """A refused edit forgets the old row, so an empty new list is no dead end."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    dialog.populate_corrections_list()
+    select(dialog, 0)
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    # The manager's own modal loop applies the deferred switch while it is idle.
+    library.globalcorrectionsdb_file = switched
+    library.correctionsdb_file = switched
+    set_inputs(dialog, "R1", "270")
+
+    assert getattr(dialog, operation)() is False
+
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    assert dialog.corrections_list.rows == []
+    assert dialog.selected_record is None
+    assert field_values(dialog) == ("R1", "270", "0", "0")
+    assert dialog.save_correction() is True
+    assert [row[1:] for row in raw_rows(library)] == [("R1", 270, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+
+
+def test_save_without_a_selection_checks_the_database_the_list_shows(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path
+) -> None:
+    """A new rule typed against one list cannot land in a database not shown."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    dialog.populate_corrections_list()
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    library.insert_correction_data("R1", 180, (0, 0), db_path=switched)
+    library.globalcorrectionsdb_file = switched
+    library.correctionsdb_file = switched
+    set_inputs(dialog, "R1", "270")
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    assert dialog.save_correction() is False
+
+    modules.wx.MessageDialog.assert_not_called()
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    assert [row[1:] for row in raw_rows(library)] == [("R1", 180, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+    assert dialog.correction_snapshot.db_path == switched
+    assert field_values(dialog) == ("R1", "270", "0", "0")
+
+
+@pytest.mark.parametrize("operation", ["save_correction", "delete_correction"])
 @pytest.mark.parametrize("change", ["deleted", "reused", "edited"])
 @pytest.mark.parametrize(
     "dirty, refresh", [(False, False), (True, False), (True, True)]
@@ -1823,6 +1881,215 @@ def test_delete_all_refuses_rules_that_changed_while_it_asked(
     modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
     assert dialog.delete_all_corrections() is True
     assert library.read_correction_data().rows == ()
+
+
+def test_delete_all_rechecks_the_database_after_the_question(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path
+) -> None:
+    """A catalog switch applied while the question is open empties neither database (#947)."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (1, 2))
+    dialog.populate_corrections_list()
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    library.insert_correction_data("SWITCHED", 180, (0, 0), db_path=switched)
+
+    def switch_catalog_then_yes() -> int:
+        """Apply the deferred directory switch from inside the modal loop."""
+        library.globalcorrectionsdb_file = switched
+        library.correctionsdb_file = switched
+        return modules.wx.ID_YES
+
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = (
+        switch_catalog_then_yes
+    )
+
+    assert dialog.delete_all_corrections() is False
+
+    assert "1 correction rule?" in modules.wx.MessageDialog.call_args.args[1]
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    modules.wx.PostEvent.assert_not_called()
+    assert [row[1:] for row in raw_rows(library)] == [("SWITCHED", 180, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+    # The list now shows the database a second Delete all would empty.
+    assert [row.pattern for row in dialog.correction_snapshot.rows] == ["SWITCHED"]
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_replacement_save_rechecks_the_database_after_the_question(
+    setup_manager: tuple[SimpleNamespace, Any, Any], tmp_path: Path, selected: bool
+) -> None:
+    """A switch while "Regex exists!" is open cannot send the edit to a hidden database."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    library.insert_correction_data("R2", 180, (0, 0))
+    dialog.populate_corrections_list()
+    if selected:
+        # Renaming R2 to R1 is an edit of R2 that replaces R1.
+        select(dialog, 1)
+        assert dialog.selected_record is not None
+    original_path = library.correctionsdb_file
+    original = raw_rows(library)
+    switched = str(tmp_path / "switched" / "global.db")
+    library.create_correction_table(switched)
+    library.insert_correction_data("SWITCHED", 180, (0, 0), db_path=switched)
+    set_inputs(dialog, "R1", "270")
+
+    def switch_catalog_then_yes() -> int:
+        """Apply the deferred directory switch from inside the modal loop."""
+        library.globalcorrectionsdb_file = switched
+        library.correctionsdb_file = switched
+        return modules.wx.ID_YES
+
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = (
+        switch_catalog_then_yes
+    )
+
+    assert dialog.save_correction() is False
+
+    assert "Regex exists!" in modules.wx.MessageDialog.call_args.args[2]
+    assert "database changed" in str(modules.wx.MessageBox.call_args)
+    modules.wx.PostEvent.assert_not_called()
+    assert [row[1:] for row in raw_rows(library)] == [("SWITCHED", 180, 0.0, 0.0)]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+    assert field_values(dialog) == ("R1", "270", "0", "0")
+    # The old database's row is no longer selected, so the next Save goes
+    # to the database the list now shows.
+    assert dialog.selected_record is None
+    modules.wx.MessageDialog.return_value.ShowModal.side_effect = None
+
+    assert dialog.save_correction() is True
+
+    assert [row[1:] for row in raw_rows(library)] == [
+        ("SWITCHED", 180, 0.0, 0.0),
+        ("R1", 270, 0.0, 0.0),
+    ]
+    with closing(sqlite3.connect(original_path)) as con:
+        assert con.execute("SELECT rowid, * FROM correction").fetchall() == original
+
+
+def test_delete_all_refuses_when_the_transfer_state_cannot_be_read(
+    setup_manager: tuple[SimpleNamespace, Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without knowing what could come back, nothing is asked or deleted."""
+    modules, library, dialog = setup_manager
+    library.insert_correction_data("R1", 90, (0, 0))
+    dialog.populate_corrections_list()
+    before = raw_rows(library)
+    issue = modules.data.CorrectionIssue("migration", None, "metadata unreadable")
+    monkeypatch.setattr(
+        library,
+        "unfinished_correction_transfers",
+        MagicMock(side_effect=modules.data.CorrectionDataError((issue,))),
+    )
+
+    assert dialog.delete_all_corrections() is False
+
+    modules.wx.MessageDialog.assert_not_called()
+    assert "metadata unreadable" in str(modules.wx.MessageBox.call_args)
+    assert raw_rows(library) == before
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_delete_all_with_unreadable_first_run_bookkeeping(
+    modules: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    archive: bool,
+) -> None:
+    """A broken seed record alone does not block the wipe, which settles it.
+
+    It does stop the transfer retry before any archive is examined, so an
+    archive on disk could still add its rules later, and then the wipe waits.
+    """
+    library = make_library(modules.library, tmp_path, [("EXISTING", 90, 0, 0)])
+    if archive:
+        write_rotation_archive(library.rotationsdb_file)
+    key = modules.library._INITIAL_DEFAULTS_KEY
+    with closing(sqlite3.connect(library.globalcorrectionsdb_file)) as con, con:
+        con.execute(
+            "INSERT INTO correction_migration_state VALUES (?, ?, 'seed-pending', ?)",
+            (key, library.globalcorrectionsdb_file, "not json"),
+        )
+    dialog = manager(modules, library, monkeypatch)
+    assert "unreadable" in dialog.correction_status.value
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    if archive:
+        assert dialog.delete_all_corrections() is False
+        modules.wx.MessageDialog.assert_not_called()
+        message = str(modules.wx.MessageBox.call_args)
+        assert "checked for legacy corrections" in message
+        assert library.rotationsdb_file in message
+        assert [row[1] for row in raw_rows(library)] == ["EXISTING"]
+        with pytest.raises(modules.data.CorrectionDataError, match="checked"):
+            library.delete_all_corrections()
+        return
+
+    assert dialog.delete_all_corrections() is True
+
+    assert raw_rows(library) == []
+    # The open manager stops reporting the bookkeeping the wipe replaced.
+    assert dialog.correction_snapshot.issues == ()
+    assert "unreadable" not in dialog.correction_status.value
+    reopened = manager(modules, fresh_library(library), monkeypatch)
+    assert reopened.correction_snapshot.issues == ()
+    assert reopened.correction_snapshot.warnings == ()
+    assert reopened.corrections_list.rows == []
+
+
+def test_delete_all_explains_an_unfinished_legacy_transfer_before_asking(
+    modules: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Archive rules that would return are named first, and nothing is deleted (#947)."""
+    library = make_library(modules.library, tmp_path, [("EXISTING", 90, 0, 0)])
+    Path(library.rotationsdb_file).write_bytes(b"not an SQLite archive")
+    dialog = manager(modules, library, monkeypatch)
+    assert dialog.correction_snapshot.warnings
+    before = raw_rows(library)
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    assert dialog.delete_all_corrections() is False
+
+    modules.wx.MessageDialog.assert_not_called()
+    message = str(modules.wx.MessageBox.call_args)
+    assert "would be added back after Delete all" in message
+    assert library.rotationsdb_file in message
+    assert raw_rows(library) == before
+
+    Path(library.rotationsdb_file).unlink()
+    write_rotation_archive(library.rotationsdb_file)
+    reopened = manager(modules, fresh_library(library), monkeypatch)
+    assert {row.pattern for row in reopened.correction_snapshot.rows} == {
+        "EXISTING",
+        "ARCHIVED",
+    }
+    assert reopened.delete_all_corrections() is True
+    final = manager(modules, fresh_library(library), monkeypatch)
+    assert final.corrections_list.rows == []
+
+
+def test_delete_all_names_another_parts_library_that_would_add_rules_back(
+    modules: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rules waiting in a parts library that is not selected are named first."""
+    library = make_library(modules.library, tmp_path, [("R1", 90, 0, 0)])
+    other = Path(library.datadir) / modules.library.LIBRARY_CONFIGS["all-parts"].name
+    write_rotation_archive(str(other), "R1")
+    dialog = manager(modules, library, monkeypatch)
+    modules.wx.MessageDialog.return_value.ShowModal.return_value = modules.wx.ID_YES
+
+    assert dialog.delete_all_corrections() is False
+
+    modules.wx.MessageDialog.assert_not_called()
+    message = str(modules.wx.MessageBox.call_args)
+    assert "Full Library - All Parts" in message
+    assert str(other) in message
+    assert [row[1] for row in raw_rows(library)] == ["R1"]
 
 
 def test_issue787_make_local_then_delete_all_survives_reopening(
