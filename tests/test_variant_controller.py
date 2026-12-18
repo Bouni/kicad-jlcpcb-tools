@@ -194,6 +194,39 @@ def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_no
     window_ui.run(check)
 
 
+def test_a_selection_that_finds_another_board_refuses_it_for_good(
+    window_ui: Any,
+) -> None:
+    """Selecting cells after a Save As trips the board's lock and says why, once.
+
+    The PCB's selection is left alone, and saving back under the old name
+    before the next timer tick doesn't bring editing back.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        _choose_output(ui, "B")
+        _assert_editing(ui, True)
+        selected = [part.IsSelected() for part in ui.board.parts]
+        before = _state(ui, "A").lcsc
+        original = ui.board.GetFileName
+        ui.board.GetFileName = lambda: str(ui.path / "renamed.kicad_pcb")
+        c.view.select_components(("component-1",), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        assert c.session.lock.tripped
+        assert len(ui.messages) == 1 and "Reopen JLCPCB Tools" in ui.messages[0]
+        assert [part.IsSelected() for part in ui.board.parts] == selected
+        ui.board.GetFileName = original
+        c._on_timer(None)
+        _assert_editing(ui, False)
+        assert len(ui.messages) == 1
+        c._on_edit(focus(ui, "A"), "C999")
+        assert _state(ui, "A").lcsc == before
+        assert [part.IsSelected() for part in ui.board.parts] == selected
+
+    window_ui.run(check)
+
+
 def test_output_header_is_independent_of_selection_editing_and_refresh(
     window_ui: Any,
 ) -> None:

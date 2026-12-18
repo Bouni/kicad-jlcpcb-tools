@@ -3172,10 +3172,13 @@ class JLCPCBTools(wx.Frame):
         return False
 
     def prepare_copper_zones(self) -> bool:
-        """Prepare copper and locate empty pours before reviewing board images."""
+        """Prepare copper and locate empty pours before reviewing board images.
+
+        Filling writes to the board, so a board the plugin refuses gets none.
+        """
         try:
             refill = self.settings.get("gerber", {}).get("fill_zones", True)
-            board = self.pcbnew.GetBoard()
+            board = self._legacy_board()
             empty_pours = self.run_generation_step(
                 "Filling copper zones" if refill else "Checking copper zone fills",
                 self.fabrication.fill_zone_regions,

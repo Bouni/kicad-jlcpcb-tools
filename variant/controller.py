@@ -482,16 +482,25 @@ class VariantMainController:
         self.dialog.right_toolbar.EnableTool(8, enabled)
 
     def _on_selection_changed(self, component_ids: tuple[str, ...]) -> None:
-        """Mirror completed matrix selection onto live physical PCB footprints."""
+        """Mirror completed matrix selection onto live physical PCB footprints.
+
+        The board is checked as for an edit: one the lock refuses keeps its
+        selection, and another board, or none, trips the lock and says why.
+        """
         if self.closed:
             return
         self._on_target(self.view.selected_target)
         self.dialog.update_selection_count(len(component_ids))
+        if self.session.lock.tripped:
+            return
+        try:
+            self.session._check_board()
+        except Exception as error:
+            self._error(error)
+            return
         pcbnew = self.dialog.pcbnew
         try:
             board = pcbnew.GetBoard()
-            if not self.session.adapter.is_current_board(board):
-                return
             footprints = tuple(board.GetFootprints())
             wanted = set(component_ids)
             targets = [fp for fp in footprints if str(fp.m_Uuid.AsString()) in wanted]
