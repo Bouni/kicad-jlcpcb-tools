@@ -42,6 +42,7 @@ def _compose(
         getattr(state.integration, "ImpedanceStorageError", RuntimeError),
         raising=False,
     )
+    monkeypatch.setattr(runtime, "NeedsNewerKiCad", state.integration.NeedsNewerKiCad)
     adapter = importlib.import_module(f"{state.integration.__package__}.pcbnew_adapter")
     monkeypatch.setattr(
         adapter, "snapshot_board", lambda *_args, **_kwargs: state.current_snapshot
@@ -759,3 +760,73 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     assert len(pane.instances) == 1
     window.fabrication.zip_gerber_excellon.assert_not_called()
     assert not harness.errors
+
+
+def test_generate_on_older_kicad_stops_without_opening_review(
+    harness: SimpleNamespace, runtime: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad 9 stops Generate with the requirement, not a review it can't open."""
+    harness.kicad_version = "9.0"
+    controls, window = _compose(harness, runtime, monkeypatch)
+
+    def unexpected(_board: Any) -> None:
+        pytest.fail("A review KiCad 9 can't open needs no prepared source")
+
+    monkeypatch.setattr(controls, "prepared_source_revision", unexpected)
+    assert window._impedance_plan_for_generation(controls, 2) == (False, None)
+    (message, error), _ = window.logger.warning.call_args
+    assert message == "Fabrication generation stopped: %s"
+    assert str(error) == (
+        "Controlled impedance needs KiCad 10 or newer. This is KiCad 9.0. "
+        "To generate without the impedance workbook, untick Controlled "
+        "impedance; its settings are kept."
+    )
+    window.logger.info.assert_not_called()
+    window.report_generation_step.assert_called_once_with(
+        "Stopped: controlled impedance needs KiCad 10"
+    )
+    assert not harness.dialogs and not harness.errors
+    assert not harness.snapshots
+
+
+@pytest.mark.parametrize("source_fails", [True, False])
+def test_reset_during_generate_on_older_kicad_generates_without_impedance(
+    harness: SimpleNamespace,
+    runtime: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source_fails: bool,
+) -> None:
+    """On KiCad 9 a reset leaves impedance off, so Generate goes on without it."""
+    harness.kicad_version = "9.0"
+    controls, window = _compose(harness, runtime, monkeypatch)
+    corrupt = deepcopy(harness.database.record)
+    corrupt["payload"] = {"malformed": True}
+    harness.database.record = corrupt
+    controls.attach_store(harness.store)
+    harness.reset_result = harness.wx.ID_YES
+    if source_fails:
+        adapter = importlib.import_module(
+            f"{harness.integration.__package__}.pcbnew_adapter"
+        )
+        monkeypatch.setattr(
+            adapter,
+            "snapshot_board",
+            MagicMock(side_effect=RuntimeError("unsupported snapshot geometry")),
+        )
+    destination = tmp_path / "fabrication.zip"
+
+    def archive_files(entries: Any = ()) -> None:
+        with ZipFile(destination, "w") as archive:
+            archive.writestr("current.gbr", "new copper")
+            for entry in entries:
+                archive.write(entry.source, entry.archive_name)
+
+    window.fabrication.zip_gerber_excellon.side_effect = archive_files
+    runtime.JLCPCBTools.generate_fabrication_data(window)
+    assert len(harness.database.resets) == 1
+    assert controls.config == harness.model.Config()
+    assert not harness.dialogs and not harness.errors
+    with ZipFile(destination) as archive:
+        assert archive.namelist() == ["current.gbr"]
+    window.store.increment_generation_count.assert_called_once()

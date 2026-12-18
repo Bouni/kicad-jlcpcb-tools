@@ -132,7 +132,9 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
         begin_generation=begin, end_generation=end, session=session, output_name="A"
     )
     window.project_path = str(tmp_path)
-    window.pcbnew = SimpleNamespace(GetBoard=lambda: board)
+    window.pcbnew = SimpleNamespace(
+        GetBoard=lambda: board, GetMajorMinorVersion=lambda: "10.0"
+    )
     window._variant_mode = True
     window._legacy_board = window_module.JLCPCBTools._legacy_board.__get__(window)
     window.build_generate_hook_env = (

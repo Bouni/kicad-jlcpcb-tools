@@ -17,7 +17,7 @@ from weakref import ReferenceType, ref
 
 import wx
 
-from .board_copy import NativeBoardOwner
+from .board_copy import NativeBoardOwner, needs_newer_kicad
 from .calculator_config_cache import CalculatorConfigCache
 from .capture_cache import (
     MAX_OWNED_CAPTURE_BYTES,
@@ -93,6 +93,10 @@ def _source_board_key(
 
 class ImpedanceStorageError(RuntimeError):
     """Saved impedance intent cannot currently be read safely."""
+
+
+class NeedsNewerKiCad(ValidationError):
+    """The running KiCad can't copy the board for workbook images; no review helps."""
 
 
 class _CaptureSuperseded(ValidationError):
@@ -883,6 +887,7 @@ class ImpedanceControls:
     def __init__(self, parent: Any, toolbar: Any) -> None:
         self.parent = parent
         self.board_path = str(parent.pcbnew.GetBoard().GetFileName())
+        self._needs_kicad = needs_newer_kicad(parent.pcbnew)
         self.database: Optional[ImpedanceDatabase] = None
         self.repository: Optional[ImpedanceRepository] = None
         self.config = Config()
@@ -1045,6 +1050,10 @@ class ImpedanceControls:
     def _update_saved_status(self) -> None:
         """Show stored intent without claiming its approval matches the live PCB."""
         self.checkbox.SetValue(self.config.enabled)
+        if self._needs_kicad is not None:
+            self.status.SetLabel("Needs KiCad 10")
+            self.status.SetToolTip(self._needs_kicad)
+            return
         count = len(self.config.included_section_ids)
         specs = len(self.config.specifications)
         if self.config.reviewed_digest and count:
@@ -1057,6 +1066,18 @@ class ImpedanceControls:
             label = ""
         self.status.SetLabel(label)
         self.status.SetToolTip("")
+
+    def _require_kicad_10(self) -> None:
+        """Refuse review on a KiCad that cannot copy the board for its images."""
+        if self._needs_kicad is None:
+            return
+        message = self._needs_kicad
+        if self.config.enabled:
+            message += (
+                " To generate without the impedance workbook, untick Controlled "
+                "impedance; its settings are kept."
+            )
+        raise NeedsNewerKiCad(message)
 
     def _snapshot(self) -> BoardSnapshot:
         """Review the selected fabrication output while leaving the editor untouched."""
@@ -1318,6 +1339,7 @@ class ImpedanceControls:
                 self._save(replace(config, enabled=False))
                 self._update_saved_status()
                 return
+            self._require_kicad_10()
             proposed = replace(config, enabled=True)
             try:
                 prepare(proposed, self._snapshot())
@@ -1353,6 +1375,15 @@ class ImpedanceControls:
                 except ValidationError as exc:
                     if not self._reset_config(exc):
                         return False
+            # After the load, so settings that can't load can still be reset.
+            if (
+                self._needs_kicad is not None
+                and prepared_source is not None
+                and not config.enabled
+            ):
+                # Generate's reset left impedance off: generate without it.
+                return True
+            self._require_kicad_10()
             if requested_enabled is not None:
                 config = replace(config, enabled=requested_enabled)
             self.check_board()
@@ -1537,6 +1568,7 @@ class ImpedanceControls:
         self._export_revision = self.revision
         if not config.enabled:
             return None
+        self._require_kicad_10()
         return prepare(config, self._snapshot(), layer_count)
 
     def verify_current(self, plan: ExportPlan, layer_count: Optional[int]) -> None:

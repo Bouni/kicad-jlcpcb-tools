@@ -58,7 +58,8 @@ def test_native_storage_choice_defaults_to_cancel_and_close_never_omits(
 
     def exercise(frame: Any, wx: Any) -> None:
         frame.pcbnew = SimpleNamespace(
-            GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path))
+            GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path)),
+            GetMajorMinorVersion=lambda: "10.0",
         )
         toolbar = frame.CreateToolBar()
         controls = api.ImpedanceControls(frame, toolbar)

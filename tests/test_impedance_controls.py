@@ -176,6 +176,7 @@ def harness(
         preparation_result=True,
         events=[],
         review_session_class=None,
+        kicad_version="10.0",
     )
     Path(state.board_path).write_text("(kicad_pcb)", encoding="utf-8")
     wx = ModuleType("wx")
@@ -419,7 +420,10 @@ def harness(
 
     monkeypatch.setattr(state.integration, "read_theme_context", read_palette)
     state.board = SimpleNamespace(GetFileName=lambda: state.board_path)
-    state.pcbnew = SimpleNamespace(GetBoard=lambda: state.board)
+    state.pcbnew = SimpleNamespace(
+        GetBoard=lambda: state.board,
+        GetMajorMinorVersion=lambda: state.kicad_version,
+    )
 
     def prepare_copper_zones() -> bool:
         """Model preparation changing the actual snapshot consumed by review."""
@@ -2040,3 +2044,131 @@ def test_concurrent_repair_before_reset_token_preserves_valid_settings(
     assert harness.database.resets == []
     assert harness.database.record == repaired
     assert harness.reset_dialogs == []
+
+
+@pytest.mark.parametrize("version", ["7.0", "8.0", "9.0"])
+def test_older_kicad_shows_that_impedance_needs_kicad_10(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """The toolbar names the requirement before anyone opens a review."""
+    harness.kicad_version = version
+    controls = _controls(harness, monkeypatch)
+    assert controls.status.label == "Needs KiCad 10"
+    assert controls.status.tooltip == (
+        f"Controlled impedance needs KiCad 10 or newer. This is KiCad {version}."
+    )
+
+
+@pytest.mark.parametrize("version", ["10.0", "10.99"])
+def test_kicad_10_and_its_nightlies_show_saved_status(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    """A development build reporting 10.99 keeps the ordinary saved status."""
+    harness.kicad_version = version
+    controls = _controls(harness, monkeypatch, _record(_configuration(harness)))
+    assert controls.status.label == "1 specs - Needs review"
+
+
+def test_configure_on_older_kicad_explains_instead_of_opening_review(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad 9 cannot copy the board for workbook images, so no review starts."""
+    harness.kicad_version = "9.0"
+    controls = _controls(harness, monkeypatch, _record(_configuration(harness)))
+    assert controls.on_configure(None) is False
+    assert harness.errors == [
+        "Controlled impedance needs KiCad 10 or newer. This is KiCad 9.0."
+    ]
+    assert harness.dialogs == []
+    assert harness.preparations == []
+    assert harness.snapshots == []
+    assert harness.database.saves == []
+
+
+def test_enabling_on_older_kicad_explains_and_leaves_the_box_unticked(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ticking the box on KiCad 9 neither opens review nor saves enablement."""
+    harness.kicad_version = "9.0"
+    controls = _controls(harness, monkeypatch, _record(_configuration(harness)))
+    controls.checkbox.SetValue(True)
+    controls.on_toggle(None)
+    assert harness.errors == [
+        "Controlled impedance needs KiCad 10 or newer. This is KiCad 9.0."
+    ]
+    assert not controls.checkbox.value
+    assert harness.dialogs == []
+    assert harness.snapshots == []
+    assert harness.database.saves == []
+
+
+def test_older_kicad_can_still_turn_off_settings_saved_in_kicad_10(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unticking keeps working, so a KiCad 9 user can generate without the workbook."""
+    harness.kicad_version = "9.0"
+    original = _configuration(harness, True)
+    controls = _controls(harness, monkeypatch, _record(original))
+    controls.checkbox.SetValue(False)
+    controls.on_toggle(None)
+    assert harness.errors == []
+    assert harness.database.saves == [
+        ("board-a", replace(original, enabled=False).to_dict(), False, 7)
+    ]
+    assert controls.config.specifications == original.specifications
+    assert controls.status.label == "Needs KiCad 10"
+
+
+def test_enabled_impedance_stops_generation_on_older_kicad_with_the_way_out(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Generate stops with the requirement, and says how to generate without it."""
+    harness.kicad_version = "9.0"
+    controls = _controls(harness, monkeypatch, _record(_configuration(harness, True)))
+    expected = (
+        "Controlled impedance needs KiCad 10 or newer. This is KiCad 9.0. "
+        "To generate without the impedance workbook, untick Controlled "
+        "impedance; its settings are kept."
+    )
+    with pytest.raises(harness.model.ValidationError) as raised:
+        controls.preflight(2)
+    assert str(raised.value) == expected
+    assert controls.on_configure(None) is False
+    assert harness.errors == [expected]
+    assert harness.snapshots == []
+    assert harness.dialogs == []
+
+
+def test_disabled_impedance_generates_normally_on_older_kicad(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the box unticked, KiCad 9 generation never meets the requirement."""
+    harness.kicad_version = "9.0"
+    controls = _controls(harness, monkeypatch, _record(_configuration(harness)))
+    assert controls.preflight(2) is None
+    controls.verify_disabled()
+    assert harness.errors == []
+
+
+def test_older_kicad_can_still_reset_settings_that_cannot_load(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Configure offers the reset first, so Generate isn't blocked on KiCad 9."""
+    harness.kicad_version = "9.0"
+    corrupt = _record(_configuration(harness))
+    corrupt["payload"] = {"malformed": True}
+    controls = _controls(harness, monkeypatch, corrupt)
+    harness.reset_result = harness.wx.ID_YES
+    assert controls.on_configure(None) is False
+    assert harness.database.resets == [
+        (
+            "board-a",
+            json.dumps(corrupt, sort_keys=True),
+            harness.model.Config().to_dict(),
+        )
+    ]
+    assert harness.errors == [
+        "Controlled impedance needs KiCad 10 or newer. This is KiCad 9.0."
+    ]
+    assert harness.dialogs == []
+    assert controls.preflight(2) is None

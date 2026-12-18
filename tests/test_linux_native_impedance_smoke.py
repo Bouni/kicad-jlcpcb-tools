@@ -202,7 +202,9 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
         checked=[],
     )
     board = SimpleNamespace(GetFileName=lambda: harness.board_path)
-    pcbnew = SimpleNamespace(GetBoard=lambda: object())
+    pcbnew = SimpleNamespace(
+        GetBoard=lambda: object(), GetMajorMinorVersion=lambda: "10.0"
+    )
 
     def read_source(candidate: Any, _native: Any) -> Any:
         """Read the owned board afresh even when the PNG already exists."""

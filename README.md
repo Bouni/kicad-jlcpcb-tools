@@ -167,6 +167,8 @@ It can be somewhat time consuming and repetative to update this file each time y
 
 Generation also includes a self-contained `Required_impedance_control.html` companion in the board's Gerber ZIP for web viewing of the generated output.
 
+Controlled impedance needs KiCad 10 or newer. On older KiCad the toolbar reads **Needs KiCad 10**.
+
 Review tracking records the latest workbook-preview view time and each signal layer's approval time in that same database. Image-view dates are hidden during review; the HTML companion shows UTC and distinguishes current from historical captures/settings. Older records show **Not recorded**. Timestamps are saved with the configuration, not on Cancel, and do not replace the required image/layer review.
 
 For inspection and regression testing, [two combined RF example boards](examples/impedance/README.md) cover short and long top/bottom/inner routes, single-ended and differential coplanar/noncoplanar designs, and layer transitions with different widths. These repository test assets are separate from production settings; their impedance dimensions are nominal, not solver-certified.
