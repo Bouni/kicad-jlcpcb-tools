@@ -716,6 +716,25 @@ class CorrectionManagerDialog(wx.Dialog):
         wx.PostEvent(self.parent, PopulateFootprintListEvent())
         return True
 
+    def _displayed_database_is_active(self, db_path: str) -> bool:
+        """Refuse, and show the active list, when it is not the one displayed.
+
+        The question's dialog runs the event loop, which can apply a deferred
+        catalog-directory switch and so change the active database while the
+        user is reading it.
+        """
+        if os.path.realpath(db_path) == os.path.realpath(
+            self.parent.library.correctionsdb_file
+        ):
+            return True
+        self._show_error(
+            "Correction Delete Error",
+            "The corrections database changed. Nothing was deleted. "
+            "Review the list again, then try again.",
+        )
+        self.populate_corrections_list(preserve_inputs=True)
+        return False
+
     def delete_all_corrections(self, *_: object) -> bool:
         """Empty the displayed correction database, after naming what will go."""
         # The question and the delete both come from this one snapshot, so the
@@ -724,14 +743,24 @@ class CorrectionManagerDialog(wx.Dialog):
         count = len(snapshot.rows)
         if count == 0:
             return False
-        if os.path.realpath(snapshot.db_path) != os.path.realpath(
-            self.parent.library.correctionsdb_file
-        ):
+        if not self._displayed_database_is_active(snapshot.db_path):
+            return False
+        # An unfinished legacy transfer would bring its archive's rules back
+        # after the wipe, so say so before asking rather than after deleting.
+        try:
+            unfinished = self.parent.library.unfinished_correction_transfers(
+                snapshot.db_path
+            )
+        except CorrectionDataError as error:
+            self._show_error("Correction Delete Error", error)
+            return False
+        if unfinished:
             self._show_error(
                 "Correction Delete Error",
-                "The corrections database changed. Review the list again before deleting.",
+                "Legacy corrections have not finished transferring into this "
+                "database, and would be added back after Delete all. Nothing was "
+                "deleted.\n\n" + "\n".join(map(str, unfinished)),
             )
-            self.populate_corrections_list(preserve_inputs=True)
             return False
         if snapshot.scope == "global":
             scope = "the global corrections database"
@@ -753,6 +782,8 @@ class CorrectionManagerDialog(wx.Dialog):
         finally:
             dialog.Destroy()
         if not confirmed:
+            return False
+        if not self._displayed_database_is_active(snapshot.db_path):
             return False
         try:
             self.parent.library.delete_all_corrections(

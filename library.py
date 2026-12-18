@@ -1,6 +1,6 @@
 """Handle the JLCPCB parts database."""
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -1037,6 +1037,63 @@ class Library:
                 )
             con.execute(table.delete, (rowid,))
 
+    def _unfinished_transfers(
+        self,
+        completed: Mapping[object, str],
+        states: Sequence[tuple[object, str, str, str]],
+        target: DatabasePath,
+    ) -> tuple[CorrectionIssue, ...]:
+        """Name each legacy archive that could still add rules to a database.
+
+        That is a transfer still pending or deferred and, for the global
+        database, an archive on disk that no transfer has examined yet. The
+        next retry would read it, and an earlier failure, such as unreadable
+        first-run bookkeeping, can stop a retry before it gets that far.
+        """
+        issues = [
+            CorrectionIssue(
+                "migration",
+                None,
+                "Delete all cannot keep this database empty while this "
+                f"archive's transfer is unfinished; {message}",
+                source=source,
+            )
+            for _, source, status, message in states
+            if status in {"pending", "deferred"}
+        ]
+        if Path(target).resolve() != Path(self.globalcorrectionsdb_file).resolve():
+            return tuple(issues)
+        recorded = {*completed, *(key for key, _, _, _ in states)}
+        issues.extend(
+            CorrectionIssue(
+                "migration",
+                None,
+                "Delete all cannot keep this database empty until this archive "
+                "has been checked for legacy corrections; resolve the correction "
+                "file errors Corrections Manager reports, then reopen it to retry",
+                source=source,
+            )
+            for source in self._legacy_correction_sources()
+            if self._legacy_migration_key(source) not in recorded
+            and Path(source).exists()
+        )
+        return tuple(issues)
+
+    def unfinished_correction_transfers(
+        self,
+        db_path: Optional[DatabasePath] = None,  # noqa: UP045
+    ) -> tuple[CorrectionIssue, ...]:
+        """Report the transfers that make Delete all refuse, without writing."""
+        self._require_correction_scope()
+        target = db_path if db_path is not None else self.correctionsdb_file
+        try:
+            with contextlib.closing(self._read_database(target)) as con:
+                return self._unfinished_transfers(
+                    *self._correction_metadata(con), target
+                )
+        except (sqlite3.Error, OSError) as error:
+            raise self._storage_error(target, error, "migration") from error
+
     def delete_all_corrections(
         self,
         db_path: Optional[DatabasePath] = None,  # noqa: UP045
@@ -1051,9 +1108,20 @@ class Library:
         global rules rather than leaving it with none. ``expected_records`` is
         the set the caller showed: if the stored rules differ from it under the
         write lock, nothing is deleted.
+
+        The emptied database stays empty until the user adds rules again. A
+        legacy transfer that has not finished would add its archive's rules
+        once it does, so nothing is deleted while one is pending or deferred.
+        First-run defaults that have not arrived yet are recorded as settled
+        with the delete, so a download still in flight, or a retry at the next
+        start, adds nothing.
         """
         target = db_path if db_path is not None else self.correctionsdb_file
         with self._correction_transaction(target) as con:
+            completed, states = self._correction_metadata(con)
+            unfinished = self._unfinished_transfers(completed, states, target)
+            if unfinished:
+                raise CorrectionDataError(unfinished)
             if expected_records is not None:
                 for kind, table in _RULE_TABLES.items():
                     self._check_expected_corrections(
@@ -1064,10 +1132,22 @@ class Library:
                         [row for row in expected_records if row.kind == kind],
                         target,
                     )
-            return sum(
+            deleted = sum(
                 con.execute(f"DELETE FROM {table.name}").rowcount  # noqa: S608
                 for table in _RULE_TABLES.values()
             )
+            settle_seed = _INITIAL_DEFAULTS_KEY not in completed and any(
+                key == _INITIAL_DEFAULTS_KEY for key, _, _, _ in states
+            )
+            if settle_seed:
+                self._complete_correction_migration(
+                    con, _INITIAL_DEFAULTS_KEY, _INITIAL_DEFAULTS_KEY
+                )
+        if settle_seed:
+            # What this session's retries reported about the database's
+            # first-run bookkeeping no longer describes it.
+            self._migration_session_diagnostics.pop(str(Path(target).resolve()), None)
+        return deleted
 
     def update_correction_data(
         self, regex: object, rotation: object, offset: object
