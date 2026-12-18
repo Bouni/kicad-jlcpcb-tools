@@ -167,14 +167,12 @@ def test_combines_chunks_in_numeric_order_and_ignores_unrelated_siblings(
     assert stray_tmp.read_bytes() == b"stray"
     assert stale_chunk.read_bytes() == b"stale"
     assert stray_dir.is_dir()
-    assert [p.name for p in tmp_path.iterdir()] == sorted(
-        [
-            "parts-fts5.db",
-            "parts-fts5.db.zip.011",
-            "parts-fts5.db.zip.999",
-            "parts-fts5.db.zip.tmp",
-        ]
-    )
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "parts-fts5.db",
+        "parts-fts5.db.zip.011",
+        "parts-fts5.db.zip.999",
+        "parts-fts5.db.zip.tmp",
+    ]
 
     posted = [call.args[1] for call in wx_mod.PostEvent.call_args_list]
     assert isinstance(posted[0], events_mod.UnzipCombiningStartedEvent)
