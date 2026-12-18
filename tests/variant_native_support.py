@@ -23,6 +23,11 @@ KICAD_FP_DNP = 64
 KICAD_FP_JUST_ADDED = 32
 
 
+def _kicad_case(name: str) -> str:
+    """Fold a variant name as KiCad compares two: each character lowered alone."""
+    return "".join(character.lower() for character in name)
+
+
 class Variant:
     def __init__(self, name: str = "") -> None:
         self.name = name
@@ -30,7 +35,7 @@ class Variant:
         self.dnp = self.bom = self.pos = False
 
     def GetFields(self) -> dict[str, str]:
-        return dict(self.fields)
+        return dict(sorted(self.fields.items()))
 
     def HasFieldValue(self, name: str) -> bool:
         return name in self.fields
@@ -154,10 +159,18 @@ class Footprint:
     def IsExcludedFromPosFiles(self) -> bool:
         return bool(self.attributes & 4)
 
+    def _held_name(self, name: str) -> str:
+        """Return the name the record for ``name`` is kept under, ignoring case as KiCad does."""
+        wanted = _kicad_case(name)
+        return next(
+            (held for held in self.variants if _kicad_case(held) == wanted), name
+        )
+
     def GetVariant(self, name: str) -> Any:
-        return self.variants.get(name)
+        return self.variants.get(self._held_name(name))
 
     def AddVariant(self, name: str) -> Variant:
+        name = self._held_name(name)
         if name not in self.variants:
             v = Variant(name)
             v.dnp, v.bom, v.pos = (
@@ -169,10 +182,10 @@ class Footprint:
         return self.variants[name]
 
     def SetVariant(self, variant: Variant) -> None:
-        self.variants[variant.name] = deepcopy(variant)
+        self.variants[self._held_name(variant.name)] = deepcopy(variant)
 
     def DeleteVariant(self, name: str) -> None:
-        self.variants.pop(name, None)
+        self.variants.pop(self._held_name(name), None)
 
     def GetFieldValueForVariant(self, name: str, field: str) -> str:
         variant = self.GetVariant(name)
@@ -217,7 +230,7 @@ class Board(swig_doubles.Board):
         return self.current
 
     def HasVariant(self, name: str) -> bool:
-        return any(n.casefold() == name.casefold() for n in self.names)
+        return any(_kicad_case(n) == _kicad_case(name) for n in self.names)
 
     def GetFootprints(self) -> list[Footprint]:
         return list(self.parts)
@@ -250,7 +263,7 @@ def State(
         "pos": True,
         "pop": True,
         "footprint": "Resistor_SMD:R_0603",
-        "side": "top",
+        "side": "TOP",
         "pcb_angle": 0.0,
         "x_mm": 0.0,
         "y_mm": 0.0,

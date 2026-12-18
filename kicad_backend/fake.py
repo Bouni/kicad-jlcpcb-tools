@@ -193,10 +193,7 @@ class FakeBackend:
         self.variants = tuple(variants)
         self.records = dict(records or {})
         self.current_variant = current_variant
-        board = info or board_info()
-        self.board: Optional[BoardInfo] = (  # noqa: UP045
-            replace(board, has_variants=True) if self.variants else board
-        )
+        self.board: Optional[BoardInfo] = info or board_info()  # noqa: UP045
         self.reads = 0
         self.fail_writes: set[str] = set()
         self.fail_restores: set[str] = set()
@@ -207,7 +204,7 @@ class FakeBackend:
         """Describe the board; raise BoardChanged once it is closed."""
         if self.board is None:
             raise BoardChanged("The PCB editor no longer has an open board")
-        return self.board
+        return replace(self.board, has_variants=True) if self.variants else self.board
 
     def _in_variants(self, component: ComponentRecord) -> ComponentRecord:
         """Give a footprint its state in each design variant, from its records."""

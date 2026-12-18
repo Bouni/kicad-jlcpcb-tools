@@ -673,7 +673,7 @@ def test_the_fake_reads_its_variants_records(backend: SimpleNamespace) -> None:
     snapshot = made.snapshot()
     (read,) = snapshot.components
 
-    assert made.info().has_variants and snapshot.info is made.info()
+    assert made.info().has_variants and snapshot.info == made.info()
     assert [(v.name, v.label, v.description) for v in snapshot.variants] == [
         ("", "Default", ""),
         ("A", "A", "Production"),
@@ -684,3 +684,21 @@ def test_the_fake_reads_its_variants_records(backend: SimpleNamespace) -> None:
     assert (state.dnp, state.exclude_from_bom) == (True, False)
     assert read.default == component.default
     assert not fake.FakeBackend([component]).info().has_variants
+
+
+def test_the_fake_board_says_it_has_variants_while_it_defines_one(
+    backend: SimpleNamespace,
+) -> None:
+    """Variants given after the board is made, or a board replaced, still count."""
+    fake, records = backend.fake, backend.records
+    made = fake.FakeBackend([fake.component("R1", uuid="u")])
+    assert not made.info().has_variants
+
+    made.variants = (records.VariantDefinition("A", "A"),)
+    assert made.info().has_variants and made.snapshot().info.has_variants
+
+    made.board = fake.board_info(token="t2")
+    assert made.info().has_variants
+
+    made.variants = ()
+    assert not made.info().has_variants

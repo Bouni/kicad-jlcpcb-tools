@@ -197,9 +197,9 @@ def variant_state(
         else held
         for name, held in default.fields.items()
     }
-    for name, text in overrides.items():
+    for name in sorted(overrides):
         if name not in fields:
-            fields[name] = FieldRecord(name, text, False)
+            fields[name] = FieldRecord(name, overrides[name], False)
     return ComponentState(
         fields,
         bool(dnp),

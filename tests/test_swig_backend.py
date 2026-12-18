@@ -183,6 +183,29 @@ def test_kicad_10_refuses_a_variant_list_it_cannot_read(
         backend.snapshot()
 
 
+def test_kicad_10_names_differing_by_more_than_case_are_separate_variants(
+    swig: SimpleNamespace,
+) -> None:
+    """KiCad lowers each character alone, so these four names are four variants."""
+    names = ["Straße", "STRASSE", "ΟΔΟΣ", "οδος"]
+    backend = swig.backend(editor(Board([Footprint()], variants=["< Default >", *names])))
+
+    assert [v.name for v in backend.snapshot().variants] == ["", *names]
+
+
+def test_kicad_10_lists_a_variants_own_fields_in_name_order(
+    swig: SimpleNamespace,
+) -> None:
+    """KiCad keeps a variant's fields by name; fields only it holds follow in that order."""
+    record = Variant({"Zeta": "z", "Alpha": "a"})
+    footprint = Footprint(variants={"A": record})
+    backend = swig.backend(editor(Board([footprint], variants=["< Default >", "A"])))
+
+    state = backend.snapshot().components[0].states["A"]
+
+    assert list(state.fields)[-2:] == ["Alpha", "Zeta"]
+
+
 @pytest.mark.parametrize("field", ["LCSC", "Value"])
 def test_kicad_10_checks_each_variant_field_against_its_own_lookup(
     swig: SimpleNamespace, field: str

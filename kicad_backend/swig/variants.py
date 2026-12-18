@@ -14,14 +14,23 @@ from .. import BackendError
 from ..records import ComponentState, VariantDefinition, variant_state
 
 
+def _kicad_case(name: str) -> str:
+    """Fold a variant name the way KiCad compares two, one character at a time.
+
+    KiCad holds "Straße" and "STRASSE", or a name ending in "Σ" and one
+    ending in "ς", as two variants; ``casefold`` would make each pair one.
+    """
+    return "".join(character.lower() for character in name)
+
+
 def read_definitions(board: Any) -> tuple[VariantDefinition, ...]:
     """Read the board's variants: Default (""), under KiCad's label for it, then each one.
 
     KiCad lists Default first, under a label it translates, then each
     variant by name with its description. Default is told apart by not being
     one of the board's variants, never by its label. A list KiCad gives
-    otherwise, or one naming a variant twice, ignoring case, raises
-    BackendError.
+    otherwise, or one naming a variant twice, ignoring case as KiCad does,
+    raises BackendError.
     """
     names = [str(name) for name in board.GetVariantNamesForUI()]
     if not names:
@@ -31,9 +40,9 @@ def read_definitions(board: Any) -> tuple[VariantDefinition, ...]:
     definitions = [VariantDefinition("", names[0])]
     seen: set[str] = set()
     for name in names[1:]:
-        if not name or name.casefold() in seen or not board.HasVariant(name):
+        if not name or _kicad_case(name) in seen or not board.HasVariant(name):
             raise BackendError(f"Invalid or duplicate variant definition: {name}")
-        seen.add(name.casefold())
+        seen.add(_kicad_case(name))
         description = str(board.GetVariantDescription(name))
         definitions.append(VariantDefinition(name, name, description))
     return tuple(definitions)

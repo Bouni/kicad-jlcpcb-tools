@@ -210,6 +210,11 @@ class Drawings:
         return BoardItem(self._items[index], self.casts)
 
 
+def _kicad_case(name: str) -> str:
+    """Fold a variant name as KiCad compares two: each character lowered alone."""
+    return "".join(character.lower() for character in name)
+
+
 class Variant:
     """A footprint's record for one design variant, as KiCad 10 keeps it."""
 
@@ -226,8 +231,8 @@ class Variant:
         self.exclude_from_pos = exclude_from_pos
 
     def GetFields(self) -> dict[str, str]:
-        """Return the overridden fields' texts by name."""
-        return dict(self.fields)
+        """Return the overridden fields' texts by name, in name order as KiCad keeps them."""
+        return dict(sorted(self.fields.items()))
 
 
 class Footprint:
@@ -357,12 +362,23 @@ class Footprint:
         self.modified = True
 
     def GetVariant(self, name: str) -> Optional[Variant]:  # noqa: UP045
-        """Return the footprint's record for a design variant, None without one."""
-        return self.variants.get(name)
+        """Return the footprint's record for a design variant, None without one.
+
+        KiCad finds a record whatever the case of the name.
+        """
+        wanted = _kicad_case(name)
+        return next(
+            (
+                record
+                for held, record in self.variants.items()
+                if _kicad_case(held) == wanted
+            ),
+            None,
+        )
 
     def GetFieldValueForVariant(self, name: str, field: str) -> str:
         """Return a field's text in a variant: the variant's own, else the footprint's."""
-        record = self.variants.get(name)
+        record = self.GetVariant(name)
         if record is not None and field in record.fields:
             return record.fields[field]
         held = [f for f in self.GetFields() if f.GetName() == field]
@@ -370,19 +386,19 @@ class Footprint:
 
     def GetDNPForVariant(self, name: str) -> bool:
         """Return DNP in a variant: its record's, else the footprint's."""
-        record = self.variants.get(name)
+        record = self.GetVariant(name)
         return record.dnp if record is not None else self.IsDNP()
 
     def GetExcludedFromBOMForVariant(self, name: str) -> bool:
         """Return the BOM exclusion in a variant: its record's, else the footprint's."""
-        record = self.variants.get(name)
+        record = self.GetVariant(name)
         return (
             record.exclude_from_bom if record is not None else bool(self.attributes & 8)
         )
 
     def GetExcludedFromPosFilesForVariant(self, name: str) -> bool:
         """Return the position-file exclusion in a variant, as for the BOM."""
-        record = self.variants.get(name)
+        record = self.GetVariant(name)
         return (
             record.exclude_from_pos if record is not None else bool(self.attributes & 4)
         )
@@ -423,8 +439,11 @@ class Board:
         return list(self.variants)
 
     def HasVariant(self, name: str) -> bool:
-        """Return whether the board has this design variant; Default is none."""
-        return name in self.variants[1:]
+        """Return whether the board has this design variant, whatever its case.
+
+        Default is none.
+        """
+        return _kicad_case(name) in {_kicad_case(held) for held in self.variants[1:]}
 
     def GetVariantDescription(self, name: str) -> str:
         """Return a variant's description."""
