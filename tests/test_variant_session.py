@@ -7,7 +7,13 @@ from typing import Any
 import pytest
 
 from .variant_data_support import _native_session, session_module
-from .variant_native_support import KICAD_FP_DNP, KICAD_FP_JUST_ADDED, Footprint, native
+from .variant_native_support import (
+    KICAD_FP_DNP,
+    KICAD_FP_JUST_ADDED,
+    Footprint,
+    backend_api,
+    native,
+)
 
 
 def test_assignment_requires_explicit_nonempty_single_variant_batch(
@@ -70,13 +76,14 @@ def test_failed_rollback_blocks_editing_generation_and_refresh(
                 ),
             )
         )
-    assert adapter.unreliable and not session.reliable
+    assert adapter.lock.reason == backend_api.BOARD_UNRESTORED
+    assert not session.reliable
     for action in (
         session.begin_generation,
         lambda: session.apply(()),
         session.refresh,
     ):
-        with pytest.raises(session_module.VariantSessionError):
+        with pytest.raises(backend_api.BoardChanged, match="could not be restored"):
             action()
 
 
@@ -101,16 +108,46 @@ def test_generation_blocks_mutations_and_detects_assembly_changes_not_timestamps
     assert session.begin_generation()[1] == "B"
 
 
-def test_save_as_invalidates_captured_assignment(
-    tmp_path: Path,
-) -> None:
+@pytest.mark.parametrize("change", ["save_as", "closed"])
+def test_save_as_invalidates_captured_assignment(tmp_path: Path, change: str) -> None:
+    """A board saved under another name, or none open, refuses the matrix for good."""
     _, session, _, _, board = _native_session(tmp_path)
     context = session.begin_assignment((session.snapshot.target("component-1", "A"),))
-    board.filename = tmp_path / "renamed.kicad_pcb"
-    with pytest.raises(session_module.VariantSessionError, match="replaced or saved"):
+    if change == "save_as":
+        board.filename = tmp_path / "renamed.kicad_pcb"
+    else:
+        session.get_board = lambda: None
+    with pytest.raises(session_module.VariantSessionError) as raised:
         session.accept_assignment(context)
+    assert str(raised.value) == backend_api.BOARD_REPLACED
     assert not session.reliable
     assert session._assignment is None
+    assert session.lock.reason == backend_api.BOARD_REPLACED
+    with pytest.raises(backend_api.BoardChanged, match="Reopen JLCPCB Tools"):
+        session.refresh()
+
+
+def test_a_lock_tripped_by_the_window_stops_the_matrix(tmp_path: Path) -> None:
+    """The lock is the window's too: once it trips, the matrix refuses the board.
+
+    A refresh cannot bring the projection back, and nothing is written.
+    """
+    _, session, _, _, board = _native_session(tmp_path)
+    edit = native.VariantEdit(
+        session.snapshot.target("component-1", "A"), (("lcsc", "C999"),)
+    )
+    session.lock.trip(backend_api.BOARD_UNREAD)
+
+    for action in (
+        session.refresh,
+        lambda: session.edits_needed((edit,)),
+        lambda: session.apply((edit,)),
+        session.begin_generation,
+    ):
+        with pytest.raises(backend_api.BoardChanged) as raised:
+            action()
+        assert str(raised.value) == backend_api.BOARD_UNREAD
+    assert not session.reliable and not board.modified
 
 
 def test_preflight_checks_raw_changes_without_mutating_native_state(

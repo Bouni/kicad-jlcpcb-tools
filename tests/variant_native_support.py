@@ -15,6 +15,7 @@ PACKAGE = "_variant_test"
 package = sys.modules.setdefault(PACKAGE, ModuleType(PACKAGE))
 package.__path__ = [str(Path(__file__).resolve().parents[1])]
 native = importlib.import_module(f"{PACKAGE}.variant.native")
+backend_api = importlib.import_module(f"{PACKAGE}.kicad_backend")
 
 # Verified against KiCad 10's native constants, independently of the adapter.
 KICAD_FP_DNP = 64

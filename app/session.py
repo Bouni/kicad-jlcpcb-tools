@@ -12,15 +12,7 @@ thread under KiCad.
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Optional, Protocol
 
-from ..kicad_backend import (
-    BOARD_REPLACED,
-    BOARD_UNRESTORED,
-    BoardBackend,
-    BoardChanged,
-    BoardSnapshot,
-    ComponentEdit,
-    EditRecoveryFailed,
-)
+from ..kicad_backend import BoardBackend, BoardLock, BoardSnapshot, ComponentEdit
 from ..lcsc import Lcsc
 from .assignments import Assignments, Outcome, TypedPart
 from .notify import Notice, Notifier
@@ -58,10 +50,9 @@ class PluginSession:
     """The board, the project's assignments and the catalog, behind plain calls.
 
     ``store`` is the project's parts store, None while project storage is
-    unavailable; ``settings`` are the plugin's settings. ``board_token``
-    names the board the session edits; without one, it is the first board
-    the session's own check sees. ``guard``, if given, checks the board in
-    the session's place: it must raise BoardChanged for another board.
+    unavailable; ``settings`` are the plugin's settings. ``guard``, if
+    given, checks the board further once the lock admits it: it raises
+    BoardChanged for a board the plugin refuses.
     """
 
     def __init__(
@@ -70,7 +61,6 @@ class PluginSession:
         notifier: Notifier,
         catalog: Catalog,
         *,
-        board_token: Optional[str] = None,  # noqa: UP045
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> None:
         self.backend = backend
@@ -79,53 +69,51 @@ class PluginSession:
         self.store: Optional[Any] = None  # noqa: UP045
         self.settings: dict[str, Any] = {}
         self.board: Optional[BoardSnapshot] = None  # noqa: UP045
-        self.board_token = board_token
-        self.reliable = True
-        # What the board check says once the session is not reliable: the
-        # reason it stopped on.
-        self.refusal = BOARD_UNRESTORED
         self.generating = False
         self._guard = guard
         self.assignments = Assignments(self)
         self.preferences = Preferences(self)
+
+    @property
+    def lock(self) -> BoardLock:
+        """The backend's board lock, which names the board the session edits.
+
+        It is the backend's own, so the session and the backend cannot hold
+        different locks: whichever trips it refuses the board for both.
+        """
+        return self.backend.lock
 
     # The board
 
     def check_board(self) -> None:
         """Raise BoardChanged unless the board is still the one this session edits.
 
-        After a board change, or a write that could not be undone or read
-        back, the session refuses the board until the plugin is reopened. It
-        gives the reason it stopped on before it looks at the board again,
-        since that stays true whatever the editor holds now: a board closed
-        since, or back again, would hide that an edit landed. A ``guard``
-        makes the rest of this check in its place.
+        The lock is asked first: once it is tripped, the board is refused
+        with the lock's reason before anything looks at it again. Then the
+        backend names the open board, which must be the lock's, and the
+        ``guard`` checks it further. A check that fails trips the lock, so
+        the board is refused until the plugin is reopened.
         """
-        if not self.reliable:
-            raise BoardChanged(self.refusal)
-        if self._guard is not None:
-            self._guard()
-            return
-        token = self.backend.info().board_token
-        if self.board_token is None:
-            self.board_token = token
-        if token != self.board_token:
-            raise BoardChanged(BOARD_REPLACED)
+        with self.lock.watch():
+            self.lock.check()
+            self.lock.admit(self.backend.info().board_token)
+            if self._guard is not None:
+                self._guard()
 
     def _hold(self, snapshot: BoardSnapshot) -> BoardSnapshot:
         """Hold a snapshot, refusing one of another board."""
-        if (
-            self.board_token is not None
-            and snapshot.info.board_token != self.board_token
-        ):
-            raise BoardChanged(BOARD_REPLACED)
+        self.lock.admit(snapshot.info.board_token)
         self.board = snapshot
         return snapshot
 
     def read_board(self) -> BoardSnapshot:
-        """Read the board again, after checking it, and hold the snapshot."""
-        self.check_board()
-        return self._hold(self.backend.snapshot())
+        """Read the board again, after checking it, and hold the snapshot.
+
+        A read that fails as the board check does trips the lock as it does.
+        """
+        with self.lock.watch():
+            self.check_board()
+            return self._hold(self.backend.snapshot())
 
     def held_board(self) -> BoardSnapshot:
         """Return the snapshot last read, once the board is checked.
@@ -139,10 +127,10 @@ class PluginSession:
     def read_for(self, action: str) -> Optional[BoardSnapshot]:  # noqa: UP045
         """Read the board for an operation, or report why it stops before writing.
 
-        None means the operation stops; a notice says why. A board that was
-        closed or replaced is reported as ``report`` reports it. Any other
-        failed read names ``action`` and says nothing was changed, unlike a
-        batch written and then not read again, which ``apply`` reports.
+        None means the operation stops; a notice says why, as ``report``
+        gives it. A failed read that leaves the lock as it was names
+        ``action`` and says nothing was changed, unlike a batch written and
+        then not read again, which ``apply`` reports.
         """
         try:
             return self.read_board()
@@ -167,9 +155,7 @@ class PluginSession:
         nothing is not written, since KiCad marks the board modified for
         every write it wraps. ``recheck``, if given, runs once a write is
         known to be needed, and stops it by raising. Problems are reported
-        to the notifier, worded by ``label``. A board error, or a write that
-        could not be undone or read back, stops the session with that error
-        as its refusal.
+        as ``report`` reports them, worded by ``label``.
         """
         try:
             self.check_board()
@@ -180,25 +166,20 @@ class PluginSession:
             if recheck is not None:
                 recheck()
             self._hold(self.backend.apply(label, edits))
-        except (BoardChanged, EditRecoveryFailed) as error:
-            self.reliable = False
-            self.refusal = str(error)
-            self.notifier.notice(Notice(str(error), error, blocking=True))
-            return False
         except Exception as error:
-            self.notifier.notice(Notice(f"Unable to {label}: {error}", error))
+            self.report(error, f"Unable to {label}: {error}")
             return False
         return True
 
     def report(self, error: BaseException, text: str = "") -> None:
         """Tell the view about the error an operation stopped on.
 
-        A board that was closed or replaced gives a blocking notice, and the
-        board check goes on refusing any other board. Unlike a failed write
-        in ``apply``, a read leaves the board as it was, so the session stays
-        reliable. Any other error is shown with ``text``.
+        An error after which the board is not trusted gives a blocking
+        notice in its own words and trips the lock (see ``BoardLock.note``),
+        so the board is refused until the plugin is reopened. Any other error
+        is shown with ``text``.
         """
-        if isinstance(error, BoardChanged):
+        if self.lock.note(error):
             self.notifier.notice(Notice(str(error), error, blocking=True))
         else:
             self.notifier.notice(Notice(text or str(error), error))

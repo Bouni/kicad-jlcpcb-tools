@@ -133,7 +133,9 @@ def test_init_store_recovers_legacy_before_preferences_and_initial_rows(
         batches.append(dict(footprint.fields))
         change()
 
-    window.session.backend = mainwindow.SwigBackend(window.pcbnew, commit=transaction)
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, commit=transaction, lock=window.session.lock
+    )
     window.init_store()
 
     assert "LCSC" in footprint.fields, window.logger.warning.call_args_list
@@ -264,7 +266,9 @@ def test_a_footprint_changed_as_kicads_undo_step_opens_is_not_overwritten(
         footprint.SetField("LCSC", "C456")
         apply()
 
-    window.session.backend = mainwindow.SwigBackend(window.pcbnew, commit=transaction)
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, commit=transaction, lock=window.session.lock
+    )
     window.init_store()
 
     assert window.store.get_part("R1")["lcsc"] == "C456"
@@ -357,7 +361,9 @@ def test_same_assignment_and_repeated_clear_do_not_enter_native_host_action(
     footprint = LinkedFootprint(lcsc="C123")
     window = make_window(footprints=[footprint])
     host = MagicMock(side_effect=lambda change: change())
-    window.session.backend = mainwindow.SwigBackend(window.pcbnew, commit=host)
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, commit=host, lock=window.session.lock
+    )
 
     assert window._apply_lcsc_assignments({"R1": "C123"}) == ["R1"]
     host.assert_not_called()
@@ -419,7 +425,7 @@ def test_variant_retry_restores_cache_before_retrying_failed_migration(
     cache = window.store
     controller = SimpleNamespace(
         cache=cache,
-        session=SimpleNamespace(_check_board=lambda: None, reliable=True),
+        session=SimpleNamespace(_check_board=window.session.lock.check, reliable=True),
         refresh=MagicMock(side_effect=lambda: footprint.field.text),
         _update_enabled=MagicMock(),
     )
@@ -506,7 +512,7 @@ def test_failed_migration_recovery_disables_native_edits_and_retains_source(
 
     window.init_store()
 
-    assert not window.session.reliable and window._project_storage_unavailable
+    assert window.session.lock.tripped and window._project_storage_unavailable
     assert window.store is None and window.test_rows == {}
     assert window._legacy_migration_failed
     with closing(sqlite3.connect(database)) as connection:
@@ -542,7 +548,7 @@ def test_a_refused_recovery_write_holds_its_footprints_back_from_preferences(
     window.init_store()
 
     assert refused == ["C123"] and footprint.fields == {}
-    assert window._legacy_migration_failed and window.session.reliable
+    assert window._legacy_migration_failed and not window.session.lock.tripped
     assert footprint.m_Uuid.AsString() in window._legacy_migration_blocked_ids
     assert not window._project_storage_unavailable
 
@@ -606,7 +612,7 @@ def test_initialisation_stops_once_recovery_leaves_the_board_unreliable(
     )
     controller = SimpleNamespace(
         cache=window.store,
-        session=SimpleNamespace(_check_board=lambda: None, reliable=True),
+        session=SimpleNamespace(_check_board=window.session.lock.check, reliable=True),
         refresh=MagicMock(),
         _update_enabled=MagicMock(),
     )
@@ -617,12 +623,49 @@ def test_initialisation_stops_once_recovery_leaves_the_board_unreliable(
 
     window.init_store()
 
-    assert not window.session.reliable
+    assert window.session.lock.tripped
     assert window._project_storage_unavailable and window.store is None
     window._maybe_show_schematic_storage_notice.assert_not_called()
     window._initialize_catalog_parts.assert_not_called()
     controller.refresh.assert_not_called()
     # An open matrix is told, so it turns its controls off.
+    assert controller._update_enabled.call_count == (mode == "variant")
+
+
+@pytest.mark.parametrize("mode", ["plain", "variant"])
+def test_a_board_refused_while_recovery_reads_it_makes_assignments_unavailable(
+    make_window: Callable[..., Any],
+    mainwindow: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    """Recovery keeps its own failures to the log, but not the board's refusal."""
+    footprint = LinkedFootprint(fields={})
+    window = make_window(footprints=[footprint])
+    seed(window)
+    gone = mainwindow.BoardChanged("The PCB editor no longer has an open board")
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, lock=window.session.lock
+    )
+    monkeypatch.setattr(window.session.backend, "snapshot", MagicMock(side_effect=gone))
+    controller = SimpleNamespace(
+        cache=window.store,
+        session=SimpleNamespace(_check_board=window.session.lock.check, reliable=True),
+        refresh=MagicMock(),
+        _update_enabled=MagicMock(),
+    )
+    if mode == "variant":
+        window._variant_mode = True
+        window._variant_controller = controller
+    window._initialize_catalog_parts = MagicMock()
+
+    window.init_store()
+
+    assert footprint.fields == {}
+    assert window.session.lock.reason == str(gone)
+    assert window._project_storage_unavailable and window.store is None
+    window._initialize_catalog_parts.assert_not_called()
+    controller.refresh.assert_not_called()
     assert controller._update_enabled.call_count == (mode == "variant")
 
 
@@ -649,11 +692,11 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
         monkeypatch.setattr(board, "GetFootprints", unreadable)
 
     window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=run_then_fail_reads
+        window.pcbnew, commit=run_then_fail_reads, lock=window.session.lock
     )
     controller = SimpleNamespace(
         cache=window.store,
-        session=SimpleNamespace(_check_board=lambda: None, reliable=True),
+        session=SimpleNamespace(_check_board=window.session.lock.check, reliable=True),
         refresh=MagicMock(),
         _update_enabled=MagicMock(),
     )
@@ -663,7 +706,7 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
     window.init_store()
 
     assert footprint.field.text == "C123"
-    assert not window.session.reliable
+    assert window.session.lock.tripped
     assert window._project_storage_unavailable and window.store is None
     controller.refresh.assert_not_called()
     controller._update_enabled.assert_called_once_with()
@@ -799,8 +842,10 @@ def test_native_disk_parser_keeps_unsaved_override_out_of_archive_proof(
     # The window now edits a board of the running KiCad, so it speaks its dialect.
     window.pcbnew.GetBoard = lambda: board
     window.pcbnew.GetMajorMinorVersion = pcbnew.GetMajorMinorVersion
-    window.session.backend = mainwindow.SwigBackend(window.pcbnew)
-    window.session.board_token = mainwindow.board_identity(board)
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, lock=window.session.lock
+    )
+    window.session.lock.board_token = mainwindow.board_identity(board)
     cached_loader = MagicMock(return_value=board)
     window.pcbnew.LoadBoard = cached_loader
     monkeypatch.setattr(mainwindow, "kicad_pcbnew", pcbnew)

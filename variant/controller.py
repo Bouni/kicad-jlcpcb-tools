@@ -50,7 +50,9 @@ class VariantMainController:
         self.dialog = dialog
         self.cache = cache
         self.session = VariantSession(
-            VariantNativeAdapter(dialog.pcbnew.GetBoard(), cache.board_id),
+            VariantNativeAdapter(
+                dialog.pcbnew.GetBoard(), cache.board_id, lock=dialog.session.lock
+            ),
             cache,
             dialog.pcbnew.GetBoard,
         )
@@ -94,7 +96,7 @@ class VariantMainController:
             10,
         )
         refresh_button = wx.Button(self.panel, label="Refresh")
-        refresh_button.Bind(wx.EVT_BUTTON, lambda event: self.refresh())
+        refresh_button.Bind(wx.EVT_BUTTON, lambda event: self.refresh(asked=True))
         tools.Add(refresh_button, 0, wx.RIGHT, 5)
         layout.Add(tools, 0, wx.EXPAND | wx.BOTTOM, 5)
         self.view = VariantMatrixView(
@@ -193,12 +195,12 @@ class VariantMainController:
     def _ready(self) -> bool:
         """Whether the matrix may change anything now.
 
-        The window's session counts too: once it refuses the board, a refresh
-        that reads the board again must not bring the controls back.
+        The board's lock is shared with the window: once either trips it, a
+        refresh that reads the board again must not bring the controls back.
         """
         return (
-            self.session.reliable
-            and self.dialog.session.reliable
+            not self.session.lock.tripped
+            and self.session.reliable
             and not self.session.generating
         )
 
@@ -215,6 +217,21 @@ class VariantMainController:
         self.dialog.right_toolbar.EnableTool(14, not self.session.generating)
         self._on_target(self.view.selected_target)
 
+    def _stopped_for_refused_board(self) -> bool:
+        """Turn the matrix off once the board's lock is tripped; say whether it was.
+
+        Whoever tripped the lock has said why, so the timer, supplier facts
+        and the refreshes the matrix runs for itself stay quiet; an action the
+        user takes, Refresh included, still says why it was refused.
+        """
+        if not self.session.lock.tripped:
+            return False
+        self.session.reliable = False
+        if getattr(self, "timer", None) is not None:
+            self.timer.Stop()
+        self._update_enabled()
+        return True
+
     def catalog_changed(self) -> None:
         """Consume the parent's catalog publication without replacing its provider."""
         if not self.session.generating:
@@ -224,9 +241,15 @@ class VariantMainController:
             # end_generation refreshes after releasing the captured native source.
             self._update_enabled()
 
-    def refresh(self) -> None:
-        """Reread live native data before publishing a complete matrix."""
+    def refresh(self, *, asked: bool = False) -> None:
+        """Reread live native data before publishing a complete matrix.
+
+        ``asked`` is True when the user pressed Refresh, the one refresh that
+        says why a board refused elsewhere stays refused.
+        """
         if self.closed or self._refreshing or self.session.generating:
+            return
+        if not asked and self._stopped_for_refused_board():
             return
         self._refreshing = True
         try:
@@ -251,9 +274,11 @@ class VariantMainController:
             or getattr(self.dialog, "_saving_on_close", False)
         ):
             return
+        if self._stopped_for_refused_board():
+            return
+        reliable = self.session.reliable
         try:
             previous = self.session.snapshot.source_token
-            reliable = self.session.reliable
             latest = self.session.refresh()
             if not reliable or latest.source_token != previous:
                 self.render()
@@ -457,16 +482,25 @@ class VariantMainController:
         self.dialog.right_toolbar.EnableTool(8, enabled)
 
     def _on_selection_changed(self, component_ids: tuple[str, ...]) -> None:
-        """Mirror completed matrix selection onto live physical PCB footprints."""
+        """Mirror completed matrix selection onto live physical PCB footprints.
+
+        The board is checked as for an edit: one the lock refuses keeps its
+        selection, and another board, or none, trips the lock and says why.
+        """
         if self.closed:
             return
         self._on_target(self.view.selected_target)
         self.dialog.update_selection_count(len(component_ids))
+        if self.session.lock.tripped:
+            return
+        try:
+            self.session._check_board()
+        except Exception as error:
+            self._error(error)
+            return
         pcbnew = self.dialog.pcbnew
         try:
             board = pcbnew.GetBoard()
-            if not self.session.adapter.is_current_board(board):
-                return
             footprints = tuple(board.GetFootprints())
             wanted = set(component_ids)
             targets = [fp for fp in footprints if str(fp.m_Uuid.AsString()) in wanted]
@@ -636,7 +670,11 @@ class VariantMainController:
             self._queue_render()
 
     def _enriched(self, lcsc: str, metadata: dict[str, Any]) -> None:
-        if self.closed or not self.session.reliable:
+        if (
+            self.closed
+            or not self.session.reliable
+            or self._stopped_for_refused_board()
+        ):
             return
         try:
             self.session._check_board()

@@ -174,7 +174,9 @@ def test_assignment_runs_in_native_action_before_publishing_model_and_preference
         window.library.save_part_preferences.assert_not_called()
         calls.append("end")
 
-    window.session.backend = mainwindow.SwigBackend(window.pcbnew, commit=commit)
+    window.session.backend = mainwindow.SwigBackend(
+        window.pcbnew, commit=commit, lock=window.session.lock
+    )
     window.assign_parts(
         SimpleNamespace(references=["R1"], lcsc="C200", type="Basic", stock=27)
     )

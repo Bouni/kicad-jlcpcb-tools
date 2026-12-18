@@ -19,6 +19,7 @@ from .variant_native_support import (
     Board,
     Footprint,
     Variant,
+    backend_api,
     native as native_module,
 )
 
@@ -302,10 +303,10 @@ def test_apply_revalidates_source_after_successful_preflight(native: Any) -> Non
     assert not board.modified
 
 
-def test_preflight_rejects_unreliable_adapter_even_for_empty_batch(native: Any) -> None:
+def test_preflight_rejects_a_tripped_lock_even_for_empty_batch(native: Any) -> None:
     _, adapter = native
-    adapter.unreliable = True
-    with pytest.raises(NativeVariantError, match="rollback failed"):
+    adapter.lock.trip(backend_api.BOARD_UNRESTORED)
+    with pytest.raises(backend_api.BoardChanged, match="could not be restored"):
         adapter.edits_needed(())
 
 
@@ -487,7 +488,7 @@ def test_raw_native_write_cannot_succeed_with_unchanged_effective_flag(
     assert fp.GetAttributes() == 0
     assert not fp.variants
     assert adapter.snapshot().source_token == before.source_token
-    assert adapter.unreliable is False
+    assert not adapter.lock.tripped
 
 
 # Disposable native boards exercise serialization, not a running PCB Editor.
@@ -692,7 +693,7 @@ def test_effective_text_readback_failure_restores_native_override(
         adapter.apply_edits((update,))
     fp.GetFieldValueForVariant = original
     assert adapter.snapshot().components == before.components
-    assert not adapter.unreliable
+    assert not adapter.lock.tripped
 
 
 def test_snapshot_reads_physical_fields_and_pads_once_per_footprint(

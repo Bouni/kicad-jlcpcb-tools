@@ -261,7 +261,11 @@ def test_a_failed_write_is_undone(
 def test_a_write_that_cannot_be_undone_stops_further_edits(
     board: MakeBoard, backend_modules: SimpleNamespace
 ) -> None:
-    """Once a failed write could not be put back, the backend refuses every edit."""
+    """Once a failed write could not be put back, the backend refuses every edit.
+
+    It trips the board's lock, and every later edit is refused with the
+    lock's reason, the recovery failure's own words.
+    """
     api = backend_modules.api
     made = board([Part("R1"), Part("R2")])
     backend = made.backend
@@ -276,14 +280,58 @@ def test_a_write_that_cannot_be_undone_stops_further_edits(
                 _edit(api, r2, set_fields=(("LCSC", "C2"),)),
             ],
         )
+    assert backend.lock.reason == api.EDIT_RECOVERY_FAILED
     current = backend.snapshot().get(r1.key)
     assert current.default.fields.get("LCSC") is None
-    with pytest.raises(api.EditRecoveryFailed):
+    with pytest.raises(api.BoardChanged, match="recovery failed"):
         backend.edits_needed([_edit(api, current, flags=(("exclude_from_bom", True),))])
-    with pytest.raises(api.EditRecoveryFailed):
+    with pytest.raises(api.BoardChanged, match="recovery failed"):
         backend.apply(
             "again", [_edit(api, current, flags=(("exclude_from_bom", True),))]
         )
+
+
+def test_a_refused_board_is_refused_before_its_batch_is_checked(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """Once the board's lock is tripped, any batch gets the lock's reason.
+
+    That includes a batch no backend may write.
+    """
+    api = backend_modules.api
+    backend = board([Part("R1")]).backend
+    (r1,) = backend.snapshot().components
+    twice = [
+        _edit(api, r1, set_fields=(("LCSC", "C1"),)),
+        _edit(api, r1, flags=(("exclude_from_bom", True),)),
+    ]
+    backend.lock.trip(api.BOARD_UNREAD)
+
+    for call in (backend.edits_needed, partial(backend.apply, "assign")):
+        with pytest.raises(api.BoardChanged) as raised:
+            call(twice)
+        assert str(raised.value) == api.BOARD_UNREAD
+
+
+@pytest.mark.parametrize("method", ["edits_needed", "apply"])
+def test_an_edit_that_finds_the_board_closed_trips_the_lock(
+    board: MakeBoard, backend_modules: SimpleNamespace, method: str
+) -> None:
+    """An edit refused for want of the board keeps refusing, with that reason."""
+    api = backend_modules.api
+    made = board([Part("R1")])
+    backend = made.backend
+    (r1,) = backend.snapshot().components
+    batch = [_edit(api, r1, set_fields=(("LCSC", "C1"),))]
+    made.close()
+    call = {
+        "edits_needed": backend.edits_needed,
+        "apply": partial(backend.apply, "assign"),
+    }[method]
+
+    with pytest.raises(api.BoardChanged) as raised:
+        call(batch)
+    assert backend.lock.reason == str(raised.value)
 
 
 def test_a_footprint_gone_from_the_board_is_stale(

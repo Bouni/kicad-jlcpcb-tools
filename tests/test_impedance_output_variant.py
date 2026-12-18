@@ -162,21 +162,28 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     parent = harness.parent
     parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
     parent._variant_mode = True
-    parent.session = SimpleNamespace(
-        board_token=runtime.board_identity(state.live),
-        reliable=True,
-        refusal="The session refuses this board.",
+    lock = runtime.BoardLock(runtime.board_identity(state.live))
+    parent.session = runtime.PluginSession(
+        SimpleNamespace(
+            info=lambda: SimpleNamespace(
+                board_token=runtime.board_identity(parent.pcbnew.GetBoard())
+            ),
+            lock=lock,
+        ),
+        parent,
+        None,
     )
     if failure == "replaced":
         prior_board = SimpleNamespace(GetFileName=state.live.GetFileName)
-        parent.session.board_token = runtime.board_identity(prior_board)
+        lock.board_token = runtime.board_identity(prior_board)
     else:
-        parent.session.reliable = False
+        lock.trip("The session refuses this board.")
 
     controls.on_configure(None)
 
+    backend_api = importlib.import_module(f"{runtime.__package__}.kicad_backend")
     assert harness.errors == [
-        runtime.BOARD_REPLACED
+        backend_api.BOARD_REPLACED
         if failure == "replaced"
         else "The session refuses this board."
     ]

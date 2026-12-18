@@ -159,8 +159,10 @@ def make_window(mainwindow: types.ModuleType, tmp_path: Path) -> Callable[..., A
             filename.write_text("(kicad_pcb)\n", encoding="utf-8")
             board.filename = str(filename)
         window.pcbnew = swig_doubles.editor(board)
-        window.session.backend = mainwindow.SwigBackend(window.pcbnew)
-        window.session.board_token = mainwindow.board_identity(board)
+        window.session.backend = mainwindow.SwigBackend(
+            window.pcbnew, lock=window.session.lock
+        )
+        window.session.lock.board_token = mainwindow.board_identity(board)
         window._refreshing_board = False
         window.logger = MagicMock()
         library = window.library = object.__new__(mainwindow.Library)

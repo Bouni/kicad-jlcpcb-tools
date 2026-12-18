@@ -93,7 +93,7 @@ def _make_window(
         _project_storage_unavailable=False,
         _catalog_get_part_details=MagicMock(return_value={}),
         _legacy_board=MagicMock(return_value=SimpleNamespace()),
-        session=SimpleNamespace(board_token=None, reliable=True, generating=False),
+        session=SimpleNamespace(check_board=lambda: None, generating=False),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),
         settings=settings,
@@ -157,6 +157,17 @@ def _warning_text(logger: MagicMock) -> str:
         message, *args = logged.args
         messages.append(message % tuple(args) if args else message)
     return "\n".join(messages)
+
+
+def _review_window(
+    mainwindow: ModuleType,
+    empty_pours: list[str],
+    fill_zones: Optional[bool] = None,  # noqa: UP045
+) -> tuple[SimpleNamespace, list[str]]:
+    """Build the window with its real board check, over its pcbnew's board."""
+    window, steps = _make_window(mainwindow, empty_pours, fill_zones)
+    window._legacy_board = MethodType(mainwindow.JLCPCBTools._legacy_board, window)
+    return window, steps
 
 
 def test_no_empty_zones_generates_without_a_pane(
@@ -249,6 +260,30 @@ def test_generate_anyway_logs_all_zones_and_uses_refill_aware_wording(
     window.fabrication.generate_geber.assert_called_once_with(None)
 
 
+def test_review_fills_no_zones_on_a_board_the_plugin_refuses(
+    mainwindow_module: Any,
+) -> None:
+    """Configure refills nothing once the board is refused, even with its name back.
+
+    The matrix refusing a Save As trips the board's lock; restoring the
+    filename satisfies the impedance window's own filename check, but not
+    the lock.
+    """
+    mainwindow, _wx = mainwindow_module
+    window, steps = _review_window(mainwindow, [])
+    lock = mainwindow.BoardLock()
+    lock.trip("The PCB was saved under another name.")
+    window.session = SimpleNamespace(check_board=lock.check, generating=False)
+
+    with pytest.raises(mainwindow.BoardChanged, match="saved under another name"):
+        window.prepare_copper_zones()
+
+    window.fabrication.fill_zone_regions.assert_not_called()
+    window.pcbnew.GetBoard.assert_not_called()
+    assert steps == []
+    window.reset_gauge.assert_called_once_with()
+
+
 @pytest.mark.parametrize("result_name", ["ID_CANCEL", "unexpected"])
 def test_anything_but_generate_anyway_stops_export(
     mainwindow_module: tuple[ModuleType, Any],
@@ -322,7 +357,7 @@ def test_review_preparation_reuses_fill_without_generating_outputs(
 ) -> None:
     """Review runs the existing operation on the active board, not export work."""
     mainwindow, wx = mainwindow_module
-    window, steps = _make_window(mainwindow, [], fill_zones=fill_zones)
+    window, steps = _review_window(mainwindow, [], fill_zones=fill_zones)
 
     assert window.prepare_copper_zones() is True
 
@@ -354,7 +389,7 @@ def test_standalone_review_prepares_the_active_board(
 ) -> None:
     """Standalone review uses current editor copper, independent of retained exports."""
     mainwindow, _wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, [])
+    window, _steps = _review_window(mainwindow, [])
     active_board = window.pcbnew.GetBoard.return_value
     window.fabrication.board = object()
     assert active_board is not window.fabrication.board
@@ -371,7 +406,7 @@ def test_review_empty_zone_warning_is_explicit_and_fails_closed(
     """Only Continue Anyway proceeds with missing copper in review previews."""
     mainwindow, wx = mainwindow_module
     result = 999 if result_name == "unexpected" else getattr(wx, result_name)
-    window, _steps = _make_window(mainwindow, ["GND on F.Cu", "VCC on In1.Cu"])
+    window, _steps = _review_window(mainwindow, ["GND on F.Cu", "VCC on In1.Cu"])
     dialog = _set_dialog_result(mainwindow, result)
 
     assert window.prepare_copper_zones() is (result == wx.ID_YES)
@@ -394,7 +429,7 @@ def test_review_warning_errors_propagate_and_destroy_dialog(
 ) -> None:
     """The caller handles errors, while shared preparation owns dialog cleanup."""
     mainwindow, wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, ["GND on F.Cu"])
+    window, _steps = _review_window(mainwindow, ["GND on F.Cu"])
     dialog = _set_dialog_result(mainwindow, wx.ID_YES)
     getattr(dialog, failing_method).side_effect = RuntimeError("dialog failed")
 
@@ -410,7 +445,7 @@ def test_review_fill_error_propagates_without_showing_empty_zone_warning(
 ) -> None:
     """A failed fill cannot be converted into permission to review stale copper."""
     mainwindow, wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, [])
+    window, _steps = _review_window(mainwindow, [])
     window.fabrication.fill_zone_regions.side_effect = RuntimeError("fill failed")
 
     with pytest.raises(RuntimeError, match="fill failed"):
@@ -426,7 +461,7 @@ def test_review_preserves_distinct_locations_and_refreshes_when_reopened(
 ) -> None:
     """Same-net zones stay selectable, and reopening uses the latest fill result."""
     mainwindow, wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, [])
+    window, _steps = _review_window(mainwindow, [])
     first = EmptyCopperZone(
         "left", "VIN", 0, "F.Cu", (((0, 0), (1000000, 0), (0, 1000000)),)
     )
@@ -459,7 +494,7 @@ def test_visual_warning_construction_failure_restores_gauge(
 ) -> None:
     """An unavailable dialog cannot silently authorize reviewing missing copper."""
     mainwindow, wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, ["VIN on F.Cu"])
+    window, _steps = _review_window(mainwindow, ["VIN on F.Cu"])
     mainwindow.EmptyCopperZonesDialog.side_effect = RuntimeError("dialog failed")
 
     with pytest.raises(RuntimeError, match="dialog failed"):
@@ -516,7 +551,7 @@ def test_configure_completed_teardrop_is_logged_without_empty_zone_modal(
 ) -> None:
     """A completed empty teardrop reaches the log through real copper preparation."""
     mainwindow, wx = mainwindow_module
-    window, steps = _make_window(mainwindow, [], fill_zones=refill)
+    window, steps = _review_window(mainwindow, [], fill_zones=refill)
     zone = _empty_zone_with_native_flags(zone_harness, "VEXT", teardrop=True)
     _use_real_copper_preparation(window, zone_harness, [zone])
     _set_dialog_result(mainwindow, wx.ID_CANCEL)
@@ -591,7 +626,7 @@ def test_mixed_teardrop_policy_keeps_ordinary_stale_and_unknown_findings(
 ) -> None:
     """Only the completed generated item leaves the existing missing-copper UI."""
     mainwindow, wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, [], fill_zones=False)
+    window, _steps = _review_window(mainwindow, [], fill_zones=False)
     completed = _empty_zone_with_native_flags(zone_harness, "VEXT", teardrop=True)
     ordinary = _empty_zone_with_native_flags(zone_harness, "GND", teardrop=False)
     stale = _empty_zone_with_native_flags(zone_harness, "STALE", teardrop=True)
@@ -643,7 +678,7 @@ def test_teardrop_reopening_rechecks_native_flags_without_remembering_dismissals
 ) -> None:
     """A current, stale, current transition restores and then removes the warning."""
     mainwindow, wx = mainwindow_module
-    window, _steps = _make_window(mainwindow, [], fill_zones=False)
+    window, _steps = _review_window(mainwindow, [], fill_zones=False)
     zone = _empty_zone_with_native_flags(zone_harness, "VEXT", teardrop=True)
     _use_real_copper_preparation(window, zone_harness, [zone])
     _set_dialog_result(mainwindow, wx.ID_CANCEL)

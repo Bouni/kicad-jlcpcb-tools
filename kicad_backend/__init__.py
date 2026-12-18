@@ -3,13 +3,16 @@
 Shared code reads the board through ``BoardBackend`` and sees only the
 immutable records in ``records``; ``fake`` holds a board in memory for
 tests. The ``swig`` package implements the interface over KiCad's SWIG
-bindings, and writes edits inside KiCad's undo step. Other code still works
-on SWIG objects, among them fabrication, DRC, the variant adapter and the
-editor's selection, until later changes move it behind the interface.
+bindings, and writes edits inside KiCad's undo step. ``BoardLock`` says
+whether the board may still be trusted, for every reader and editor of
+it. Other code still works on SWIG objects, among them fabrication, DRC,
+the variant adapter and the editor's selection, until later changes move
+it behind the interface.
 """
 
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import Optional, Protocol
 
 from .records import (
     BoardInfo,
@@ -40,9 +43,9 @@ class BoardUnread(BoardChanged):
 
     What the caller read before the write no longer shows the board, and an
     edit worked out from it could undo the write, so the board is refused as
-    if it had changed. The backend refuses every later edit, as it does once
-    a failed write could not be undone, so an editor holding a read of its
-    own, such as the variant matrix, cannot write from it either.
+    if it had changed. The backend trips its board lock, so an editor holding
+    a read of its own, such as the variant matrix, cannot write from it
+    either.
     """
 
 
@@ -61,10 +64,10 @@ class EditRejected(BackendError):
 
 
 class EditRecoveryFailed(BackendError):
-    """A failed write could not be undone; the backend refuses further edits.
+    """A failed write could not be undone; the backend trips its board lock.
 
-    The board may hold part of the batch. Only reopening the board, after
-    inspecting it, clears this.
+    The board may hold part of the batch. Only reopening the plugin, after
+    inspecting the board, clears this.
     """
 
 
@@ -90,8 +93,89 @@ BOARD_UNREAD = (
 )
 
 
+class BoardLock:
+    """Whether the plugin may still trust the board it was opened for, and why not.
+
+    One lock is shared by everything that reads or edits that board: the
+    backend, the plugin's session and the variant matrix. Whichever first
+    learns the board can no longer be trusted trips it: a write that could
+    not be undone or read back, another board or none in the editor, or a
+    board the plugin refuses. From then on every check refuses the board with
+    that first reason, whatever the editor holds by then, since a board
+    closed since, or back again, would hide that an edit landed. Only
+    reopening the plugin, which makes a new lock, clears it.
+
+    ``board_token`` names the board; a lock made without one is for the
+    first board it admits.
+    """
+
+    def __init__(self, board_token: Optional[str] = None) -> None:  # noqa: UP045
+        self.board_token = board_token
+        self._reason: Optional[str] = None  # noqa: UP045
+
+    @property
+    def reason(self) -> Optional[str]:  # noqa: UP045
+        """Return why the board is refused, or None while the lock is not tripped."""
+        return self._reason
+
+    @property
+    def tripped(self) -> bool:
+        """Return whether the board is refused until the plugin is reopened."""
+        return self._reason is not None
+
+    def trip(self, reason: str) -> None:
+        """Refuse the board from now on; the first reason given is kept."""
+        if self._reason is None:
+            self._reason = reason
+
+    def check(self) -> None:
+        """Raise BoardChanged with the reason the lock was tripped for, if it was."""
+        if self._reason is not None:
+            raise BoardChanged(self._reason)
+
+    def admit(self, board_token: str) -> None:
+        """Check the lock, then that ``board_token`` names its board.
+
+        Another board trips the lock.
+        """
+        self.check()
+        if self.board_token is None:
+            self.board_token = board_token
+        if board_token != self.board_token:
+            self.trip(BOARD_REPLACED)
+            self.check()
+
+    def note(self, error: BaseException) -> bool:
+        """Trip the lock on an error after which the board is not trusted.
+
+        Those are BoardChanged, BoardUnread among them, and
+        EditRecoveryFailed; the lock keeps the error's words, unless it was
+        tripped already. Return whether the error was one of them.
+        """
+        if not isinstance(error, (BoardChanged, EditRecoveryFailed)):
+            return False
+        self.trip(str(error))
+        return True
+
+    @contextmanager
+    def watch(self) -> Iterator[None]:
+        """Note any error raised in the block, then let it go on."""
+        try:
+            yield
+        except Exception as error:
+            self.note(error)
+            raise
+
+
 class BoardBackend(Protocol):
-    """The board operations shared code may use."""
+    """The board operations shared code may use.
+
+    ``lock`` is the board's lock. The backend trips it as ``apply`` says,
+    and the plugin's session uses this same lock, so the two always refuse
+    the board together.
+    """
+
+    lock: BoardLock
 
     def info(self) -> BoardInfo:
         """Identify the open board without reading its footprints.
@@ -126,7 +210,10 @@ class BoardBackend(Protocol):
         nothing written, EditRecoveryFailed when a failed write could not be
         undone, and BoardUnread when the write was kept but the board could
         not be read again, which includes finding another board, or none, in
-        its place: the batch landed all the same.
+        its place: the batch landed all the same. Those two, and any
+        BoardChanged this or ``edits_needed`` raises, trip the backend's
+        ``BoardLock``; from then on both raise BoardChanged with the lock's
+        reason.
         """
         ...
 
@@ -141,6 +228,7 @@ __all__ = [
     "BoardBackend",
     "BoardChanged",
     "BoardInfo",
+    "BoardLock",
     "BoardSnapshot",
     "BoardUnread",
     "ComponentEdit",

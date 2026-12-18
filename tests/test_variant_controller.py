@@ -77,6 +77,7 @@ def test_once_the_window_refuses_the_board_the_next_toggle_opens_no_undo_step(
 
     The window refuses it once a legacy recovery's write is kept but the board
     can't be read again, and the matrix still holds its read from before.
+    The refused toggle says why; the timer's next tick doesn't say it again.
     """
 
     def check(ui: Any) -> None:
@@ -94,12 +95,43 @@ def test_once_the_window_refuses_the_board_the_next_toggle_opens_no_undo_step(
             c.toggle(("bom",))
             assert steps == [True]
             assert not _state(ui, "A").bom
-            ui.dialog.session.reliable = False
-            ui.dialog.session.refusal = "The window refuses this board."
+            ui.dialog.session.lock.trip("The window refuses this board.")
             c.toggle(("bom",))
+        c._on_timer(None)
         assert steps == [True]
         assert not _state(ui, "A").bom
         assert ui.messages == ["The window refuses this board."]
+        assert not c.session.reliable and not c.timer.IsRunning()
+
+    window_ui.run(check)
+
+
+@pytest.mark.parametrize(
+    "callback", ["timer", "supplier facts", "catalog", "own refresh"]
+)
+def test_a_board_refused_elsewhere_turns_the_matrix_off_without_a_second_notice(
+    window_ui: Any, callback: str
+) -> None:
+    """The window says why it refused the board; the matrix only turns off.
+
+    Neither its timer, supplier facts arriving, a catalog change, nor a
+    refresh it runs for itself, as after generating, says it again.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        _choose_output(ui, "B")
+        _assert_editing(ui, True)
+        ui.dialog.session.lock.trip("The window refuses this board.")
+        {
+            "timer": lambda: c._on_timer(None),
+            "supplier facts": lambda: c._enriched("C1", {}),
+            "catalog": c.catalog_changed,
+            "own refresh": c.refresh,
+        }[callback]()
+        assert ui.messages == []
+        assert not c.session.reliable and not c.timer.IsRunning()
+        _assert_editing(ui, False)
 
     window_ui.run(check)
 
@@ -107,11 +139,12 @@ def test_once_the_window_refuses_the_board_the_next_toggle_opens_no_undo_step(
 def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_nothing(
     window_ui: Any,
 ) -> None:
-    """A refresh that reads the board again leaves the matrix's controls off.
+    """A refresh leaves the matrix's controls off once the window refuses the board.
 
-    The matrix can still read the board, but the window refuses it, so
-    neither Refresh, the timer nor selecting a cell brings the controls
-    back, and generation stops before it freezes an output.
+    The matrix shares the window's board lock, so its Refresh refuses the
+    board too and says why, once. Neither it, the timer nor selecting a
+    cell brings the controls back, and generation stops before it freezes
+    an output.
     """
 
     def check(ui: Any) -> None:
@@ -130,15 +163,20 @@ def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_no
         c.view.ClearSelection()
         wait_until(ui.wx, lambda: not c.view._selection_pending)
         assert not c.view.selected_component_ids()
-        ui.dialog.session.reliable = False
-        ui.dialog.session.refusal = "The window refuses this board."
-        c.refresh()
+        ui.dialog.session.lock.trip("The window refuses this board.")
+        assert c.session.lock is ui.dialog.session.lock
+        refresh = next(
+            child
+            for child in c.panel.GetChildren()
+            if isinstance(child, ui.wx.Button) and child.GetLabel() == "Refresh"
+        )
+        button(ui.wx, refresh)
         c._on_timer(None)
         c.view.select_components(("component-1",), "A")
         wait_until(ui.wx, lambda: not c.view._selection_pending)
         assert c.view.selected_target.variant == "A"
         assert c.view.selected_component_ids() == ("component-1",)
-        assert c.session.reliable and not c.view._mutations_enabled
+        assert not c.session.reliable and not c.view._mutations_enabled
         for control in (
             c.output_choice,
             ui.dialog.generate_button,
@@ -151,7 +189,40 @@ def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_no
         ):
             c.begin_generation(())
         assert not c.session.generating
-        assert ui.messages == []
+        assert ui.messages == ["The window refuses this board."]
+
+    window_ui.run(check)
+
+
+def test_a_selection_that_finds_another_board_refuses_it_for_good(
+    window_ui: Any,
+) -> None:
+    """Selecting cells after a Save As trips the board's lock and says why, once.
+
+    The PCB's selection is left alone, and saving back under the old name
+    before the next timer tick doesn't bring editing back.
+    """
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        _choose_output(ui, "B")
+        _assert_editing(ui, True)
+        selected = [part.IsSelected() for part in ui.board.parts]
+        before = _state(ui, "A").lcsc
+        original = ui.board.GetFileName
+        ui.board.GetFileName = lambda: str(ui.path / "renamed.kicad_pcb")
+        c.view.select_components(("component-1",), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        assert c.session.lock.tripped
+        assert len(ui.messages) == 1 and "Reopen JLCPCB Tools" in ui.messages[0]
+        assert [part.IsSelected() for part in ui.board.parts] == selected
+        ui.board.GetFileName = original
+        c._on_timer(None)
+        _assert_editing(ui, False)
+        assert len(ui.messages) == 1
+        c._on_edit(focus(ui, "A"), "C999")
+        assert _state(ui, "A").lcsc == before
+        assert [part.IsSelected() for part in ui.board.parts] == selected
 
     window_ui.run(check)
 
