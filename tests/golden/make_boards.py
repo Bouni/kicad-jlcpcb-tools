@@ -472,7 +472,7 @@ def four_layer() -> BoardWriter:
 
 
 def repeated_references() -> BoardWriter:
-    """Give two footprints one reference, which generation must refuse."""
+    """Repeat R1 as a panel does, each copy carrying the same part."""
     writer = BoardWriter("repeated_references", 20, 12, 2)
     writer.part(Part("R1", "10k", "R_0603_1608Metric", 5, 5, 0, "C25804"))
     writer.part(Part("R1", "10k", "R_0603_1608Metric", 10, 5, 0, "C25804"))

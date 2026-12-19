@@ -40,6 +40,9 @@ dev = [
     "pyvirtualdisplay>=3.0",
     "ruff>=0.1.0",
 ]
+# The native KiCad 9 and 10 lanes panelize a board with KiKit (#963). It is a
+# test tool only; some of its dependencies are LGPL.
+panel-tests = ["kikit==1.8.1"]
 
 [project.urls]
 Homepage = "https://github.com/bouni/kicad-jlcpcb-tools"
@@ -177,6 +180,7 @@ markers = [
     "kicad_generators: needs KiCad's generators (tuning patterns); skipped on a KiCad without them",
     "kicad_standalone_drc: runs KiCad's DRC outside KiCad; skipped on KiCad 10, where that crashes",
     "kicad_golden: compares outputs with tests/golden; skipped on a KiCad with none recorded",
+    "kikit_panel: panelizes a board with KiKit; skipped on a KiCad that numbers layers as KiCad 7 and 8 do",
     "os_input: real mouse/keyboard input; requires an isolated desktop",
 ]
 

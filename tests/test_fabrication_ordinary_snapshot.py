@@ -216,12 +216,48 @@ def test_duplicate_references_reject_export_even_when_one_is_bom_excluded(
     runtime.parts[1]["lcsc"] = "C222"
     runtime.footprints[1] = make_footprint("R1", 0, 0, Point(30, 40))
 
-    with pytest.raises(ValueError, match="duplicate.*references"):
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
         runtime.exporter.begin_ordinary_generation(runtime.corrections)
 
     assert runtime.exporter.output_snapshot is None
     assert not Path(runtime.exporter.get_bom_csv_path()).exists()
     assert not Path(runtime.exporter.get_cpl_csv_path()).exists()
+
+
+def test_copies_left_out_of_both_outputs_generate_and_are_not_placed(
+    runtime: SimpleNamespace,
+) -> None:
+    """Two different logos still named REF** take no part, so they don't conflict."""
+    for part, footprint in zip(runtime.parts, ("Logo_OSHW", "Logo_KiCad")):
+        part.update(
+            reference="REF**",
+            footprint=footprint,
+            exclude_from_bom=1,
+            exclude_from_pos=1,
+        )
+    runtime.footprints[:] = [
+        make_footprint("REF**", 0, 0, Point(10, 20)),
+        make_footprint("REF**", 0, 0, Point(30, 40)),
+    ]
+
+    output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert output.cpl_rows == ()
+    runtime.exporter.end_ordinary_generation()
+
+
+def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:
+    """A panel repeats R1 on every board; each agreeing copy is placed where it is."""
+    runtime.parts[1].update(reference="R1", value="10k")
+    runtime.footprints[1] = make_footprint("R1", 0, 0, Point(30, 40))
+
+    output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [(row[0], row[3], row[4]) for row in output.cpl_rows] == [
+        ("R1", "9.000000", "-18.000000"),
+        ("R1", "29.000000", "-38.000000"),
+    ]
+    runtime.exporter.end_ordinary_generation()
 
 
 @pytest.mark.parametrize("change", ["filename", "geometry"])

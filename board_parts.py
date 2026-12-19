@@ -34,6 +34,45 @@ def find_component(
     return found[0] if found else None
 
 
+# What a footprint's row decides about assembly, besides its reference.
+ASSEMBLY_FACTS = (
+    "value",
+    "footprint",
+    "lcsc",
+    "exclude_from_bom",
+    "exclude_from_pos",
+    "is_dnp",
+)
+
+
+def require_matching_copies(parts: Iterable[dict[str, Any]]) -> None:
+    """Refuse footprints that share a reference but not what is assembled there.
+
+    A panel repeats every reference once per board. Its copies agree, so the
+    BOM names the reference once, as JLC requires, and each copy is placed.
+    Copies that differ could take another footprint's part, so they stop
+    generation, and every such reference is named. Copies whose own flags
+    keep them out of both outputs (DNP, or excluded from the BOM and the
+    position file), such as logos still named REF**, take no part, so they
+    match one another whatever else they carry.
+    """
+    seen: dict[str, tuple[Any, ...]] = {}
+    differing: dict[str, None] = {}
+    for part in parts:
+        absent = part.get("is_dnp", False) or (
+            part["exclude_from_bom"] and part["exclude_from_pos"]
+        )
+        facts = () if absent else tuple(part.get(key, False) for key in ASSEMBLY_FACTS)
+        if seen.setdefault(part["reference"], facts) != facts:
+            differing[part["reference"]] = None
+    if differing:
+        raise ValueError(
+            "Footprints that share a reference carry different parts, values, "
+            f"footprints or flags: {', '.join(differing)}. Make the copies match, "
+            "or give each footprint its own reference, before generating."
+        )
+
+
 def find_components(
     snapshot: BoardSnapshot, references: Iterable[str]
 ) -> dict[str, ComponentRecord]:
