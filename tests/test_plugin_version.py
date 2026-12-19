@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from core.plugin_version import plugin_version
 from tests.wx_harness import module, temporary_modules, wx_stubs
 
 
@@ -77,7 +78,10 @@ def test_package_launch_checks_version_before_loading_window(
     replacements = {
         package: entry,
         f"{package}.mainwindow": module(
-            f"{package}.mainwindow", __getattr__=window_attribute
+            f"{package}.mainwindow",
+            # Loaded from the same files as the plugin.
+            LOADED_VERSION=plugin_version(),
+            __getattr__=window_attribute,
         ),
         "pcbnew": module(
             "pcbnew",

@@ -2,13 +2,18 @@
 
 from functools import partial
 import os
+import sys
 
 import pcbnew  # pylint: disable=import-error
 import wx
 
+from .core.plugin_version import plugin_version
 from .kicad_backend import Unsupported
 from .kicad_backend.swig.commit import ActionDispatcher
 from .kicad_backend.swig.dialects import select
+
+# Read when KiCad loads the plugin, which it does again after a PCM update.
+VERSION = plugin_version()
 
 
 class JLCPCBPlugin(pcbnew.ActionPlugin):
@@ -38,6 +43,24 @@ class JLCPCBPlugin(pcbnew.ActionPlugin):
             return
 
         if self._actions.run_pending():
+            return
+
+        # After a PCM update in a running KiCad, the files, the plugin and its
+        # window can be from different versions. A PCB editor started on its
+        # own doesn't reload the plugin, and KiCad's reload keeps a window
+        # module already imported. Importing the window now would bind new code
+        # to the old plugin's modules, so check first.
+        installed = plugin_version()
+        window = sys.modules.get(f"{__package__}.mainwindow")
+        if installed != VERSION or (
+            window is not None and getattr(window, "LOADED_VERSION", None) != VERSION
+        ):
+            wx.MessageBox(
+                f"JLCPCB Tools {installed} was installed while KiCad was running. "
+                "Restart KiCad to use it.",
+                "JLCPCB Tools",
+                wx.OK | wx.ICON_INFORMATION,
+            )
             return
 
         from .mainwindow import JLCPCBTools  # noqa: PLC0415

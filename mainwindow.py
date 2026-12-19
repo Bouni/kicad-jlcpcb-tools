@@ -59,6 +59,7 @@ from .board_parts import (
     with_current_flags,
 )
 from .bom_widget import BomEstimatorController, BomEstimatorWidget
+from .core.plugin_version import plugin_version
 from .core.settings_persistence import (
     VariantPreferencePatch,
     load_settings_document,
@@ -156,6 +157,9 @@ FOOTPRINT_COLUMN_KEYS = {
 
 SCHEMATIC_PRE_WRITE_BACKUP_ZIP = "schematics-before-plugin-attributes.zip"
 _OMIT_IMPEDANCE_REPORTS = object()
+# The version this module was loaded from. A PCM update in a running KiCad
+# leaves it loaded, and plugin.py refuses to open it with newer code (#956).
+LOADED_VERSION = plugin_version()
 
 if TYPE_CHECKING:
     from .library import CorrectionSnapshot
