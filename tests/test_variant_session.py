@@ -2,6 +2,7 @@
 # ruff: noqa: D103
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from .variant_native_support import (
     Footprint,
     assembly,
     backend_api,
+    swig_doubles,
 )
 
 
@@ -400,3 +402,46 @@ def test_a_variant_given_a_record_of_its_own_stales_edits_made_before(
     with pytest.raises(assembly.StaleVariantTarget):
         session.apply((assembly.VariantEdit(before, (("pop", False),)),))
     assert not board.parts[0].GetVariant("A").GetDNP()
+
+
+def _reshape(footprint: Footprint, change: str) -> None:
+    """Give ``footprint`` a third pad, move it or turn it, keeping its UUID, package and fields."""
+    if change == "pads":
+        pads = [swig_doubles.Pad(str(number)) for number in (1, 2, 3)]
+        footprint.Pads = lambda: pads  # type: ignore[method-assign]
+    elif change == "moved":
+        footprint.GetPosition = lambda: SimpleNamespace(x=15_000_000, y=20_000_000)  # type: ignore[method-assign]
+    else:
+        footprint.GetOrientationDegrees = lambda: 180.0  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("change", ["pads", "moved", "rotated"])
+def test_an_edit_made_before_its_footprint_changed_pads_or_place_is_refused(
+    tmp_path: Path, change: str
+) -> None:
+    """The part was chosen for the pads and placement the matrix showed then.
+
+    The variant keeps its number, and the edit goes through once made again
+    from the matrix as it now reads.
+    """
+    _, session, _, _, board = _native_session(tmp_path)
+    target = session.snapshot.target("component-1", "A")
+    _reshape(board.parts[0], change)
+    session.refresh()
+    with pytest.raises(assembly.StaleVariantTarget):
+        session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
+    assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C200"
+    again = session.snapshot.target("component-1", "A")
+    session.apply((assembly.VariantEdit(again, (("lcsc", "C999"),)),))
+    assert session.snapshot.get("component-1", "A").lcsc == "C999"
+
+
+def test_an_edit_in_one_variant_survives_a_change_to_another(tmp_path: Path) -> None:
+    """A target quotes its own variant and the footprint, not the board's other variants."""
+    _, session, _, _, board = _native_session(tmp_path)
+    target = session.snapshot.target("component-1", "A")
+    board.parts[0].GetVariant("B").SetFieldValue("LCSC", "C301")
+    session.refresh()
+    session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
+    assert session.snapshot.get("component-1", "A").lcsc == "C999"
+    assert session.snapshot.get("component-1", "B").lcsc == "C301"

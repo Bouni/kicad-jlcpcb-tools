@@ -5,8 +5,8 @@ KiCad's facts as the plugin does: which fields hold a part number and the
 number they resolve to, whether a part is included in the BOM, the
 position file and the assembly, and the placement in millimetres. Each
 footprint and variant carries the revision an edit of it quotes, so an
-edit made from a view of the board is refused once that footprint has
-changed.
+edit made from a view of the board is refused once that footprint, its
+placement or its pads have changed.
 """
 
 from collections.abc import Mapping
@@ -211,11 +211,24 @@ def _check_unrepeated(board: BoardSnapshot) -> None:
 def _state(
     component: ComponentRecord, name: str, fields: dict[str, str]
 ) -> ComponentVariantState:
-    """Interpret one footprint in one variant; ``fields`` are its own, by name."""
+    """Interpret one footprint in one variant; ``fields`` are its own, by name.
+
+    Its revision is the backend's for the footprint in the variant, with the
+    placement and pads the matrix shows: a part is chosen for those, so an
+    edit made before the footprint moved, turned or changed its pads is
+    stale. Another variant's state is not part of it.
+    """
     state = component.states[name]
     overrides = {key: state.fields[key].text for key in state.overridden}
     assignment, lcsc = resolve_assignment(fields, overrides, name)
     value = overrides.get("Value", value_text(component))
+    placement = (
+        "BOT" if component.side == "bottom" else "TOP",
+        component.orientation_deg,
+        component.position_nm[0] / 1_000_000,
+        component.position_nm[1] / 1_000_000,
+        *joint_facts(component),
+    )
     return ComponentVariantState(
         component.key,
         component.reference,
@@ -227,12 +240,8 @@ def _state(
         not state.exclude_from_pos,
         not state.dnp,
         component.footprint_lib_id,
-        "BOT" if component.side == "bottom" else "TOP",
-        component.orientation_deg,
-        component.position_nm[0] / 1_000_000,
-        component.position_nm[1] / 1_000_000,
-        *joint_facts(component),
-        component.variant_revision(name),
+        *placement,
+        _digest((component.variant_revision(name), placement)),
         overrides.get("Footprint", fields.get("Footprint", component.footprint_lib_id)),
     )
 
