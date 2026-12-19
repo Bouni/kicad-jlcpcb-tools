@@ -1,6 +1,6 @@
 """Read ordinary PCB parts and retain independent generation metadata."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 import contextlib
 from functools import cmp_to_key
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Optional
 
-from .board_parts import find_component, is_listed, part_facts
+from .board_parts import find_component, is_listed, part_facts, require_matching_copies
 from .enrichment.cache import AssemblyMetadataCache
 from .kicad_backend.records import BoardSnapshot, ComponentRecord
 from .lcsc import normalize_lcsc
@@ -129,12 +129,16 @@ class Store:
 
     def read_bom_parts(
         self,
-        parts: Optional[Sequence[dict[str, Any]]] = None,
+        parts: Optional[Iterable[dict[str, Any]]] = None,
         *,
         include_unassigned: bool = True,
     ) -> list[dict[str, Any]]:
-        """Group populated native value/LCSC pairs, retaining individual blank IDs."""
-        source = self.read_all() if parts is None else parts
+        """Group populated native value/LCSC pairs, retaining individual blank IDs.
+
+        A reference that a panel's matching copies repeat is named once.
+        """
+        source = list(self.read_all() if parts is None else parts)
+        require_matching_copies(source)
         groups: dict[tuple[str, str], dict[str, Any]] = {}
         unassigned = []
         references: set[str] = set()
@@ -146,10 +150,7 @@ class Store:
             ):
                 continue
             if part["reference"] in references:
-                raise ValueError(
-                    f"Duplicate footprint reference {part['reference']}. "
-                    "Assign unique references before generating fabrication files."
-                )
+                continue
             references.add(part["reference"])
             row = {key: part[key] for key in ("value", "footprint", "lcsc")}
             row["refs"] = part["reference"]
