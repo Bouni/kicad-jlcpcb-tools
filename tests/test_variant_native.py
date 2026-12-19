@@ -3,7 +3,7 @@
 # Stateful native API doubles retain the C++ method spellings.
 # ruff: noqa: D101, D102, D103
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 import importlib
 import os
 from pathlib import Path
@@ -131,6 +131,61 @@ def test_complete_batch_is_validated_before_mutation(native: Any) -> None:
             ]
         )
     assert not board.parts[0].variants
+
+
+@pytest.mark.parametrize(
+    ("changes", "use_base", "message"),
+    [
+        ((("foo", "x"),), (), "Unknown or conflicting"),
+        ((("lcsc", "C1"), ("lcsc", "C2")), (), "duplicate field keys"),
+        ((), ("bom",), "Use base is supported only"),
+        ((("value", 5),), (), "requires text"),
+        ((("value", "10\x00k"),), (), "NUL character"),
+    ],
+)
+def test_an_edit_naming_an_unknown_repeated_or_ill_typed_change_writes_nothing(
+    native: Any,
+    changes: tuple[tuple[str, Any], ...],
+    use_base: tuple[str, ...],
+    message: str,
+) -> None:
+    """Unknown or repeated keys, a bad reset, and non-text or NUL text are refused."""
+    board, adapter = native
+    target = adapter.snapshot().target("component-1", "A")
+
+    with pytest.raises(NativeVariantError, match=message):
+        adapter.apply_edits([VariantEdit(target, changes, use_base=use_base)])
+
+    assert not board.modified
+    assert not board.parts[0].variants
+
+
+def test_a_part_number_written_in_default_adds_a_hidden_field(native: Any) -> None:
+    """KiCad shows a field it adds, so the matrix hides the LCSC field it creates."""
+    board, adapter = native
+    footprint = board.parts[0]
+    del footprint.fields["LCSC"]
+    target = adapter.snapshot().target("component-1", "")
+
+    adapter.apply_edits([VariantEdit(target, (("lcsc", "C5"),))])
+
+    assert footprint.fields["LCSC"] == "C5"
+    assert footprint.GetField("LCSC").IsVisible() is False
+
+
+def test_an_edit_made_for_another_board_lifetime_writes_nothing(native: Any) -> None:
+    """A target from another board id or board token is stale, not applied."""
+    board, adapter = native
+    target = adapter.snapshot().target("component-1", "A")
+
+    for other in (
+        replace(target, board_id="another-board"),
+        replace(target, board_token="another-token"),
+    ):
+        with pytest.raises(StaleVariantTarget, match="different board lifetime"):
+            adapter.apply_edits([VariantEdit(other, (("lcsc", "C9"),))])
+
+    assert not board.modified
 
 
 def test_snapshot_immutable_and_native_changes_invalidate(native: Any) -> None:

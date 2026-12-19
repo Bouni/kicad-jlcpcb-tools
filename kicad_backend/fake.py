@@ -24,6 +24,7 @@ from .edits import (
     copies,
     edited_record,
     edited_state,
+    footprint_flags,
     stale_target,
     variant_gone,
     write_refused,
@@ -249,6 +250,7 @@ class FakeBackend:
         """Check a batch against the board, and work out what each edit leads to."""
         self.lock.check()
         batch = check_batch(edits)
+        own_flags = footprint_flags(batch)
         self.info()
         components = keyed_components(self.components)
         places = {component.key: place for place, component in enumerate(components)}
@@ -272,7 +274,12 @@ class FakeBackend:
                 prepared.append(_Planned(edit.key, place, "", state, None, changed))
                 continue
             held = self.records.get((edit.key, edit.variant))
-            record = edited_record(component.states[edit.variant], held, edit)
+            record = edited_record(
+                component.states[edit.variant],
+                held,
+                edit,
+                own_flags.get(edit.key, ()),
+            )
             prepared.append(
                 _Planned(edit.key, place, edit.variant, None, record, record != held)
             )

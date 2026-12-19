@@ -383,6 +383,9 @@ class ComponentEdit:
     variant: ``set_fields`` give the variant text of its own, ``use_base``
     names fields whose own text it drops, so they show the footprint's again,
     and ``flags`` set the variant's own. A variant holds no field visibility.
+    Each operation is a sequence of (name, value) pairs, or of names for
+    ``use_base``; a mapping or a bare string is refused, since it would be
+    read one key or one letter at a time.
     """
 
     key: str
@@ -396,9 +399,14 @@ class ComponentEdit:
     def __post_init__(self) -> None:
         """Hold every operation as a tuple, so an edit cannot change once made."""
         for name in ("set_fields", "field_visibility", "flags"):
-            object.__setattr__(
-                self, name, tuple(tuple(pair) for pair in getattr(self, name))
-            )
+            given = getattr(self, name)
+            whole = isinstance(given, (str, Mapping))
+            pairs = () if whole else tuple(given)
+            if whole or any(isinstance(pair, str) for pair in pairs):
+                raise TypeError(f"{name} takes a sequence of (name, value) pairs")
+            object.__setattr__(self, name, tuple(tuple(pair) for pair in pairs))
+        if isinstance(self.use_base, str):
+            raise TypeError("use_base takes a sequence of field names, not one name")
         object.__setattr__(self, "use_base", tuple(self.use_base))
 
 

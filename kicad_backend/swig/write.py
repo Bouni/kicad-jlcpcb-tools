@@ -18,7 +18,7 @@ and put back. The state read from the footprint records every one, so
 the checks compare them all.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -36,6 +36,7 @@ from ..edits import (
     copies,
     edited_record,
     edited_state,
+    footprint_flags,
     same_state,
     stale_target,
     variant_gone,
@@ -176,9 +177,16 @@ def _restore(footprint: Any, dialect: Dialect, pcbnew: Any, planned: _Planned) -
 
 
 def _plan(
-    footprint: Any, uuid_count: int, dialect: Dialect, edit: ComponentEdit
+    footprint: Any,
+    uuid_count: int,
+    dialect: Dialect,
+    edit: ComponentEdit,
+    own_flags: Iterable[tuple[str, bool]] = (),
 ) -> tuple[_Planned, bool]:
-    """Check one edit against its footprint; return the plan and whether it changes it."""
+    """Check one edit against its footprint; return the plan and whether it changes it.
+
+    ``own_flags`` are the flags the batch's edit of the footprint itself sets.
+    """
     default = read_state(footprint, dialect)
     attributes = int(footprint.GetAttributes())
     revision = live_revision(footprint, uuid_count, default)
@@ -192,7 +200,7 @@ def _plan(
         planned = _Planned(footprint, edit, _Captured(default, attributes), after)
         return planned, not same_state(after, default)
     record = read_record(footprint, edit.variant)
-    written = edited_record(state, record, edit)
+    written = edited_record(state, record, edit, own_flags)
     captured = _Captured(default, attributes, record)
     return _Planned(footprint, edit, captured, record=written), written != record
 
@@ -202,6 +210,7 @@ def _prepare(
 ) -> list[_Planned]:
     """Check the whole batch against the board; keep the edits that change it."""
     batch = check_batch(edits)
+    own_flags = footprint_flags(batch)
     found = targets(board, (edit.key for edit in batch))
     variants: Optional[set[str]] = None  # noqa: UP045
     prepared = []
@@ -219,7 +228,9 @@ def _prepare(
                     variants = {item.name for item in read_definitions(board)[1:]}
                 if edit.variant not in variants:
                     raise variant_gone(edit.variant)
-            planned, changes = _plan(footprint, uuid_count, dialect, edit)
+            planned, changes = _plan(
+                footprint, uuid_count, dialect, edit, own_flags.get(edit.key, ())
+            )
             if changes:
                 prepared.append(planned)
     except BackendError:

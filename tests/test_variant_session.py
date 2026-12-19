@@ -206,6 +206,39 @@ def test_a_matrix_write_hands_the_backend_its_label(
     assert session.snapshot.get("component-1", "A").lcsc == "C999"
 
 
+def test_a_board_unreadable_after_a_write_says_the_write_was_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Editing waits for a good read, and the error says the change is on the board."""
+    _, session, _, board = _native_session(tmp_path)
+    write = session.board_session.write
+    read = session_module.assembly_snapshot
+    written: list[str] = []
+
+    def writing(label: str, edits: Any) -> Any:
+        written.append(label)
+        return write(label, edits)
+
+    def reading(snapshot: Any, board_id: str) -> Any:
+        if written:
+            raise assembly.NativeVariantError("unreadable")
+        return read(snapshot, board_id)
+
+    monkeypatch.setattr(session.board_session, "write", writing)
+    monkeypatch.setattr(session_module, "assembly_snapshot", reading)
+    target = session.snapshot.target("component-1", "A")
+
+    with pytest.raises(
+        session_module.ReadAfterWriteFailed, match="was written.*unreadable"
+    ):
+        session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
+
+    assert not session.reliable
+    assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C999"
+    with pytest.raises(session_module.VariantSessionError, match="unavailable"):
+        session.require_editable()
+
+
 @pytest.mark.parametrize(
     ("error", "text"),
     [
@@ -501,3 +534,13 @@ def test_an_edit_in_one_variant_survives_a_change_to_another(tmp_path: Path) -> 
     session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
     assert session.snapshot.get("component-1", "A").lcsc == "C999"
     assert session.snapshot.get("component-1", "B").lcsc == "C301"
+
+
+def test_variant_fields_reject_a_variant_the_board_lost(tmp_path: Path) -> None:
+    """A target captured in a variant the board has since dropped cannot be read."""
+    _, session, _, board = _native_session(tmp_path)
+    target = session.snapshot.target("component-1", "A")
+    board.names.remove("A")
+
+    with pytest.raises(assembly.StaleVariantTarget, match="Variant is unavailable"):
+        session.variant_fields([target])

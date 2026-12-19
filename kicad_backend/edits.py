@@ -165,13 +165,21 @@ def edited_state(
                 FieldRecord(replaced.name, *held[replaced.name][later[replaced.name]])
             )
             later[replaced.name] += 1
-    return component_state(records, **_flags(state, edit))
+    return component_state(records, **_flags(state, edit.flags))
+
+
+def footprint_flags(
+    batch: Iterable[ComponentEdit],
+) -> dict[str, tuple[tuple[str, bool], ...]]:
+    """Return the flags each footprint's own edit in ``batch`` sets, by key."""
+    return {edit.key: edit.flags for edit in batch if not edit.variant}
 
 
 def edited_record(
     state: ComponentState,
     record: Optional[VariantRecord],  # noqa: UP045
     edit: ComponentEdit,
+    own_flags: Iterable[tuple[str, bool]] = (),
 ) -> Optional[VariantRecord]:  # noqa: UP045
     """Return the record a footprint holds for ``edit.variant`` once it is written.
 
@@ -180,10 +188,11 @@ def edited_record(
     flag gives the variant a record, even with the value it already shows:
     from then on the variant keeps it when the footprint's own changes. A
     new record holds no text of its own yet, and the flags the variant
-    shows, which without a record are the footprint's own; so only what the
-    edit asks for changes. Dropping text a variant does not hold gives it no
-    record. The edit changes the board when the record it returns differs
-    from ``record``.
+    shows, which without a record are the footprint's own, as the batch
+    leaves them: ``own_flags`` are those the batch's edit of the footprint
+    itself sets. So only what the edit asks for changes. Dropping text a
+    variant does not hold gives it no record. The edit changes the board
+    when the record it returns differs from ``record``.
     """
     if record is None and not edit.set_fields and not edit.flags:
         return None
@@ -191,17 +200,22 @@ def edited_record(
     for name in edit.use_base:
         fields.pop(name, None)
     fields.update(edit.set_fields)
-    return VariantRecord(fields, **_flags(state, edit))
+    inherited = () if record is not None else own_flags
+    return VariantRecord(fields, **_flags(state, inherited, edit.flags))
 
 
-def _flags(state: ComponentState, edit: ComponentEdit) -> dict[str, bool]:
-    """Return the flags ``state`` holds once ``edit`` sets its own."""
-    return {
+def _flags(
+    state: ComponentState, *changes: Iterable[tuple[str, bool]]
+) -> dict[str, bool]:
+    """Return the flags ``state`` holds once each of ``changes`` is set, in turn."""
+    flags = {
         "dnp": state.dnp,
         "exclude_from_bom": state.exclude_from_bom,
         "exclude_from_pos": state.exclude_from_pos,
-        **dict(edit.flags),
     }
+    for change in changes:
+        flags.update(change)
+    return flags
 
 
 def same_state(left: ComponentState, right: ComponentState) -> bool:

@@ -121,6 +121,19 @@ def test_rows_reject_foreign_snapshots_and_removed_variants(tmp_path: Path) -> N
         store.assembly_rows(snapshot, "removed")
 
 
+def test_a_closed_board_trips_the_lock_when_the_store_checks_it(
+    tmp_path: Path,
+) -> None:
+    """A board the editor no longer has raises BoardChanged and trips the board lock."""
+    store = _store(tmp_path)
+    store.backend._pcbnew.GetBoard = lambda: None
+
+    with pytest.raises(backend_api.BoardChanged, match="no longer has an open board"):
+        store.ensure_current_board()
+
+    assert store.backend.lock.reason == "The PCB editor no longer has an open board"
+
+
 @pytest.mark.parametrize("operation", ["rows", "output", "display", "counter"])
 def test_save_as_invalidates_old_board_paths(tmp_path: Path, operation: str) -> None:
     store = _store(tmp_path)

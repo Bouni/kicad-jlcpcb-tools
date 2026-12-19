@@ -775,6 +775,35 @@ def test_a_footprint_and_its_variant_edited_in_one_batch(
     )
 
 
+@pytest.mark.parametrize("flag", ["dnp", "exclude_from_bom", "exclude_from_pos"])
+def test_a_new_variant_record_takes_the_flags_the_batch_gives_its_footprint(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace, flag: str
+) -> None:
+    """A variant that showed the footprint's flags still shows them as the batch leaves them.
+
+    The variant's edit asks only for text, so its new record must not hold
+    the flag the footprint had before the batch.
+    """
+    api = backend_modules.api
+    made = variant_board([Part("R1", fields=(("LCSC", "C1"),))], VARIANTS)
+    backend = made.backend
+    (r1,) = backend.snapshot().components
+
+    after = backend.apply(
+        "assign",
+        [
+            _edit(api, r1, flags=((flag, True),)),
+            api.variant_edit(r1, "A", set_fields=(("LCSC", "C9"),)),
+        ],
+    )
+
+    component = after.get(r1.key)
+    assert getattr(component.default, flag)
+    assert component.states["A"].fields["LCSC"].text == "C9"
+    assert getattr(component.states["A"], flag)
+    assert getattr(component.states["B"], flag)
+
+
 def test_a_variant_edit_goes_stale_with_its_footprint_or_its_variant(
     variant_board: MakeBoard, backend_modules: SimpleNamespace
 ) -> None:

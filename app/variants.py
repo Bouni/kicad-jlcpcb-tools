@@ -67,6 +67,10 @@ class VariantSessionError(RuntimeError):
     """An operation no longer has a valid, unambiguous native target."""
 
 
+class ReadAfterWriteFailed(VariantSessionError):
+    """A write is on the board, but the board could not be read back to show it."""
+
+
 @dataclass(frozen=True)
 class AssignmentSession:
     """Immutable destinations captured when the assignment window is activated."""
@@ -210,7 +214,9 @@ class VariantSession:
         ``label`` says what the batch does, in the words the user chose it by.
         A batch that changes nothing is not written. Whatever stops it is
         raised, in the backend's words; the matrix is read again first, so it
-        shows the board as it is.
+        shows the board as it is. A board that can't be read back once the
+        batch is written raises ReadAfterWriteFailed, and editing waits for
+        the next good read.
         """
         self.require_editable()
         try:
@@ -223,7 +229,14 @@ class VariantSession:
             except Exception:
                 self.reliable = False
             raise
-        self.snapshot = assembly_snapshot(board, self.cache.board_id)
+        try:
+            self.snapshot = assembly_snapshot(board, self.cache.board_id)
+        except Exception as error:
+            self.reliable = False
+            raise ReadAfterWriteFailed(
+                f"The change was written, but the board could not be read back: "
+                f"{error}. Refresh before editing again."
+            ) from error
         return self.snapshot
 
     def begin_assignment(self, targets: Sequence[VariantTarget]) -> AssignmentSession:

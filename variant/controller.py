@@ -11,7 +11,7 @@ from uuid import uuid4
 import wx
 
 from ..app.session import failure_text
-from ..app.variants import EDIT_LABEL, VariantSessionError
+from ..app.variants import EDIT_LABEL, ReadAfterWriteFailed, VariantSessionError
 from ..bom_estimation.assembly_mode import (
     ComponentProductType,
     classify_component_product_type,
@@ -532,6 +532,8 @@ class VariantMainController:
         """
         try:
             self.session.apply(edits, label)
+        except ReadAfterWriteFailed:
+            raise
         except Exception as error:
             # The session read the board again after the failure; show that
             # view before accepting another grid action.

@@ -421,23 +421,26 @@ class Footprint:
 
         KiCad finds a record whatever the case of the name.
         """
+        return self.variants.get(self._held_name(name))
+
+    def _held_name(self, name: str) -> str:
+        """Return the name the record for ``name`` is kept under, ignoring case."""
         wanted = _kicad_case(name)
         return next(
-            (
-                record
-                for held, record in self.variants.items()
-                if _kicad_case(held) == wanted
-            ),
-            None,
+            (held for held in self.variants if _kicad_case(held) == wanted), name
         )
 
     def SetVariant(self, variant: Variant) -> None:
-        """Replace the footprint's record for the variant with a copy of ``variant``."""
-        self.variants[variant.GetName()] = variant.copy()
+        """Replace the footprint's record for the variant with a copy of ``variant``.
+
+        A record the footprint holds under another case of the name keeps
+        that name, as in KiCad.
+        """
+        self.variants[self._held_name(variant.GetName())] = variant.copy()
 
     def DeleteVariant(self, name: str) -> None:
-        """Remove the footprint's record for a design variant."""
-        del self.variants[name]
+        """Remove the footprint's record for a design variant; one it lacks is no error."""
+        self.variants.pop(self._held_name(name), None)
 
     def GetFieldValueForVariant(self, name: str, field: str) -> str:
         """Return a field's text in a variant: the variant's own, else the footprint's."""
