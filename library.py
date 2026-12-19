@@ -1658,10 +1658,16 @@ class Library:
         with self.download_lock:
             return self._download_running
 
-    def has_usable_parts_catalog(self, *, check_integrity: bool = True) -> bool:
+    def has_usable_parts_catalog(
+        self,
+        catalog_path: Optional[DatabasePath] = None,  # noqa: UP045
+        *,
+        check_integrity: bool = True,
+    ) -> bool:
         """Check queryable catalog tables, optionally scanning database integrity."""
+        target_path = self.partsdb_file if catalog_path is None else catalog_path
         try:
-            with contextlib.closing(self._read_database(self.partsdb_file)) as con:
+            with contextlib.closing(self._read_database(target_path)) as con:
                 if check_integrity and con.execute(
                     "PRAGMA quick_check(1)"
                 ).fetchone() != ("ok",):
@@ -1828,10 +1834,12 @@ class Library:
             return False
 
         # Re-download incomplete or missing chunks
+        chunk_paths = []
         for i in range(total_chunks):
             chunk_index = i + 1
             chunk_file = chunk_file_stub + f"{chunk_index:03}"
             chunk_path = os.path.join(self.datadir, chunk_file)
+            chunk_paths.append(chunk_path)
 
             # Check if the chunk is logged as completed but the file might be incomplete
             if chunk_index in completed_chunks:
@@ -1922,8 +1930,14 @@ class Library:
 
         # Combine and extract downloaded files
         self.logger.debug("Combining and extracting zip part files...")
+        destination_path = os.path.join(self.datadir, library_config.name)
         try:
-            unzip_parts(self.parent, self.datadir, library_config.name + ".zip")
+            unzip_parts(
+                self.parent,
+                chunk_paths,
+                destination_path,
+                self.has_usable_parts_catalog,
+            )
         except Exception as e:
             wx.PostEvent(
                 self.parent,
