@@ -7,6 +7,21 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Optional
 
+MIN_ASSEMBLY_BOARDS = 2
+MAX_ASSEMBLY_BOARDS = 10000
+
+
+def normalize_board_count(count: int) -> int:
+    """Round up to two boards or a multiple of five within the estimator range."""
+    if count <= MIN_ASSEMBLY_BOARDS:
+        return MIN_ASSEMBLY_BOARDS
+    return min(MAX_ASSEMBLY_BOARDS, ((count + 4) // 5) * 5)
+
+
+def board_count_increment(count: int) -> int:
+    """Step from two to five, then by fives. The control clamps five down to two."""
+    return 3 if count == MIN_ASSEMBLY_BOARDS else 5
+
 
 class ComponentProductType(IntEnum):
     """Observed JLCPCB assembly classifications with their numeric API values."""

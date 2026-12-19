@@ -5,8 +5,36 @@ import pytest
 from bom_estimation.assembly_mode import (  # pylint: disable=import-error
     AssemblyModeDecision,
     ComponentProductType,
+    board_count_increment,
     classify_component_product_type,
+    normalize_board_count,
 )
+
+
+@pytest.mark.parametrize(
+    ("entered", "expected", "step"),
+    [
+        (1, 2, 3),
+        (2, 2, 3),
+        (3, 5, 5),
+        (4, 5, 5),
+        (5, 5, 5),
+        (7, 10, 5),
+        (10, 10, 5),
+        (12, 15, 5),
+        (50, 50, 5),
+        (51, 55, 5),
+        (9999, 10000, 5),
+        (10001, 10000, 5),
+    ],
+)
+def test_assembly_quantity_and_arrow_step(
+    entered: int, expected: int, step: int
+) -> None:
+    """Round up to two or a multiple of five within the estimator range."""
+    count = normalize_board_count(entered)
+    assert count == expected
+    assert board_count_increment(count) == step
 
 
 def _decision(**overrides):

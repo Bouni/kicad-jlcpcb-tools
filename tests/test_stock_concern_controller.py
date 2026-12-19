@@ -18,7 +18,7 @@ from .stock_test_support import stock_modules
 from .test_settings_defaults import plugin_dir, shipped_defaults
 from .test_settings_dialog import _dialog, _fire, _settings, _wx
 from .test_stock_concern import CellAttr, part
-from .wx_harness import attach_session, load_mainwindow, wx_stubs
+from .wx_harness import attach_session, load_mainwindow, load_siblings, module, wx_stubs
 
 
 class Footprint(swig_doubles.Footprint):
@@ -515,37 +515,71 @@ def test_real_settings_constructor_defaults_missing_concern_to_enabled() -> None
     assert len(_wx.posted_events) == before
 
 
-@pytest.mark.parametrize("entry", ["spin", "text"])
+@pytest.mark.parametrize("entry", ["spin", "text", "legacy_text"])
 def test_board_quantity_handlers_update_concern_without_waiting_for_bom_event(
     workflow: types.SimpleNamespace, entry: str
 ) -> None:
     """Estimator quantity changes concern immediately, including its hidden panel."""
-    window = workflow.make_window([part("R1"), part("R2")], {"C1": 199})
+    # At ten times BOM demand, 40 in stock covers exactly two boards.
+    window = workflow.make_window([part("R1"), part("R2")], {"C1": 40})
     window.bom_estimator_board_count = 5
     window.bom_estimator_show = False
     window.populate_footprint_list()
     workflow.drain()
-    assert window.partlist_data_model.stock_concern_refs == set()
-    value = [10]
-    control = types.SimpleNamespace(
-        GetValue=lambda: value[0], SetValue=lambda new: value.__setitem__(0, new)
-    )
-    if entry == "spin":
-        window.on_bom_estimator_board_count_spinctrl(
-            types.SimpleNamespace(GetEventObject=lambda: control)
-        )
-    else:
-        window.bom_estimator_boards_input = control
-        window.bom_estimator_text_timer = MagicMock()
-        window.on_bom_estimator_board_count_text()
-        window.bom_estimator_text_timer.StartOnce.assert_called_once_with(300)
-        window.on_bom_estimator_board_count_text_timer()
     assert window.partlist_data_model.stock_concern_refs == {"R1", "R2"}
-    assert window.settings["general"]["bom_estimator_boards"] == 10
-    assert workflow.posted == []
-    value[0] = 1
-    window.on_bom_estimator_board_count_spinctrl(
-        types.SimpleNamespace(GetEventObject=lambda: control)
+    # Older wx has no SetIncrement. The generic control also keeps its old
+    # numeric value while the user edits the text.
+    wx = MagicMock()
+    parent = MagicMock()
+    handlers = {}
+    state = types.SimpleNamespace(value=5, text="5")
+
+    def set_value(value: int) -> None:
+        state.value = value
+        state.text = str(value)
+
+    control = types.SimpleNamespace(
+        GetValue=lambda: state.value, SetValue=set_value, Bind=handlers.__setitem__
     )
-    assert value[0] == 5
-    assert window.partlist_data_model.stock_concern_refs == set()
+    if entry != "legacy_text":
+        control.GetTextValue = lambda: state.text
+    wx.SpinCtrl.return_value = control
+    with load_siblings(
+        "_stock_estimator",
+        ["bom_widget"],
+        {
+            "wx": wx,
+            "_stock_estimator.helpers": module("helpers", HighResWxSize=MagicMock()),
+        },
+    ) as modules:
+        widget = modules["bom_widget"].BomEstimatorWidget(
+            parent,
+            window=window,
+            board_count=5,
+            force_standard=False,
+            on_board_count=window._set_bom_estimator_board_count,
+            on_force_standard_changed=MagicMock(),
+            on_details=MagicMock(),
+            on_help=MagicMock(),
+        )
+    timer_handler = parent.Bind.call_args.args[1]
+    for entered, expected in ((2, 2), (3, 5), (4, 5), (1, 2), (7, 10), (12, 15)):
+        previous = window.bom_estimator_board_count
+        state.text = str(entered)
+        if entry != "text":
+            state.value = entered
+        if entry == "spin":
+            handlers[wx.EVT_SPINCTRL](None)
+        else:
+            widget.text_timer.StartOnce.reset_mock()
+            handlers[wx.EVT_TEXT](None)
+            widget.text_timer.StartOnce.assert_called_once_with(300)
+            assert window.bom_estimator_board_count == previous
+            assert state.text == str(entered)
+            timer_handler(None)
+        assert state.value == expected
+        assert state.text == str(expected)
+        assert window.settings["general"]["bom_estimator_boards"] == expected
+        concerns = set() if expected == 2 else {"R1", "R2"}
+        assert window.partlist_data_model.stock_concern_refs == concerns
+        assert workflow.posted == []

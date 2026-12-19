@@ -50,7 +50,10 @@ from .legacy_migration_report import (
     acknowledge_legacy_migration_report,
     mark_legacy_migration_reports_retired,
 )
-from .bom_estimation.assembly_mode import classify_component_product_type
+from .bom_estimation.assembly_mode import (
+    classify_component_product_type,
+    normalize_board_count,
+)
 from .bom_estimation.help_text import show_bom_estimator_help
 from .board_parts import (
     find_component,
@@ -362,10 +365,8 @@ class JLCPCBTools(wx.Frame):
         general_settings = self.settings.setdefault("general", {})
         raw_board_count = general_settings.get("bom_estimator_boards", 5)
         try:
-            self.bom_estimator_board_count = self._normalize_board_count(
-                raw_board_count
-            )
-        except (TypeError, ValueError):
+            self.bom_estimator_board_count = normalize_board_count(int(raw_board_count))
+        except (TypeError, ValueError, OverflowError):
             self.bom_estimator_board_count = 5
         general_settings["bom_estimator_boards"] = self.bom_estimator_board_count
         self.bom_estimator_force_standard = bool(
@@ -827,9 +828,7 @@ class JLCPCBTools(wx.Frame):
             window=self.window,
             board_count=self.bom_estimator_board_count,
             force_standard=self.bom_estimator_force_standard,
-            on_board_count_spin=self.on_bom_estimator_board_count_spinctrl,
-            on_board_count_text=self.on_bom_estimator_board_count_text,
-            on_board_count_text_timer=self.on_bom_estimator_board_count_text_timer,
+            on_board_count=self._set_bom_estimator_board_count,
             on_force_standard_changed=self.on_bom_estimator_force_standard_changed,
             on_details=self.show_assembly_mode_details,
             on_help=self.show_bom_estimator_help,
@@ -839,7 +838,6 @@ class JLCPCBTools(wx.Frame):
         self.estimator_sizer = self.bom_widget.sizer
         estimator_sizer = self.estimator_sizer
         self.bom_estimator_boards_input = self.bom_widget.boards_input
-        self.bom_estimator_text_timer = self.bom_widget.text_timer
         self.bom_estimator_standard_checkbox = self.bom_widget.standard_checkbox
         self.bom_estimator_help_button = self.bom_widget.help_button
         self.bom_estimator_summary = self.bom_widget.summary_label
@@ -2205,31 +2203,6 @@ class JLCPCBTools(wx.Frame):
         self.recompute_stock_concerns()
         self.recompute_bom_estimate()
 
-    def on_bom_estimator_board_count_spinctrl(self, e: Any) -> None:
-        """Handle SpinCtrl arrows immediately, using step=5 increments."""
-        value = self._normalize_board_count(e.GetEventObject().GetValue())
-        if e.GetEventObject().GetValue() != value:
-            e.GetEventObject().SetValue(value)
-        self._set_bom_estimator_board_count(value)
-
-    def on_bom_estimator_board_count_text(self, *_: object) -> None:
-        """Debounce manual text entry to avoid recompute flicker while typing."""
-        if hasattr(self.bom_estimator_text_timer, "StartOnce"):
-            self.bom_estimator_text_timer.StartOnce(300)
-        else:
-            self.bom_estimator_text_timer.Start(300, oneShot=True)
-
-    def on_bom_estimator_board_count_text_timer(self, *_: object) -> None:
-        """Apply board count from text field after debounce delay."""
-        value = self._normalize_board_count(self.bom_estimator_boards_input.GetValue())
-        if self.bom_estimator_boards_input.GetValue() != value:
-            self.bom_estimator_boards_input.SetValue(value)
-        self._set_bom_estimator_board_count(value)
-
-    def _normalize_board_count(self, value: Any) -> int:
-        """Normalize board count to a minimum of 5 boards."""
-        return max(5, int(value))
-
     def on_bom_estimator_force_standard_changed(self, e):
         """Persist standard override preference and update BOM estimate."""
         value = bool(e.GetEventObject().GetValue())
@@ -2293,9 +2266,8 @@ class JLCPCBTools(wx.Frame):
                 controller.recompute()
             return
         try:
-            board_count = self._normalize_board_count(self.bom_estimator_board_count)
             self.bom_estimator_decision = self.bom_estimator_controller.recompute(
-                board_count
+                self.bom_estimator_board_count
             )
             if self._why_standard_dialog is not None:
                 parts = self.read_assembly_parts()
@@ -2356,9 +2328,7 @@ class JLCPCBTools(wx.Frame):
             refs = stock_concern_references(
                 parts,
                 lambda lcsc: self._catalog_get_part_details(lcsc).get("stock"),
-                board_count=self._normalize_board_count(
-                    getattr(self, "bom_estimator_board_count", 5)
-                ),
+                board_count=getattr(self, "bom_estimator_board_count", 5),
             )
         except BoardChanged as error:
             self._set_project_storage_error(error)
