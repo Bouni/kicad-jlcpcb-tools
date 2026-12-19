@@ -8,6 +8,7 @@ BOM_ESTIMATOR_HELP_TITLE = "BOM estimator help"
 
 BOM_ESTIMATOR_HELP_TEXT = (
     "BOM estimator notes:\n\n"
+    "• Set Boards to the quantity to assemble (minimum 2, default 5).\n"
     "• Uses live network requests to look up some part metadata in real time.\n"
     "• Values shown are rough estimates for planning and comparison only.\n"
     "• Final pricing is always provided by JLC at order time.\n"

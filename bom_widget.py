@@ -9,7 +9,7 @@ from collections.abc import Callable
 import wx  # pylint: disable=import-error
 
 from .board_parts import placement_sides
-from .bom_estimation.assembly_mode import AssemblyModeDecision
+from .bom_estimation.assembly_mode import MIN_ASSEMBLY_BOARDS, AssemblyModeDecision
 from .bom_estimation.view import evaluate_bom_estimate, selected_assembly_parts
 from .helpers import HighResWxSize
 from .kicad_backend.records import BoardSnapshot
@@ -20,18 +20,18 @@ class BomEstimatorWidget:
 
     def __init__(
         self,
-        parent,
+        parent: wx.Window,
         *,
-        window,
+        window: wx.Window,
         board_count: int,
         force_standard: bool,
-        on_board_count_spin,
-        on_board_count_text,
-        on_board_count_text_timer,
-        on_force_standard_changed,
-        on_details,
-        on_help,
-    ):
+        on_board_count_spin: Callable[[wx.SpinEvent], None],
+        on_board_count_text: Callable[[wx.CommandEvent], None],
+        on_board_count_text_timer: Callable[[wx.TimerEvent], None],
+        on_force_standard_changed: Callable[[wx.CommandEvent], None],
+        on_details: Callable[[wx.CommandEvent], None],
+        on_help: Callable[[wx.CommandEvent], None],
+    ) -> None:
         self.parent = parent
         self.sizer = wx.BoxSizer(wx.VERTICAL)
         self._visible = True
@@ -48,13 +48,11 @@ class BomEstimatorWidget:
         self.boards_input = wx.SpinCtrl(
             parent,
             wx.ID_ANY,
-            min=5,
+            min=MIN_ASSEMBLY_BOARDS,
             max=10000,
             initial=board_count,
             size=HighResWxSize(window, wx.Size(90, -1)),
         )
-        if hasattr(self.boards_input, "SetIncrement"):
-            self.boards_input.SetIncrement(5)
 
         self.text_timer = wx.Timer(parent)
         parent.Bind(wx.EVT_TIMER, on_board_count_text_timer, self.text_timer)

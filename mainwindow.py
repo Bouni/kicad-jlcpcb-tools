@@ -50,7 +50,10 @@ from .legacy_migration_report import (
     acknowledge_legacy_migration_report,
     mark_legacy_migration_reports_retired,
 )
-from .bom_estimation.assembly_mode import classify_component_product_type
+from .bom_estimation.assembly_mode import (
+    MIN_ASSEMBLY_BOARDS,
+    classify_component_product_type,
+)
 from .bom_estimation.help_text import show_bom_estimator_help
 from .board_parts import (
     find_component,
@@ -2212,7 +2215,7 @@ class JLCPCBTools(wx.Frame):
         self.recompute_bom_estimate()
 
     def on_bom_estimator_board_count_spinctrl(self, e: Any) -> None:
-        """Handle SpinCtrl arrows immediately, using step=5 increments."""
+        """Apply changes from the SpinCtrl arrows immediately."""
         value = self._normalize_board_count(e.GetEventObject().GetValue())
         if e.GetEventObject().GetValue() != value:
             e.GetEventObject().SetValue(value)
@@ -2233,8 +2236,8 @@ class JLCPCBTools(wx.Frame):
         self._set_bom_estimator_board_count(value)
 
     def _normalize_board_count(self, value: Any) -> int:
-        """Normalize board count to a minimum of 5 boards."""
-        return max(5, int(value))
+        """Apply the assembly minimum to saved and entered board counts."""
+        return max(MIN_ASSEMBLY_BOARDS, int(value))
 
     def on_bom_estimator_force_standard_changed(self, e):
         """Persist standard override preference and update BOM estimate."""

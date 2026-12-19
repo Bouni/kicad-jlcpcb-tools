@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import MagicMock
 
+from bom_estimation.assembly_mode import MIN_ASSEMBLY_BOARDS
 from bom_estimation.pricing import (
     get_unit_price,
     parse_price,
@@ -276,7 +277,8 @@ def mainwindow_stubs(
 
     symbols = {
         "bom_estimation.assembly_mode": {
-            "classify_component_product_type": lambda _value: None
+            "MIN_ASSEMBLY_BOARDS": MIN_ASSEMBLY_BOARDS,
+            "classify_component_product_type": lambda _value: None,
         },
         "bom_estimation.help_text": {
             "show_bom_estimator_help": lambda *_args, **_kwargs: None

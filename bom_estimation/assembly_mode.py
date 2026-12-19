@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Optional
 
+MIN_ASSEMBLY_BOARDS = 2
+
 
 class ComponentProductType(IntEnum):
     """Observed JLCPCB assembly classifications with their numeric API values."""

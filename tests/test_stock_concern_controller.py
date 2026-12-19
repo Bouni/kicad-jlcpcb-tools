@@ -520,32 +520,31 @@ def test_board_quantity_handlers_update_concern_without_waiting_for_bom_event(
     workflow: types.SimpleNamespace, entry: str
 ) -> None:
     """Estimator quantity changes concern immediately, including its hidden panel."""
-    window = workflow.make_window([part("R1"), part("R2")], {"C1": 199})
+    # At ten times BOM demand, 40 in stock covers exactly two boards.
+    window = workflow.make_window([part("R1"), part("R2")], {"C1": 40})
     window.bom_estimator_board_count = 5
     window.bom_estimator_show = False
     window.populate_footprint_list()
     workflow.drain()
-    assert window.partlist_data_model.stock_concern_refs == set()
-    value = [10]
+    assert window.partlist_data_model.stock_concern_refs == {"R1", "R2"}
+    value = [5]
     control = types.SimpleNamespace(
         GetValue=lambda: value[0], SetValue=lambda new: value.__setitem__(0, new)
     )
-    if entry == "spin":
-        window.on_bom_estimator_board_count_spinctrl(
-            types.SimpleNamespace(GetEventObject=lambda: control)
-        )
-    else:
-        window.bom_estimator_boards_input = control
-        window.bom_estimator_text_timer = MagicMock()
-        window.on_bom_estimator_board_count_text()
-        window.bom_estimator_text_timer.StartOnce.assert_called_once_with(300)
-        window.on_bom_estimator_board_count_text_timer()
-    assert window.partlist_data_model.stock_concern_refs == {"R1", "R2"}
-    assert window.settings["general"]["bom_estimator_boards"] == 10
-    assert workflow.posted == []
-    value[0] = 1
-    window.on_bom_estimator_board_count_spinctrl(
-        types.SimpleNamespace(GetEventObject=lambda: control)
-    )
-    assert value[0] == 5
-    assert window.partlist_data_model.stock_concern_refs == set()
+    for entered, expected in ((2, 2), (3, 3), (4, 4), (1, 2), (10, 10)):
+        value[0] = entered
+        if entry == "spin":
+            window.on_bom_estimator_board_count_spinctrl(
+                types.SimpleNamespace(GetEventObject=lambda: control)
+            )
+        else:
+            window.bom_estimator_boards_input = control
+            window.bom_estimator_text_timer = MagicMock()
+            window.on_bom_estimator_board_count_text()
+            window.bom_estimator_text_timer.StartOnce.assert_called_once_with(300)
+            window.on_bom_estimator_board_count_text_timer()
+        assert value[0] == expected
+        assert window.settings["general"]["bom_estimator_boards"] == expected
+        concerns = set() if expected == 2 else {"R1", "R2"}
+        assert window.partlist_data_model.stock_concern_refs == concerns
+        assert workflow.posted == []
