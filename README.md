@@ -22,6 +22,9 @@ Plugin to generate all files necessary for JLCPCB board fabrication and assembly
 
 Furthermore it lets you search the JLCPCB parts database and assign parts directly to the footprints which result in them being put into the BOM file.
 
+Click the JLCPCB Tools toolbar button again to bring the open window for
+the current board back into focus, even if it was minimized.
+
 On KiCad 10 boards with named [design variants](#design-variants-kicad-10),
 compare and edit variants side by side and generate separate fabrication outputs.
 

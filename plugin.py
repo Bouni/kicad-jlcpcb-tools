@@ -43,24 +43,47 @@ class JLCPCBPlugin(pcbnew.ActionPlugin):
         from .mainwindow import JLCPCBTools  # noqa: PLC0415
 
         try:
-            frames = [
-                frame
-                for frame in wx.GetTopLevelWindows()
-                if frame
-                and not frame.IsBeingDeleted()
-                and hasattr(frame, "GetMenuBar")
-                and self._actions.menu_id(frame) is not None
-            ]
+            frames = []
+            dialogs = []
+            for frame in wx.GetTopLevelWindows():
+                if not frame or frame.IsBeingDeleted():
+                    continue
+                actions = getattr(frame, "_jlcpcb_actions", None)
+                if actions is not None:
+                    # KiCad can re-register the action while a window is open.
+                    # Its queued edit must check the original board before launch.
+                    if actions is not self._actions and actions.run_pending():
+                        return
+                    if not frame._closing:
+                        dialogs.append(frame)
+                elif (
+                    hasattr(frame, "GetMenuBar")
+                    and self._actions.menu_id(frame) is not None
+                ):
+                    frames.append(frame)
             if len(frames) != 1:
                 raise RuntimeError(
                     "Unable to identify the PCB editor's JLCPCB Tools command"
                 )
             context = (frames[0], self._actions.board_id())
+            for window in dialogs:
+                if window._jlcpcb_context != context:
+                    continue
+                if not window.IsShown():
+                    window.Show()
+                if window.IsIconized():
+                    window.Iconize(False)
+                window.Raise()
+                window.SetFocus()
+                return
+
             with self._actions.opening():
                 dialog = JLCPCBTools(
                     None, commit=partial(self._actions.run, context=context)
                 )
                 dialog.Center()
                 dialog.Show()
+                dialog._jlcpcb_context = context
+                dialog._jlcpcb_actions = self._actions
         except Exception as exc:
             wx.MessageBox(str(exc), "JLCPCB Tools", wx.OK | wx.ICON_ERROR)
