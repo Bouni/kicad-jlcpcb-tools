@@ -788,13 +788,22 @@ def test_copy_to_partial_native_failure_restores_all_destinations(
 
         assert before, ui.messages
         assert native_read(ui) == before[0]
-        assert ui.messages
+        # A refused write is headed by its action, as the main window words
+        # its own; a board the window no longer trusts keeps its own words.
+        assert ui.messages[-1:] == [
+            {
+                "setter": "Unable to copy to variants: Writing R1 failed: simulated "
+                "partial native failure. The board was put back as it was.",
+                "changed": "Unable to copy to variants: Footprint R1 changed since "
+                "it was read, or another took its key; nothing was written.",
+                "removed": "Unable to copy to variants: Variant is unavailable: B",
+                "board": "The PCB was closed, replaced, or saved under another "
+                "name. Reopen JLCPCB Tools.",
+            }[failure]
+        ]
         if failure == "setter":
             assert _state(ui, "").lcsc == "C1"
             assert _state(ui, "B").lcsc == "C1"
-            assert any(
-                "simulated partial native failure" in message for message in ui.messages
-            )
 
     window_ui.run(check)
 

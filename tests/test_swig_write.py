@@ -488,7 +488,9 @@ def test_a_setter_that_reports_success_but_changes_nothing_is_caught(
     second.silent_failure = True
     backend = make(swig, first, second)
 
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected, match="Writing R2 failed: KiCad did not keep"
+    ):
         backend.apply(
             "assign",
             [
@@ -541,7 +543,9 @@ def test_a_write_that_changes_another_attribute_bit_is_undone(
         fp.attributes = value if value == 0x81 else value & ~0x01
 
     monkeypatch.setattr(fp, "SetAttributes", drop_through_hole)
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected, match="Writing R1 failed: KiCad did not keep"
+    ):
         backend.apply(
             "exclude", [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
         )
@@ -670,7 +674,9 @@ def test_a_repeated_field_that_does_not_keep_its_write_is_caught(
     earlier = fp.fields["LCSC"]
     monkeypatch.setattr(earlier, "SetText", lambda text: None)
 
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected, match="Writing R1 failed: KiCad did not keep"
+    ):
         backend.apply(
             "assign", [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
         )
@@ -764,7 +770,9 @@ def test_a_failed_modified_notification_undoes_the_whole_batch(
         raise RuntimeError("native dirty notification failed")
 
     monkeypatch.setattr(second, "SetModified", reject_modified)
-    with pytest.raises(swig.api.EditRejected, match="dirty notification failed"):
+    with pytest.raises(
+        swig.api.EditRejected, match="^native dirty notification failed$"
+    ):
         backend.apply(
             "assign",
             [
@@ -1278,7 +1286,10 @@ def test_a_record_write_that_reads_back_differently_is_undone(
         fp.variants[variant.GetName()] = swig_doubles.Variant(name=variant.GetName())
 
     monkeypatch.setattr(fp, "SetVariant", lossy)
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected,
+        match='Writing R1 in design variant "A" failed: KiCad did not keep',
+    ):
         backend.apply("assign", batch)
     assert fp.variants == {}
     assert backend.lock.reason is None

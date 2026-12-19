@@ -251,7 +251,7 @@ def test_a_failed_write_is_undone(
         ),
     ]
 
-    with pytest.raises(api.EditRejected):
+    with pytest.raises(api.EditRejected, match="^Writing R2 failed: .*put back"):
         backend.apply("assign", batch)
     assert backend.snapshot() == before
     after = backend.apply("assign", batch[:1])
@@ -842,7 +842,9 @@ def test_a_failed_variant_write_is_undone(
     r1, r2 = before.components
     made.fail_writes("R2")
 
-    with pytest.raises(api.EditRejected):
+    with pytest.raises(
+        api.EditRejected, match='^Writing R2 in design variant "A" failed: .*put back'
+    ):
         backend.apply(
             "assign",
             [

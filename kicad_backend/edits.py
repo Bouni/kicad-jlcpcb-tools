@@ -8,7 +8,7 @@ accepts the same batches and checks its writes against the same result.
 from collections.abc import Iterable, Sequence
 from typing import Optional
 
-from . import EditRejected
+from . import EditRejected, StaleTarget
 from .records import (
     ComponentEdit,
     ComponentState,
@@ -98,6 +98,30 @@ def check_unshared(reference: str, uuid_count: int) -> None:
             f"Footprint {reference} shares its UUID with another footprint, "
             "so it can't be told apart from it for certain; nothing was written."
         )
+
+
+def stale_target(reference: str) -> StaleTarget:
+    """Refuse an edit whose footprint has changed since the state it quotes."""
+    return StaleTarget(
+        f"Footprint {reference} changed since it was read, "
+        "or another took its key; nothing was written."
+    )
+
+
+def variant_gone(name: str) -> StaleTarget:
+    """Refuse an edit for a design variant the board no longer has."""
+    return StaleTarget(
+        f'Design variant "{name}" is no longer on the board; nothing was written.'
+    )
+
+
+def write_refused(reference: str, variant: str, error: BaseException) -> EditRejected:
+    """Name the footprint whose write failed, once the batch has been put back."""
+    where = f'{reference} in design variant "{variant}"' if variant else reference
+    reason = str(error) or type(error).__name__
+    return EditRejected(
+        f"Writing {where} failed: {reason}. The board was put back as it was."
+    )
 
 
 def copies(state: ComponentState) -> dict[str, list[tuple[str, bool]]]:

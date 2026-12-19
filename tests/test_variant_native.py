@@ -7,6 +7,7 @@ from dataclasses import FrozenInstanceError
 import importlib
 import os
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -497,7 +498,11 @@ def test_raw_native_write_cannot_succeed_with_unchanged_effective_flag(
     setattr(fp, getter, lambda *_args: False)
     before = adapter.snapshot()
 
-    with pytest.raises(backend_api.EditRejected, match="did not preserve"):
+    where = f'R1 in design variant "{variant}"' if variant else "R1"
+    with pytest.raises(
+        backend_api.EditRejected,
+        match=re.escape(f"Writing {where} failed: KiCad did not keep what was written"),
+    ):
         edit(adapter, variant, **{field: False})
 
     assert fp.GetAttributes() == 0

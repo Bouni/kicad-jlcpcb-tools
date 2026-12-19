@@ -12,7 +12,13 @@ thread under KiCad.
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
-from ..kicad_backend import BoardBackend, BoardLock, BoardSnapshot, ComponentEdit
+from ..kicad_backend import (
+    BoardBackend,
+    BoardLock,
+    BoardSnapshot,
+    ComponentEdit,
+    untrusts_board,
+)
 from ..lcsc import Lcsc
 from .assignments import Assignments, Outcome, TypedPart
 from .notify import Notice, Notifier
@@ -20,6 +26,17 @@ from .preferences import Preferences
 
 if TYPE_CHECKING:
     from .variants import VariantCache, VariantSession
+
+
+def failure_text(error: BaseException, label: str) -> str:
+    """Word a failed write for the user, headed by what they asked for.
+
+    An error after which the board is not trusted keeps its own words, as
+    ``PluginSession.report`` shows it: it says what happened to the board.
+    """
+    if untrusts_board(error):
+        return str(error)
+    return f"Unable to {label}: {error}"
 
 
 class Catalog(Protocol):
@@ -170,7 +187,7 @@ class PluginSession:
                 recheck()
             self._hold(self.backend.apply(label, edits))
         except Exception as error:
-            self.report(error, f"Unable to {label}: {error}")
+            self.report(error, failure_text(error, label))
             return False
         return True
 

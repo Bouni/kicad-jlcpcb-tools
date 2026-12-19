@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 
-from .variant_data_support import SavedNativeBoard, _native_session, session_module
+from .variant_data_support import (
+    SavedNativeBoard,
+    _native_session,
+    app_session,
+    session_module,
+)
 from .variant_native_support import (
     KICAD_FP_DNP,
     KICAD_FP_JUST_ADDED,
@@ -178,6 +183,47 @@ def test_a_batch_that_changes_nothing_is_not_written(tmp_path: Path) -> None:
     assert after.components == before.components
     assert not board.modified
     assert board.parts[0].GetVariant("A").fields["LCSC"] == state.lcsc
+
+
+def test_a_matrix_write_hands_the_backend_its_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The label the matrix gives a write is the one the backend writes under."""
+    _, session, _, _board = _native_session(tmp_path)
+    labels = []
+    write = session.board_session.write
+
+    def recording(label: str, edits: Any) -> Any:
+        labels.append(label)
+        return write(label, edits)
+
+    monkeypatch.setattr(session.board_session, "write", recording)
+    target = session.snapshot.target("component-1", "A")
+
+    session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),), "paste")
+
+    assert labels == ["paste"]
+    assert session.snapshot.get("component-1", "A").lcsc == "C999"
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (
+            backend_api.EditRejected("Writing R1 failed: refused."),
+            "Unable to paste: Writing R1 failed: refused.",
+        ),
+        (backend_api.StaleTarget("R1 changed."), "Unable to paste: R1 changed."),
+        (backend_api.BoardChanged("The PCB was closed."), "The PCB was closed."),
+        (backend_api.BoardUnread("The edit landed."), "The edit landed."),
+        (backend_api.EditRecoveryFailed("Recovery failed."), "Recovery failed."),
+    ],
+)
+def test_a_failed_write_is_headed_by_its_action_unless_the_board_is_untrusted(
+    error: Exception, text: str
+) -> None:
+    """Both views word a failed write alike; a lost board keeps its own words."""
+    assert app_session.failure_text(error, "paste") == text
 
 
 @pytest.mark.parametrize("blocked_by", ["generation", "unreliable", "save_as"])

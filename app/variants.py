@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
-from ..kicad_backend import StaleTarget
+from ..kicad_backend.edits import stale_target
 from ..variant.assembly import (
     BoardVariantSnapshot,
     StaleVariantTarget,
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from ..variant.assembly import VariantEdit
     from .session import PluginSession
 
-# The undo step a matrix edit makes.
+# What a matrix write does when its caller names nothing else: a cell edit.
 EDIT_LABEL = "edit design variants"
 
 
@@ -198,23 +198,23 @@ class VariantSession:
                 shown.get(target.component_id, target.variant_name).source_revision
                 != target.source_revision
             ):
-                raise StaleTarget(
-                    f"Footprint {component.reference} changed since it was read, "
-                    "or another took its key; nothing was written."
-                )
+                raise stale_target(component.reference)
             result.append(component_edit(component, edit))
         return result
 
-    def apply(self, edits: Sequence[VariantEdit]) -> BoardVariantSnapshot:
+    def apply(
+        self, edits: Sequence[VariantEdit], label: str = EDIT_LABEL
+    ) -> BoardVariantSnapshot:
         """Write the edits as one undo step, then show the board as it reads after it.
 
+        ``label`` says what the batch does, in the words the user chose it by.
         A batch that changes nothing is not written. Whatever stops it is
         raised, in the backend's words; the matrix is read again first, so it
         shows the board as it is.
         """
         self.require_editable()
         try:
-            board = self.board_session.write(EDIT_LABEL, self._component_edits(edits))
+            board = self.board_session.write(label, self._component_edits(edits))
         except Exception:
             # The backend has put back whatever it wrote; reading again
             # shows whether it could, and never replays an edit.

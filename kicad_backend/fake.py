@@ -16,10 +16,18 @@ from . import (
     BoardChanged,
     BoardLock,
     EditRecoveryFailed,
-    EditRejected,
     StaleTarget,
 )
-from .edits import check_batch, check_unshared, copies, edited_record, edited_state
+from .edits import (
+    check_batch,
+    check_unshared,
+    copies,
+    edited_record,
+    edited_state,
+    stale_target,
+    variant_gone,
+    write_refused,
+)
 from .records import (
     BoardInfo,
     BoardSnapshot,
@@ -255,15 +263,9 @@ class FakeBackend:
             component = self._in_variants(components[place])
             check_unshared(component.reference, component.uuid_count)
             if edit.variant and edit.variant not in names:
-                raise StaleTarget(
-                    f'Design variant "{edit.variant}" is no longer on the board; '
-                    "nothing was written."
-                )
+                raise variant_gone(edit.variant)
             if component.variant_revision(edit.variant) != edit.based_on:
-                raise StaleTarget(
-                    f"Footprint {component.reference} changed since it was read, "
-                    "or another took its key; nothing was written."
-                )
+                raise stale_target(component.reference)
             if not edit.variant:
                 state = edited_state(component.default, edit)
                 changed = state.revision != component.default.revision
@@ -328,18 +330,19 @@ class FakeBackend:
             written: list[
                 tuple[_Planned, Union[ComponentRecord, VariantRecord, None]]
             ] = []
+            reference = ""
             try:
                 for planned in prepared:
                     reference = self.components[planned.place].reference
                     written.append((planned, self._write(planned)))
                     if planned.key in self.fail_writes:
-                        raise RuntimeError(f"Writing {reference} failed")
+                        raise RuntimeError("KiCad refused it")
             except RuntimeError as error:
                 for planned, before in reversed(written):
                     if planned.key not in self.fail_restores:
                         self._restore(planned, before)
                 if any(planned.key in self.fail_restores for planned, _ in written):
                     raise EditRecoveryFailed(EDIT_RECOVERY_FAILED) from error
-                raise EditRejected(str(error)) from error
+                raise write_refused(reference, written[-1][0].variant, error) from error
             self.applied.append(label)
             return self.snapshot()

@@ -92,6 +92,16 @@ BOARD_UNREAD = (
 )
 
 
+def untrusts_board(error: BaseException) -> bool:
+    """Return whether the board is not trusted after this error.
+
+    Those errors are BoardChanged, BoardUnread among them, and
+    EditRecoveryFailed: each says what happened to the board, so a view
+    shows it in its own words.
+    """
+    return isinstance(error, (BoardChanged, EditRecoveryFailed))
+
+
 class BoardLock:
     """Whether the plugin may still trust the board it was opened for, and why not.
 
@@ -147,11 +157,11 @@ class BoardLock:
     def note(self, error: BaseException) -> bool:
         """Trip the lock on an error after which the board is not trusted.
 
-        Those are BoardChanged, BoardUnread among them, and
-        EditRecoveryFailed; the lock keeps the error's words, unless it was
-        tripped already. Return whether the error was one of them.
+        Those are the errors ``untrusts_board`` names; the lock keeps the
+        error's words, unless it was tripped already. Return whether the
+        error was one of them.
         """
-        if not isinstance(error, (BoardChanged, EditRecoveryFailed)):
+        if not untrusts_board(error):
             return False
         self.trip(str(error))
         return True
@@ -246,5 +256,6 @@ __all__ = [
     "component_state",
     "default_edit",
     "footprint_keys",
+    "untrusts_board",
     "variant_edit",
 ]
