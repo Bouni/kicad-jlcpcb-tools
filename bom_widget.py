@@ -9,7 +9,13 @@ from collections.abc import Callable
 import wx  # pylint: disable=import-error
 
 from .board_parts import placement_sides
-from .bom_estimation.assembly_mode import MIN_ASSEMBLY_BOARDS, AssemblyModeDecision
+from .bom_estimation.assembly_mode import (
+    MAX_ASSEMBLY_BOARDS,
+    MIN_ASSEMBLY_BOARDS,
+    AssemblyModeDecision,
+    board_count_increment,
+    normalize_board_count,
+)
 from .bom_estimation.view import evaluate_bom_estimate, selected_assembly_parts
 from .helpers import HighResWxSize
 from .kicad_backend.records import BoardSnapshot
@@ -25,9 +31,7 @@ class BomEstimatorWidget:
         window: wx.Window,
         board_count: int,
         force_standard: bool,
-        on_board_count_spin: Callable[[wx.SpinEvent], None],
-        on_board_count_text: Callable[[wx.CommandEvent], None],
-        on_board_count_text_timer: Callable[[wx.TimerEvent], None],
+        on_board_count: Callable[[int], None],
         on_force_standard_changed: Callable[[wx.CommandEvent], None],
         on_details: Callable[[wx.CommandEvent], None],
         on_help: Callable[[wx.CommandEvent], None],
@@ -45,19 +49,20 @@ class BomEstimatorWidget:
             5,
         )
 
+        self._on_board_count = on_board_count
         self.boards_input = wx.SpinCtrl(
             parent,
             wx.ID_ANY,
             min=MIN_ASSEMBLY_BOARDS,
-            max=10000,
+            max=MAX_ASSEMBLY_BOARDS,
             initial=board_count,
             size=HighResWxSize(window, wx.Size(90, -1)),
         )
-
+        self._set_board_increment(board_count)
         self.text_timer = wx.Timer(parent)
-        parent.Bind(wx.EVT_TIMER, on_board_count_text_timer, self.text_timer)
-        self.boards_input.Bind(wx.EVT_SPINCTRL, on_board_count_spin)
-        self.boards_input.Bind(wx.EVT_TEXT, on_board_count_text)
+        parent.Bind(wx.EVT_TIMER, self._on_text_timer, self.text_timer)
+        self.boards_input.Bind(wx.EVT_SPINCTRL, self._on_spin)
+        self.boards_input.Bind(wx.EVT_TEXT, self._on_text)
 
         controls_sizer.Add(
             self.boards_input,
@@ -107,6 +112,34 @@ class BomEstimatorWidget:
             wx.LEFT | wx.RIGHT | wx.TOP | wx.EXPAND,
             5,
         )
+
+    def _set_board_increment(self, count: int) -> None:
+        if hasattr(self.boards_input, "SetIncrement"):
+            self.boards_input.SetIncrement(board_count_increment(count))
+
+    def _apply_board_count(self, count: int) -> None:
+        count = normalize_board_count(count)
+        self.boards_input.SetValue(count)
+        self._set_board_increment(count)
+        self._on_board_count(count)
+
+    def _on_spin(self, _event: wx.SpinEvent) -> None:
+        self._apply_board_count(self.boards_input.GetValue())
+
+    def _on_text(self, _event: wx.CommandEvent) -> None:
+        if hasattr(self.text_timer, "StartOnce"):
+            self.text_timer.StartOnce(300)
+        else:
+            self.text_timer.Start(300, oneShot=True)
+
+    def _on_text_timer(self, _event: wx.TimerEvent) -> None:
+        # The generic wx control can retain its old numeric value until focus leaves.
+        control = self.boards_input
+        try:
+            count = int(control.GetTextValue())
+        except (AttributeError, ValueError):
+            count = control.GetValue()
+        self._apply_board_count(count)
 
     def set_visible(self, show: bool):
         """Show or hide the full estimator panel."""
