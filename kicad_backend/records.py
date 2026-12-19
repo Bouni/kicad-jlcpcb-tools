@@ -22,6 +22,12 @@ from types import MappingProxyType
 from typing import Any
 
 
+def _digest(content: Any) -> str:
+    """Digest JSON-able content the one way every revision here is digested."""
+    encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class BoardInfo:
     """The open board."""
@@ -139,9 +145,7 @@ class ComponentState:
                 content = (*content, sorted(self.overridden))
             if self.own_record:
                 content = (*content, "own record")
-            encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
-            digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-            object.__setattr__(self, "_revision", digest)
+            object.__setattr__(self, "_revision", _digest(content))
         return self._revision
 
     @property
@@ -221,6 +225,52 @@ def variant_state(
 
 
 @dataclass(frozen=True)
+class VariantRecord:
+    """A footprint's record for one design variant, as KiCad keeps it.
+
+    ``fields`` holds the text the variant gives fields of its own. Once a
+    footprint has a record for a variant, the variant's flags are the
+    record's own; without one, the variant shows the footprint's fields and
+    flags.
+    """
+
+    fields: Mapping[str, str] = field(default_factory=dict)
+    dnp: bool = False
+    exclude_from_bom: bool = False
+    exclude_from_pos: bool = False
+
+    def __post_init__(self) -> None:
+        """Hold the fields read-only, so a record cannot change once made."""
+        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+
+    def state(self, default: ComponentState) -> ComponentState:
+        """Return the footprint's state in the variant, ``default`` being its own."""
+        return variant_state(
+            default,
+            self.fields,
+            dnp=self.dnp,
+            exclude_from_bom=self.exclude_from_bom,
+            exclude_from_pos=self.exclude_from_pos,
+            own_record=True,
+        )
+
+
+def variant_revision(revision: str, variant: str, state: ComponentState) -> str:
+    """Return the digest an edit of a footprint in ``variant`` quotes.
+
+    ``revision`` is the footprint's ``ComponentRecord.revision`` and
+    ``state`` its state in the variant. Default ("") quotes ``revision``
+    alone. A design variant's edit also quotes the variant's own state,
+    which shows the footprint's own text wherever the variant overrides
+    nothing, so a change to either makes the edit stale.
+    """
+    if not variant:
+        return revision
+    content = [revision, variant, state.revision]
+    return _digest(content)
+
+
+@dataclass(frozen=True)
 class ComponentRecord:
     """One footprint: identity, placement, pads, courtyard and its state in each variant."""
 
@@ -263,18 +313,8 @@ class ComponentRecord:
         )
 
     def variant_revision(self, variant: str) -> str:
-        """Return the digest an edit of it in ``variant`` quotes.
-
-        Default ("") quotes ``revision``. A design variant's edit also
-        quotes the variant's own state, which shows the footprint's own text
-        wherever the variant overrides nothing, so a change to either makes
-        the edit stale.
-        """
-        if not variant:
-            return self.revision
-        content = [self.revision, variant, self.states[variant].revision]
-        encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
-        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        """Return the digest an edit of it in ``variant`` quotes; see ``variant_revision``."""
+        return variant_revision(self.revision, variant, self.states[variant])
 
 
 def footprint_revision(
@@ -295,8 +335,7 @@ def footprint_revision(
     did stale once one is deleted, whichever the survivor is.
     """
     content = [uuid, uuid_count, footprint_lib_id, schematic_path, side, state.revision]
-    encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return _digest(content)
 
 
 def footprint_keys(uuids: Iterable[str]) -> list[str]:
@@ -334,18 +373,25 @@ class ComponentEdit:
 
     ``key`` is the footprint's key in the snapshot the edit was made from
     (see ``footprint_keys``), and ``based_on`` that footprint's
-    ``ComponentRecord.revision``. A backend writes nothing once the
-    footprint has changed since, nor to a footprint that shares its UUID.
-    Names are KiCad's field and flag names. Which field holds an assignment,
-    and whether it is shown, is decided by the caller; the backend only
-    performs the operations it is given.
+    ``ComponentRecord.variant_revision`` for the edit's ``variant``. A
+    backend writes nothing once the footprint has changed since, nor to a
+    footprint that shares its UUID. Names are KiCad's field and flag names.
+    Which field holds an assignment, and whether it is shown, is decided by
+    the caller; the backend only performs the operations it is given.
+
+    An edit with a ``variant`` writes the footprint's record for that design
+    variant: ``set_fields`` give the variant text of its own, ``use_base``
+    names fields whose own text it drops, so they show the footprint's again,
+    and ``flags`` set the variant's own. A variant holds no field visibility.
     """
 
     key: str
     based_on: str
     set_fields: tuple[tuple[str, str], ...] = ()
     field_visibility: tuple[tuple[str, bool], ...] = ()
-    flags: tuple[tuple[str, bool], ...] = ()  # exclude_from_bom, exclude_from_pos
+    flags: tuple[tuple[str, bool], ...] = ()  # dnp, exclude_from_bom, exclude_from_pos
+    variant: str = ""  # "" edits the footprint itself
+    use_base: tuple[str, ...] = ()  # variants only: drop these fields' own text
 
     def __post_init__(self) -> None:
         """Hold every operation as a tuple, so an edit cannot change once made."""
@@ -353,11 +399,24 @@ class ComponentEdit:
             object.__setattr__(
                 self, name, tuple(tuple(pair) for pair in getattr(self, name))
             )
+        object.__setattr__(self, "use_base", tuple(self.use_base))
 
 
 def default_edit(component: ComponentRecord, **operations: Any) -> ComponentEdit:
     """Edit a footprint's own fields and flags, from the footprint as it was read."""
     return ComponentEdit(component.key, component.revision, **operations)
+
+
+def variant_edit(
+    component: ComponentRecord, variant: str, **operations: Any
+) -> ComponentEdit:
+    """Edit a footprint in ``variant``, "" for its own, from the footprint as it was read."""
+    return ComponentEdit(
+        component.key,
+        component.variant_revision(variant),
+        variant=variant,
+        **operations,
+    )
 
 
 @dataclass(frozen=True)

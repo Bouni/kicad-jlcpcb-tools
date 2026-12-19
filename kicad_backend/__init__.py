@@ -24,9 +24,11 @@ from .records import (
     FieldRecord,
     PadRecord,
     VariantDefinition,
+    VariantRecord,
     component_state,
     default_edit,
     footprint_keys,
+    variant_edit,
 )
 
 
@@ -242,7 +244,9 @@ __all__ = [
     "StaleTarget",
     "Unsupported",
     "VariantDefinition",
+    "VariantRecord",
     "component_state",
     "default_edit",
     "footprint_keys",
+    "variant_edit",
 ]

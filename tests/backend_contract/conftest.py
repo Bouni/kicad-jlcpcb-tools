@@ -51,6 +51,13 @@ def backend_modules() -> Iterator[SimpleNamespace]:
         )
 
 
+def _factory(
+    request: pytest.FixtureRequest, backend_modules: SimpleNamespace
+) -> Callable[..., Board]:
+    builder = BUILDERS[request.param]
+    return lambda parts, *variants: builder(backend_modules, parts, request, *variants)
+
+
 @pytest.fixture(params=["fake", pytest.param("swig", marks=NATIVE_KICAD)])
 def board(
     request: pytest.FixtureRequest, backend_modules: SimpleNamespace
@@ -59,5 +66,20 @@ def board(
 
     A ``Variants`` after the parts gives the board design variants.
     """
-    builder = BUILDERS[request.param]
-    return lambda parts, *variants: builder(backend_modules, parts, request, *variants)
+    return _factory(request, backend_modules)
+
+
+@pytest.fixture(
+    params=[
+        "fake",
+        pytest.param("swig", marks=[*NATIVE_KICAD, pytest.mark.kicad_variants]),
+    ]
+)
+def variant_board(
+    request: pytest.FixtureRequest, backend_modules: SimpleNamespace
+) -> Callable[..., Board]:
+    """Return ``board``'s factory for a test that needs KiCad's design variants.
+
+    The SWIG backend runs it only on a KiCad that stores them.
+    """
+    return _factory(request, backend_modules)

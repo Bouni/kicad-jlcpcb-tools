@@ -8,10 +8,10 @@ shows the footprint's own fields and flags. Only a dialect that
 ``holds_variants`` has these calls.
 """
 
-from typing import Any
+from typing import Any, Optional
 
 from .. import BackendError
-from ..records import ComponentState, VariantDefinition, variant_state
+from ..records import ComponentState, VariantDefinition, VariantRecord, variant_state
 
 
 def _kicad_case(name: str) -> str:
@@ -48,6 +48,43 @@ def read_definitions(board: Any) -> tuple[VariantDefinition, ...]:
     return tuple(definitions)
 
 
+def read_record(footprint: Any, name: str) -> Optional[VariantRecord]:  # noqa: UP045
+    """Read a footprint's record for the variant ``name``; None where it has none."""
+    record = footprint.GetVariant(name)
+    if record is None:
+        return None
+    return VariantRecord(
+        {str(key): str(text) for key, text in record.GetFields().items()},
+        bool(record.GetDNP()),
+        bool(record.GetExcludedFromBOM()),
+        bool(record.GetExcludedFromPosFiles()),
+    )
+
+
+def write_record(
+    pcbnew: Any,
+    footprint: Any,
+    name: str,
+    record: Optional[VariantRecord],  # noqa: UP045
+) -> None:
+    """Make ``record`` the footprint's record for the variant ``name``; None removes it.
+
+    KiCad replaces a record whole, so a field the record no longer names
+    goes, and the variant shows the footprint's own text for it again.
+    """
+    if record is None:
+        if footprint.GetVariant(name) is not None:
+            footprint.DeleteVariant(name)
+        return
+    variant = pcbnew.FOOTPRINT_VARIANT(name)
+    variant.SetDNP(record.dnp)
+    variant.SetExcludedFromBOM(record.exclude_from_bom)
+    variant.SetExcludedFromPosFiles(record.exclude_from_pos)
+    for field_name, text in record.fields.items():
+        variant.SetFieldValue(field_name, text)
+    footprint.SetVariant(variant)
+
+
 def read_variant_state(
     footprint: Any, name: str, default: ComponentState
 ) -> ComponentState:
@@ -60,12 +97,8 @@ def read_variant_state(
     field the footprint holds twice by its first copy, so such a field is
     checked only where the variant overrides it.
     """
-    record = footprint.GetVariant(name)
-    overrides = (
-        {}
-        if record is None
-        else {str(key): str(text) for key, text in record.GetFields().items()}
-    )
+    record = read_record(footprint, name)
+    overrides = {} if record is None else dict(record.fields)
     state = variant_state(
         default,
         overrides,

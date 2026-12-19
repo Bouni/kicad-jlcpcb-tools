@@ -6,11 +6,18 @@ accepts the same batches and checks its writes against the same result.
 """
 
 from collections.abc import Iterable, Sequence
+from typing import Optional
 
 from . import EditRejected
-from .records import ComponentEdit, ComponentState, FieldRecord, component_state
+from .records import (
+    ComponentEdit,
+    ComponentState,
+    FieldRecord,
+    VariantRecord,
+    component_state,
+)
 
-FLAGS = ("exclude_from_bom", "exclude_from_pos")
+FLAGS = ("dnp", "exclude_from_bom", "exclude_from_pos")
 
 
 def _names(pairs: Iterable[tuple[str, object]], kind: str) -> list[str]:
@@ -25,21 +32,47 @@ def _names(pairs: Iterable[tuple[str, object]], kind: str) -> list[str]:
     return names
 
 
+def _check_use_base(edit: ComponentEdit, set_names: list[str]) -> None:
+    """Reject a ``use_base`` no backend may perform.
+
+    Only a design variant has text of its own to drop, and an edit cannot
+    both set a field and drop it.
+    """
+    if not edit.use_base:
+        return
+    if not edit.variant:
+        raise EditRejected("Only a design variant has fields of its own to drop")
+    if any(not isinstance(name, str) or not name for name in edit.use_base):
+        raise EditRejected("Each field to drop needs a name")
+    if len(set(edit.use_base)) != len(edit.use_base):
+        raise EditRejected("A field to drop appears twice in one edit")
+    if set(edit.use_base) & set(set_names):
+        raise EditRejected("One edit cannot both set a field and drop it")
+
+
 def check_batch(edits: Sequence[ComponentEdit]) -> tuple[ComponentEdit, ...]:
     """Reject a batch no backend may write, before the board is read.
 
-    Each footprint takes at most one edit, so a batch cannot depend on the
-    order its edits are written in.
+    Each footprint takes at most one edit for itself and one for each
+    design variant, so a batch cannot depend on the order its edits are
+    written in.
     """
     batch = tuple(edits)
     targets = set()
     for edit in batch:
         if not isinstance(edit, ComponentEdit):
             raise EditRejected("A batch holds ComponentEdits only")
-        if edit.key in targets:
-            raise EditRejected("Combine changes for each footprint into one edit")
-        targets.add(edit.key)
-        _names(edit.set_fields, "field")
+        if not isinstance(edit.variant, str):
+            raise EditRejected("A design variant is named by text")
+        if (edit.key, edit.variant) in targets:
+            raise EditRejected(
+                "Combine changes for each footprint and variant into one edit"
+            )
+        targets.add((edit.key, edit.variant))
+        set_names = _names(edit.set_fields, "field")
+        _check_use_base(edit, set_names)
+        if edit.variant and edit.field_visibility:
+            raise EditRejected("A design variant shows or hides no field of its own")
         if any(not isinstance(text, str) for _name, text in edit.set_fields):
             raise EditRejected("Field text must be text")
         _names(edit.field_visibility, "visibility")
@@ -108,13 +141,43 @@ def edited_state(
                 FieldRecord(replaced.name, *held[replaced.name][later[replaced.name]])
             )
             later[replaced.name] += 1
-    flags = {
+    return component_state(records, **_flags(state, edit))
+
+
+def edited_record(
+    state: ComponentState,
+    record: Optional[VariantRecord],  # noqa: UP045
+    edit: ComponentEdit,
+) -> Optional[VariantRecord]:  # noqa: UP045
+    """Return the record a footprint holds for ``edit.variant`` once it is written.
+
+    ``state`` is the footprint's state in the variant and ``record`` its
+    record for it, None where it has none. An edit that sets a field or a
+    flag gives the variant a record, even with the value it already shows:
+    from then on the variant keeps it when the footprint's own changes. A
+    new record holds no text of its own yet, and the flags the variant
+    shows, which without a record are the footprint's own; so only what the
+    edit asks for changes. Dropping text a variant does not hold gives it no
+    record. The edit changes the board when the record it returns differs
+    from ``record``.
+    """
+    if record is None and not edit.set_fields and not edit.flags:
+        return None
+    fields = dict(record.fields) if record is not None else {}
+    for name in edit.use_base:
+        fields.pop(name, None)
+    fields.update(edit.set_fields)
+    return VariantRecord(fields, **_flags(state, edit))
+
+
+def _flags(state: ComponentState, edit: ComponentEdit) -> dict[str, bool]:
+    """Return the flags ``state`` holds once ``edit`` sets its own."""
+    return {
         "dnp": state.dnp,
         "exclude_from_bom": state.exclude_from_bom,
         "exclude_from_pos": state.exclude_from_pos,
         **dict(edit.flags),
     }
-    return component_state(records, **flags)
 
 
 def same_state(left: ComponentState, right: ComponentState) -> bool:

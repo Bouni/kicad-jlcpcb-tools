@@ -8,6 +8,7 @@ does differently. The operations take live SWIG objects, which stay inside
 from contextlib import suppress
 from typing import Any
 
+from ... import EditRejected
 from ...records import ComponentEdit, FieldRecord
 
 
@@ -19,6 +20,8 @@ class Dialect:
     - ``major``: the KiCad major.
     - ``builtin_fields``: the fields every footprint has, in KiCad's order.
     - ``holds_dnp``: whether a footprint has a DNP flag.
+    - ``dnp_bit``: the footprint attribute bit that holds it, 0 where there
+      is none. KiCad moves it in SetDNP(); its value differs between majors.
     - ``keeps_repeated_fields``: whether a footprint keeps two fields with
       one name.
     - ``shows_fields``: whether a field other than Reference and Value can
@@ -36,6 +39,7 @@ class Dialect:
     major: int
     builtin_fields: tuple[str, ...]
     holds_dnp: bool
+    dnp_bit: int
     keeps_repeated_fields: bool
     shows_fields: bool
     sorts_fields: bool
@@ -71,6 +75,10 @@ class Dialect:
 
     def check_writable(self, edit: ComponentEdit) -> None:
         """Refuse what this KiCad cannot store, before anything is written."""
+        if edit.variant and not self.holds_variants:
+            raise EditRejected(f"KiCad {self.major} has no design variants to edit")
+        if not self.holds_dnp and any(name == "dnp" for name, _value in edit.flags):
+            raise EditRejected(f"KiCad {self.major} has no DNP flag")
 
     def write_fields(self, footprint: Any, edit: ComponentEdit) -> None:
         """Set the fields an edit names, and show or hide them.

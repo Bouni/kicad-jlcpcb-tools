@@ -416,7 +416,13 @@ def test_a_default_edit_names_the_footprints_key_and_quotes_its_revision(
         {"field_visibility": (("LCSC", 0),)},
         {"flags": (("exclude_from_bom", 1),)},
         {"flags": (("exclude_from_bom", True), ("exclude_from_bom", False))},
-        {"flags": (("dnp", True),)},
+        {"flags": (("dnp", True), ("dnp", False))},
+        {"use_base": ("LCSC",)},
+        {"variant": "A", "use_base": ("",)},
+        {"variant": "A", "use_base": ("LCSC", "LCSC")},
+        {"variant": "A", "use_base": ("LCSC",), "set_fields": (("LCSC", "C1"),)},
+        {"variant": "A", "field_visibility": (("LCSC", False),)},
+        {"variant": 1},
     ],
 )
 def test_a_malformed_edit_is_rejected_before_the_board_is_read(
