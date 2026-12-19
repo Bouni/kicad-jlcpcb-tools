@@ -223,6 +223,7 @@ class FakeBackend:
                     dnp=record.dnp,
                     exclude_from_bom=record.exclude_from_bom,
                     exclude_from_pos=record.exclude_from_pos,
+                    own_record=True,
                 )
             )
         return replace(component, states=states)

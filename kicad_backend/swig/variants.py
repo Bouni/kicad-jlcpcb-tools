@@ -72,6 +72,7 @@ def read_variant_state(
         dnp=bool(footprint.GetDNPForVariant(name)),
         exclude_from_bom=bool(footprint.GetExcludedFromBOMForVariant(name)),
         exclude_from_pos=bool(footprint.GetExcludedFromPosFilesForVariant(name)),
+        own_record=record is not None,
     )
     repeated = {held.name for held in default.replaced_fields}.difference(overrides)
     for field_name, held in state.fields.items():

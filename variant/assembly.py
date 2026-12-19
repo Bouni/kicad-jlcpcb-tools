@@ -18,7 +18,11 @@ from typing import Any, Union
 
 from ..board_parts import joint_facts, value_text
 from ..kicad_backend.records import BoardSnapshot, ComponentRecord, VariantDefinition
-from ..part_assignments import ResolvedAssignment, resolve_assignment
+from ..part_assignments import (
+    ResolvedAssignment,
+    is_assignment_alias,
+    resolve_assignment,
+)
 
 FieldValue = Union[str, bool]
 
@@ -179,6 +183,31 @@ def _check_unshared(board: BoardSnapshot) -> None:
     )
 
 
+def _check_unrepeated(board: BoardSnapshot) -> None:
+    """Refuse a board where a footprint holds its value or part number twice.
+
+    KiCad's footprint dialog accepts a second field with a name the
+    footprint already has. KiCad reads the first while the board is open and
+    keeps the last when it is reopened, so neither is the footprint's value
+    or part number for certain, and a write or a generated file could take
+    either. The refusal names each such field and the fix.
+    """
+    repeated = [
+        f'{component.reference} has more than one field named "{name}"'
+        for component in board.components
+        for name in component.default.duplicate_names
+        if name == "Value" or is_assignment_alias(name)
+    ]
+    if repeated:
+        raise NativeVariantError(
+            "; ".join(repeated)
+            + ". KiCad reads the first and keeps the last when the board is "
+            "reopened, so the variant matrix can't tell which one the footprint "
+            "holds. Remove the extra field from the footprint, save, and reopen "
+            "JLCPCB Tools."
+        )
+
+
 def _state(
     component: ComponentRecord, name: str, fields: dict[str, str]
 ) -> ComponentVariantState:
@@ -212,9 +241,11 @@ def assembly_snapshot(board: BoardSnapshot, board_id: str) -> BoardVariantSnapsh
     """Interpret a backend snapshot for the variant matrix.
 
     ``board_id`` names the plugin's store for the board. A board where
-    footprints share a UUID raises NativeVariantError, naming them.
+    footprints share a UUID, or where one holds its value or part number
+    twice, raises NativeVariantError, naming them.
     """
     _check_unshared(board)
+    _check_unrepeated(board)
     components = {component.key: component for component in board.components}
     inventory = tuple(sorted(components))
     states = []

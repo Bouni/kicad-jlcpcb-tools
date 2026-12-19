@@ -16,6 +16,7 @@ from ..core.settings_persistence import (
     changed_variant_preferences,
 )
 from ..enrichment.cache import AssemblyMetadataCache
+from ..kicad_backend import BOARD_REPLACED, BoardChanged
 from .generation_counter import generation_count_transaction, publication_guard
 
 if TYPE_CHECKING:
@@ -82,17 +83,21 @@ class VariantStore:
         self._assembly_metadata = cache
 
     def ensure_current_board(self) -> None:
-        """Require reopening after Save As without persisting a board registry.
+        """Refuse a board the plugin's lock refuses, as the session's board check does.
 
-        A board the editor no longer has raises BoardChanged and trips the
-        board's lock, as any failed board check does.
+        The lock is asked first: once it is tripped, the board is refused
+        with its reason and not read. Then the open board must be the
+        lock's and still saved under this store's name. Another board, the
+        same one saved under another name, or none trips the lock, so the
+        window and the matrix refuse it until JLCPCB Tools is reopened.
         """
-        with self.backend.lock.watch():
-            filename = self.backend.info().file_name
-        if not filename or Path(filename).resolve() != self.board_path:
-            raise VariantSnapshotError(
-                "The PCB filename changed; reopen the JLCPCB plugin."
-            )
+        lock = self.backend.lock
+        with lock.watch():
+            lock.check()
+            info = self.backend.info()
+            lock.admit(info.board_token)
+            if not info.file_name or Path(info.file_name).resolve() != self.board_path:
+                raise BoardChanged(BOARD_REPLACED)
 
     @contextlib.contextmanager
     def _read_database(self) -> Iterator[Optional[sqlite3.Connection]]:

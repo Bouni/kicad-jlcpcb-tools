@@ -580,6 +580,7 @@ def test_a_variant_state_puts_its_overrides_in_place(backend: SimpleNamespace) -
         dnp=False,
         exclude_from_bom=True,
         exclude_from_pos=False,
+        own_record=True,
     )
 
     assert [(f.name, f.text, f.visible) for f in state.fields.values()] == [
@@ -621,11 +622,37 @@ def test_an_override_is_part_of_a_variants_revision(backend: SimpleNamespace) ->
         dnp=default.dnp,
         exclude_from_bom=default.exclude_from_bom,
         exclude_from_pos=default.exclude_from_pos,
+        own_record=True,
     )
 
     assert same_text.fields == default.fields
     assert same_text.revision != default.revision
     assert default.revision == records.component_state(default.fields.values()).revision
+
+
+def test_a_record_of_its_own_is_part_of_a_variants_revision(
+    backend: SimpleNamespace,
+) -> None:
+    """A record whose flags are the footprint's is another state from no record.
+
+    The record's flags no longer follow the footprint's. A variant without
+    one has the footprint's own revision.
+    """
+    records = backend.records
+    default = backend.fake.component("R1", fields={"LCSC": "C1"}, dnp=True).default
+    flags = {
+        "dnp": default.dnp,
+        "exclude_from_bom": default.exclude_from_bom,
+        "exclude_from_pos": default.exclude_from_pos,
+    }
+    following = records.variant_state(default, {}, **flags, own_record=False)
+    held = records.variant_state(default, {}, **flags, own_record=True)
+
+    assert following == default
+    assert following.revision == default.revision
+    assert held.own_record
+    assert held != following
+    assert held.revision != following.revision
 
 
 def test_a_variants_revision_follows_its_state_and_the_footprint(

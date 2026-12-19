@@ -82,8 +82,11 @@ class ComponentState:
 
     In a design variant the fields and flags are the ones KiCad reports for
     that variant. ``overridden`` names the fields the variant gives text of
-    its own; every other field shows the footprint's own text. A Default
-    state overrides nothing.
+    its own; every other field shows the footprint's own text.
+    ``own_record`` says the footprint holds a record for the variant: its
+    flags are then the record's, even where they match the footprint's,
+    and no longer follow them. A Default state overrides nothing and holds
+    no record.
 
     Build states with ``component_state``.
     """
@@ -94,6 +97,7 @@ class ComponentState:
     exclude_from_pos: bool
     replaced_fields: tuple[FieldRecord, ...] = ()
     overridden: frozenset[str] = frozenset()
+    own_record: bool = False
     _revision: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -116,7 +120,8 @@ class ComponentState:
         """Return the digest of this state; an edit quotes the one it was made from.
 
         It covers every field's name, text and visibility, the three flags,
-        the replaced fields and, in a variant, the names it overrides. A
+        the replaced fields and, in a variant, the names it overrides and
+        whether the footprint holds a record for it. A
         read that never quotes it never pays for it: it is computed when
         first asked for.
         """
@@ -132,6 +137,8 @@ class ComponentState:
             )
             if self.overridden:
                 content = (*content, sorted(self.overridden))
+            if self.own_record:
+                content = (*content, "own record")
             encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
             digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
             object.__setattr__(self, "_revision", digest)
@@ -181,11 +188,13 @@ def variant_state(
     dnp: bool,
     exclude_from_bom: bool,
     exclude_from_pos: bool,
+    own_record: bool,
 ) -> ComponentState:
     """Build a footprint's state in a design variant, as KiCad resolves it.
 
     ``default`` is the footprint's own state and ``overrides`` the text the
-    variant gives fields of its own. Each overridden field takes the
+    variant gives fields of its own. ``own_record`` says the footprint holds
+    a record for the variant, whose flags are these. Each overridden field takes the
     variant's text in its own place and keeps its visibility; a field only
     the variant holds goes after the footprint's own, hidden, since the
     footprint has no field to show it by. Every other field shows the
@@ -207,6 +216,7 @@ def variant_state(
         bool(exclude_from_pos),
         default.replaced_fields,
         frozenset(overrides),
+        bool(own_record),
     )
 
 

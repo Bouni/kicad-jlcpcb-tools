@@ -21,7 +21,7 @@ from .variant_data_support import (
     board_session,
     store_module_impl as store_module,
 )
-from .variant_native_support import assembly
+from .variant_native_support import assembly, backend_api
 
 
 def test_assembly_rows_preserve_capture_flags_facts_and_natural_reference_order(
@@ -132,8 +132,10 @@ def test_save_as_invalidates_old_board_paths(tmp_path: Path, operation: str) -> 
         "display": store.get_display_preferences,
         "counter": store.increment_generation_count,
     }
-    with pytest.raises(store_module.VariantSnapshotError, match="reopen"):
+    with pytest.raises(backend_api.BoardChanged) as raised:
         actions[operation]()
+    assert str(raised.value) == backend_api.BOARD_REPLACED
+    assert store.backend.lock.reason == backend_api.BOARD_REPLACED
     assert not Path(store.dbfile).exists()
 
 
@@ -157,7 +159,7 @@ def test_output_and_layout_persist_per_board_and_return_independent_copies(
     assert _store(tmp_path).get_output_variant() == "removed"
     old_identity = first.board_id
     first.backend._pcbnew.GetBoard().filename = tmp_path / "saved-as.kicad_pcb"
-    with pytest.raises(store_module.VariantSnapshotError, match="reopen"):
+    with pytest.raises(backend_api.BoardChanged, match="Reopen JLCPCB Tools"):
         first.get_output_variant()
     saved_as = _store(tmp_path, "saved-as")
     assert saved_as.board_id != old_identity

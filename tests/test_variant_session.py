@@ -272,3 +272,131 @@ def test_variant_fields_reject_a_component_the_board_lost(tmp_path: Path) -> Non
 
     with pytest.raises(assembly.StaleVariantTarget, match="no longer exists"):
         session.variant_fields([target])
+
+
+class _SecondField:
+    """A second field with a name the footprint already has, as KiCad's dialog allows."""
+
+    def __init__(self, name: str, text: str) -> None:
+        self.name = name
+        self.text = text
+
+    def GetName(self) -> str:
+        return self.name
+
+    def GetText(self) -> str:
+        return self.text
+
+    def IsVisible(self) -> bool:
+        return False
+
+
+def _hold_twice(footprint: Footprint, name: str, text: str) -> _SecondField:
+    """Give ``footprint`` a second field named ``name``, after its own."""
+    second = _SecondField(name, text)
+    fields = footprint.GetFields
+    footprint.GetFields = lambda: [*fields(), second]  # type: ignore[method-assign]
+    return second
+
+
+REPEATED_LCSC = (
+    'R1 has more than one field named "LCSC". KiCad reads the first and keeps '
+    "the last when the board is reopened, so the variant matrix can't tell which "
+    "one the footprint holds. Remove the extra field from the footprint, save, "
+    "and reopen JLCPCB Tools."
+)
+
+
+def test_a_footprint_holding_its_part_number_twice_refuses_the_matrix(
+    tmp_path: Path,
+) -> None:
+    """The matrix names the footprint, the field and the fix instead of opening."""
+    board = SavedNativeBoard(tmp_path)
+    board.parts[0].SetField("LCSC", "C100")
+    board.parts[0].AddVariant("A").SetFieldValue("LCSC", "C200")
+    _hold_twice(board.parts[0], "LCSC", "C900")
+    with pytest.raises(assembly.NativeVariantError) as refused:
+        _native_session(tmp_path, board)
+    assert str(refused.value) == REPEATED_LCSC
+
+
+@pytest.mark.parametrize("action", ["default", "use_base", "generate"])
+def test_a_part_number_held_twice_after_opening_stops_edits_and_generation(
+    tmp_path: Path, action: str
+) -> None:
+    """Neither copy, nor the variant's own number, changes once the board is refused."""
+    _, session, _, _, board = _native_session(tmp_path)
+    edits = {
+        "default": assembly.VariantEdit(
+            session.snapshot.target("component-1", ""), (("lcsc", "C555"),)
+        ),
+        "use_base": assembly.VariantEdit(
+            session.snapshot.target("component-1", "A"), use_base=("lcsc",)
+        ),
+    }
+    second = _hold_twice(board.parts[0], "LCSC", "C900")
+    with pytest.raises(assembly.NativeVariantError) as refused:
+        if action == "generate":
+            session.begin_generation()
+        else:
+            session.apply((edits[action],))
+    assert str(refused.value) == REPEATED_LCSC
+    assert board.parts[0].fields["LCSC"] == "C100"
+    assert second.text == "C900"
+    assert board.parts[0].GetVariant("A").GetFieldValue("LCSC") == "C200"
+    assert not session.reliable
+    assert not session.generating
+
+
+def test_a_store_that_finds_the_board_saved_as_refuses_it_for_good(
+    tmp_path: Path,
+) -> None:
+    """The store admits the open board to the lock, so a rename it finds trips the lock.
+
+    Putting the name back does not bring the board back: the matrix
+    refreshes nothing and writes nothing until JLCPCB Tools is reopened.
+    """
+    _, session, store, _, board = _native_session(tmp_path)
+    target = session.snapshot.target("component-1", "A")
+    original = board.filename
+    board.filename = tmp_path / "renamed.kicad_pcb"
+    with pytest.raises(backend_api.BoardChanged) as raised:
+        store.assembly_rows(session.snapshot, "A")
+    assert str(raised.value) == backend_api.BOARD_REPLACED
+    assert session.lock.reason == backend_api.BOARD_REPLACED
+    board.filename = original
+    with pytest.raises(backend_api.BoardChanged, match="Reopen JLCPCB Tools"):
+        session.refresh()
+    with pytest.raises(backend_api.BoardChanged, match="Reopen JLCPCB Tools"):
+        session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
+    assert board.parts[0].GetVariant("A").GetFieldValue("LCSC") == "C200"
+
+
+def test_a_store_asks_the_lock_before_the_board(tmp_path: Path) -> None:
+    """Once the lock is tripped, the store refuses with its reason and reads nothing."""
+    _, session, store, _, _ = _native_session(tmp_path)
+    session.lock.trip(backend_api.BOARD_UNREAD)
+    store.backend._pcbnew.GetBoard = lambda: pytest.fail("the board was read")
+    with pytest.raises(backend_api.BoardChanged) as raised:
+        store.get_display_preferences()
+    assert str(raised.value) == backend_api.BOARD_UNREAD
+
+
+def test_a_variant_given_a_record_of_its_own_stales_edits_made_before(
+    tmp_path: Path,
+) -> None:
+    """A record fixes the variant's flags, even ones it sets to the footprint's own.
+
+    Before, the variant's flags followed the footprint's; after, they don't,
+    so an edit made from the earlier read is refused.
+    """
+    board = SavedNativeBoard(tmp_path)
+    _, session, _, _, board = _native_session(tmp_path, board)
+    before = session.snapshot.target("component-1", "A")
+    session.apply((assembly.VariantEdit(before, (("bom", True),)),))
+    assert board.parts[0].GetVariant("A") is not None
+    assert session.snapshot.get("component-1", "A").bom
+    assert session.snapshot.target("component-1", "A") != before
+    with pytest.raises(assembly.StaleVariantTarget):
+        session.apply((assembly.VariantEdit(before, (("pop", False),)),))
+    assert not board.parts[0].GetVariant("A").GetDNP()

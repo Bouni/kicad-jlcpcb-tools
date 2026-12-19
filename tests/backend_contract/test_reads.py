@@ -311,3 +311,37 @@ def test_design_variants_read_back(board: MakeBoard) -> None:
     assert second.states["A"] == second.states["B"] == second.default
     assert first.variant_revision("A") != first.variant_revision("B")
     assert first.variant_revision("") == first.revision
+    assert named.own_record
+    assert not first.states["B"].own_record and not first.default.own_record
+
+
+def test_a_record_giving_the_footprints_own_flags_is_still_the_variants(
+    board: MakeBoard,
+) -> None:
+    """A record that overrides nothing, with the footprint's flags, is read as held.
+
+    Its flags no longer follow the footprint's, so the variant's revision is
+    not the one it had without the record.
+    """
+    variants = Variants((("A", ""), ("B", "")))
+    part = Part(
+        "R1",
+        exclude_from_bom=True,
+        records=(RecordSpec("A", exclude_from_bom=True),),
+    )
+    made = board([part], variants)
+    (component,) = made.backend.snapshot().components
+    if not made.holds_variants:
+        assert set(component.states) == {""}
+        return
+
+    held, following = component.states["A"], component.states["B"]
+    assert held.own_record and not following.own_record
+    assert held.fields == following.fields == component.default.fields
+    assert (held.dnp, held.exclude_from_bom, held.exclude_from_pos) == (
+        False,
+        True,
+        False,
+    )
+    assert held.overridden == frozenset()
+    assert component.variant_revision("A") != component.variant_revision("B")
