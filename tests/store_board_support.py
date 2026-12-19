@@ -18,10 +18,11 @@ class Footprint:
         self.reference = reference
         self.lcsc = lcsc
         self.value = "10k"
+        self.library = "Lib"
         self.footprint = "R_0603"
         self.attributes = 0  # KiCad's bits: 8 excludes from the BOM, 4 from placement
         self.dnp = False
-        self.pads: list[Any] = []
+        self.pads: list[Any] = []  # pads, or the kinds of pad to build
         self.fields: Optional[dict[str, str]] = None  # noqa: UP045
 
     def record(self, fake: ModuleType, uuid: str) -> Any:
@@ -30,12 +31,12 @@ class Footprint:
             self.reference,
             uuid=uuid,
             value=self.value,
-            footprint=f"Lib:{self.footprint}",
+            footprint=f"{self.library}:{self.footprint}",
             fields=self.fields if self.fields is not None else {"LCSC": self.lcsc},
             dnp=self.dnp,
             exclude_from_bom=bool(self.attributes & 8),
             exclude_from_pos=bool(self.attributes & 4),
-            pads=self.pads,
+            pads=[fake.pad(pad) if isinstance(pad, str) else pad for pad in self.pads],
         )
 
 

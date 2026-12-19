@@ -44,14 +44,20 @@ ASSEMBLY_FACTS = (
     "is_dnp",
 )
 
+# What makes two footprints one part to place, beyond the short footprint
+# name the CSV files show: two libraries can each hold a "Power" footprint.
+PLACEMENT_FACTS = ("footprint_lib_id", "pad_count", "has_tht")
+
 
 def require_matching_copies(parts: Iterable[dict[str, Any]]) -> None:
     """Refuse footprints that share a reference but not what is assembled there.
 
     A panel repeats every reference once per board. Its copies agree, so the
     BOM names the reference once, as JLC requires, and each copy is placed.
-    Copies that differ could take another footprint's part, so they stop
-    generation, and every such reference is named. Copies whose own flags
+    Copies that differ, even only in the library their footprint comes from,
+    its solder joints or whether one is through-hole, could take another
+    footprint's part, so they stop generation, and every such reference is
+    named. Copies whose own flags
     keep them out of both outputs (DNP, or excluded from the BOM and the
     position file), such as logos still named REF**, take no part, so they
     match one another whatever else they carry.
@@ -62,7 +68,13 @@ def require_matching_copies(parts: Iterable[dict[str, Any]]) -> None:
         absent = part.get("is_dnp", False) or (
             part["exclude_from_bom"] and part["exclude_from_pos"]
         )
-        facts = () if absent else tuple(part.get(key, False) for key in ASSEMBLY_FACTS)
+        facts = (
+            ()
+            if absent
+            else tuple(
+                part.get(key, False) for key in (*ASSEMBLY_FACTS, *PLACEMENT_FACTS)
+            )
+        )
         if seen.setdefault(part["reference"], facts) != facts:
             differing[part["reference"]] = None
     if differing:
@@ -202,6 +214,7 @@ def part_facts(component: ComponentRecord) -> dict[str, Any]:
         "reference": component.reference,
         "value": value_text(component),
         "footprint": library_item_name(component.footprint_lib_id),
+        "footprint_lib_id": component.footprint_lib_id,
         "lcsc": lcsc,
         "assignment_status": assignment.status,
         **flags,

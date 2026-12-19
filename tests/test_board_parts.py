@@ -43,6 +43,7 @@ def test_part_facts_read_the_default_state(parts: SimpleNamespace) -> None:
         "reference": "U1",
         "value": "LM358",
         "footprint": "SOIC-8",
+        "footprint_lib_id": "Package_SO:SOIC-8",
         "lcsc": "C7950",
         "assignment_status": "valid",
         "exclude_from_bom": False,

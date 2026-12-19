@@ -230,6 +230,29 @@ def test_copies_that_disagree_cannot_collapse_into_one_bom_row(
         store.read_bom_parts()
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"library": "LibB"},
+        {"pads": ["smd", "smd", "smd"]},
+        {"pads": ["pth", "smd"]},
+    ],
+)
+def test_copies_must_be_one_footprint_not_just_one_name(
+    store_module: ModuleType, tmp_path: Path, change: dict[str, object]
+) -> None:
+    """Unassigned J1s named Power in two libraries could share a part (#965)."""
+    first, copy = Footprint("J1", lcsc=""), Footprint("J1", lcsc="")
+    for footprint in (first, copy):
+        footprint.value, footprint.footprint = "DC IN", "Power"
+        footprint.pads = ["smd", "smd"]
+    for name, value in change.items():
+        setattr(copy, name, value)
+    store = make_store(store_module, tmp_path, Board(first, copy))
+    with pytest.raises(ValueError, match="share a reference.*: J1\\."):
+        store.read_bom_parts()
+
+
 @pytest.mark.parametrize("reference", ["", "?", "*"])
 def test_unlisted_references_are_not_looked_up(
     store_module: ModuleType, tmp_path: Path, reference: str
