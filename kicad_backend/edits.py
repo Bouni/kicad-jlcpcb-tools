@@ -187,21 +187,32 @@ def edited_record(
     record for it, None where it has none. An edit that sets a field or a
     flag gives the variant a record, even with the value it already shows:
     from then on the variant keeps it when the footprint's own changes. A
-    new record holds no text of its own yet, and the flags the variant
-    shows, which without a record are the footprint's own, as the batch
-    leaves them: ``own_flags`` are those the batch's edit of the footprint
-    itself sets. So only what the edit asks for changes. Dropping text a
-    variant does not hold gives it no record. The edit changes the board
-    when the record it returns differs from ``record``.
+    record keeps the flags it holds, whatever KiCad's getters report, so an
+    edit of its text never writes a getter's answer into it. A new record
+    holds no text of its own yet, and the flags the variant shows, which
+    without a record are the footprint's own, as the batch leaves them:
+    ``own_flags`` are those the batch's edit of the footprint itself sets.
+    So only what the edit asks for changes. Dropping text a variant does
+    not hold gives it no record. The edit changes the board when the
+    record it returns differs from ``record``.
     """
     if record is None and not edit.set_fields and not edit.flags:
         return None
-    fields = dict(record.fields) if record is not None else {}
+    if record is None:
+        fields: dict[str, str] = {}
+        flags = _flags(state, own_flags, edit.flags)
+    else:
+        fields = dict(record.fields)
+        flags = {
+            "dnp": record.dnp,
+            "exclude_from_bom": record.exclude_from_bom,
+            "exclude_from_pos": record.exclude_from_pos,
+            **dict(edit.flags),
+        }
     for name in edit.use_base:
         fields.pop(name, None)
     fields.update(edit.set_fields)
-    inherited = () if record is not None else own_flags
-    return VariantRecord(fields, **_flags(state, inherited, edit.flags))
+    return VariantRecord(fields, **flags)
 
 
 def _flags(

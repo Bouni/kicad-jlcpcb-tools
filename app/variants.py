@@ -173,19 +173,18 @@ class VariantSession:
                 "Variant data is unavailable. Refresh before editing or generating."
             )
 
-    def _component_edits(self, edits: Sequence[VariantEdit]) -> list[ComponentEdit]:
-        """Turn matrix edits into the backend's, from the board as it now reads.
+    def _targets(
+        self, board: BoardSnapshot, edits: Sequence[VariantEdit]
+    ) -> list[ComponentRecord]:
+        """Return each edit's footprint in ``board``, refusing an edit gone stale.
 
         An edit made for another board, or for a footprint or a variant the
         board no longer has, is stale. So is one whose target the matrix now
         reads at another revision: the footprint, the variant, the
-        footprint's placement or its pads changed since. Each edit quotes
-        the revision the backend just read, so the backend refuses one whose
-        footprint changes before the write. A board the matrix cannot show,
-        as one whose footprints share a UUID or a reference, is refused
-        before anything is written.
+        footprint's placement or its pads changed since. A board the matrix
+        cannot show, as one whose footprints share a UUID or a reference, is
+        refused.
         """
-        board = self.board_session.read_board()
         shown = assembly_snapshot(board, self.cache.board_id)
         result = []
         for edit in edits:
@@ -203,8 +202,16 @@ class VariantSession:
                 != target.source_revision
             ):
                 raise stale_target(component.reference)
-            result.append(component_edit(component, edit))
+            result.append(component)
         return result
+
+    def _component_edits(self, edits: Sequence[VariantEdit]) -> list[ComponentEdit]:
+        """Turn matrix edits into the backend's, from the board as it now reads."""
+        board = self.board_session.read_board()
+        return [
+            component_edit(component, edit)
+            for component, edit in zip(self._targets(board, edits), edits)
+        ]
 
     def apply(
         self, edits: Sequence[VariantEdit], label: str = EDIT_LABEL
@@ -212,15 +219,24 @@ class VariantSession:
         """Write the edits as one undo step, then show the board as it reads after it.
 
         ``label`` says what the batch does, in the words the user chose it by.
-        A batch that changes nothing is not written. Whatever stops it is
-        raised, in the backend's words; the matrix is read again first, so it
-        shows the board as it is. A board that can't be read back once the
+        A batch that changes nothing is not written. Every target is checked
+        against the board as it reads before the write, and again inside the
+        undo step before the first setter. Each edit quotes the revision the
+        backend read, so the backend refuses one whose footprint changes
+        after that. Whatever stops it is raised, in the backend's words; the
+        matrix is read again first, so it shows the board as it is. A board that can't be read back once the
         batch is written raises ReadAfterWriteFailed, and editing waits for
         the next good read.
         """
         self.require_editable()
+
+        def check(board: BoardSnapshot) -> None:
+            self._targets(board, edits)
+
         try:
-            board = self.board_session.write(label, self._component_edits(edits))
+            board = self.board_session.write(
+                label, self._component_edits(edits), check=check
+            )
         except Exception:
             # The backend has put back whatever it wrote; reading again
             # shows whether it could, and never replays an edit.

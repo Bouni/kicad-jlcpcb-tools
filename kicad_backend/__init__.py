@@ -10,7 +10,7 @@ the variant adapter and the editor's selection, until later changes move
 it behind the interface.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Optional, Protocol
 
@@ -210,7 +210,12 @@ class BoardBackend(Protocol):
         """
         ...
 
-    def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
+    def apply(
+        self,
+        label: str,
+        edits: Sequence[ComponentEdit],
+        check: Optional[Callable[[BoardSnapshot], None]] = None,  # noqa: UP045
+    ) -> BoardSnapshot:
         """Write a batch as one undo step, check it, and read the board again.
 
         ``label`` says what the batch does, in the words the user chose the
@@ -225,6 +230,13 @@ class BoardBackend(Protocol):
         Those two, and any BoardChanged this or ``edits_needed`` raises, trip
         the backend's ``BoardLock``; from then on both raise BoardChanged
         with the lock's reason.
+
+        Inside the undo step, before the first footprint is written, the
+        lock is asked again, so one tripped since the batch was checked
+        writes nothing, and ``check``, when given, is called with the board
+        as it reads there. Whatever it raises stops the batch with nothing
+        written: a caller whose edits rest on more than the footprints'
+        revisions checks it there.
         """
         ...
 

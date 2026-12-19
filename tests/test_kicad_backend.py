@@ -388,12 +388,13 @@ def test_an_edit_holds_its_operations_as_tuples(backend: SimpleNamespace) -> Non
     assert edit.flags == (("exclude_from_bom", True),)
 
 
-def test_an_edit_refuses_one_name_given_as_the_fields_to_drop(
-    backend: SimpleNamespace,
+@pytest.mark.parametrize("given", ["Value", {"Value": False}, (("Value", False),)])
+def test_an_edit_refuses_fields_to_drop_not_given_as_names(
+    backend: SimpleNamespace, given: object
 ) -> None:
-    """A string would drop one field per letter, so it is refused as made."""
-    with pytest.raises(TypeError, match="not one name"):
-        backend.records.ComponentEdit("uuid", "revision", variant="A", use_base="Value")
+    """A string would drop one field per letter, and a mapping its keys, so both are refused."""
+    with pytest.raises(TypeError, match="field names"):
+        backend.records.ComponentEdit("uuid", "revision", variant="A", use_base=given)
 
 
 @pytest.mark.parametrize(
@@ -404,6 +405,8 @@ def test_an_edit_refuses_one_name_given_as_the_fields_to_drop(
         ("field_visibility", {"LCSC": False}),
         ("flags", {"dnp": True}),
         ("flags", "dnp"),
+        ("set_fields", ({"LCSC": "C999", "Value": "22k"},)),
+        ("flags", (("dnp",),)),
     ],
 )
 def test_an_edit_refuses_operations_not_given_as_pairs(

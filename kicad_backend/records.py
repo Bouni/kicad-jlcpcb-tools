@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Optional
 
 
 def _digest(content: Any) -> str:
@@ -399,15 +399,26 @@ class ComponentEdit:
     def __post_init__(self) -> None:
         """Hold every operation as a tuple, so an edit cannot change once made."""
         for name in ("set_fields", "field_visibility", "flags"):
-            given = getattr(self, name)
-            whole = isinstance(given, (str, Mapping))
-            pairs = () if whole else tuple(given)
-            if whole or any(isinstance(pair, str) for pair in pairs):
+            pairs = _sequence(getattr(self, name))
+            if pairs is None or any(
+                _sequence(pair) is None or len(pair) != 2 for pair in pairs
+            ):
                 raise TypeError(f"{name} takes a sequence of (name, value) pairs")
             object.__setattr__(self, name, tuple(tuple(pair) for pair in pairs))
-        if isinstance(self.use_base, str):
-            raise TypeError("use_base takes a sequence of field names, not one name")
-        object.__setattr__(self, "use_base", tuple(self.use_base))
+        names = _sequence(self.use_base)
+        if names is None or not all(isinstance(name, str) for name in names):
+            raise TypeError("use_base takes a sequence of field names")
+        object.__setattr__(self, "use_base", names)
+
+
+def _sequence(given: Any) -> Optional[tuple[Any, ...]]:  # noqa: UP045
+    """Return ``given`` as a tuple, or None for a string or a mapping.
+
+    Either would otherwise be read one letter or one key at a time.
+    """
+    if isinstance(given, (str, Mapping)):
+        return None
+    return tuple(given)
 
 
 def default_edit(component: ComponentRecord, **operations: Any) -> ComponentEdit:

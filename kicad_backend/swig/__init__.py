@@ -70,13 +70,20 @@ class SwigBackend:
             self.lock.check()
             return edits_needed(self._board(), self._dialect, edits)
 
-    def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
+    def apply(
+        self,
+        label: str,
+        edits: Sequence[ComponentEdit],
+        check: Optional[Callable[[BoardSnapshot], None]] = None,  # noqa: UP045
+    ) -> BoardSnapshot:
         """Write a batch inside KiCad's action wrapper, then read the board again.
 
         The whole batch is checked against the board before KiCad opens an
         undo step, so a batch the board refuses, or one that changes
-        nothing, opens none. Inside the step the footprints are checked
-        again, since one can change in between. A read that fails once the
+        nothing, opens none. Inside the step the lock is asked again, the
+        caller's ``check`` sees the board as it reads there, and the
+        footprints are checked again, all before the first setter, since
+        any of them can change in between. A read that fails once the
         step is kept, even because the editor no longer has the board or has
         another one, raises BoardUnread. That, a write that cannot be
         undone, or any board refusal trips the lock, so no later edit is
@@ -91,6 +98,9 @@ class SwigBackend:
 
             def write() -> None:
                 with self.lock.watch():
+                    self.lock.check()
+                    if check is not None:
+                        check(self.snapshot())
                     apply_edits(self._board(), self._dialect, self._pcbnew, edits)
 
             if self._commit is None:

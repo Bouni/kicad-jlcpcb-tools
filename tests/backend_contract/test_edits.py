@@ -205,6 +205,36 @@ def test_a_stale_revision_writes_nothing(
     assert backend.snapshot() == before
 
 
+def test_a_batch_check_sees_the_board_and_its_refusal_writes_nothing(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """The caller's check is shown the board before the first write; a refusal stops it."""
+    api = backend_modules.api
+    backend = board([Part("R1"), Part("R2")]).backend
+    before = backend.snapshot()
+    r1, r2 = before.components
+    seen = []
+
+    def check(snapshot: Any) -> None:
+        seen.append(snapshot)
+        raise api.StaleTarget("refused")
+
+    batch = [
+        _edit(api, r1, set_fields=(("LCSC", "C1"),)),
+        _edit(api, r2, set_fields=(("LCSC", "C2"),)),
+    ]
+    with pytest.raises(api.StaleTarget, match="refused"):
+        backend.apply("checked", batch, check=check)
+    assert seen == [before]
+    assert backend.snapshot() == before
+    assert not backend.lock.tripped
+    backend.apply("checked", batch, check=seen.append)
+    assert [c.default.fields["LCSC"].text for c in backend.snapshot().components] == [
+        "C1",
+        "C2",
+    ]
+
+
 @pytest.mark.parametrize(
     "problem",
     ["twice", "flag", "drop a field of its own", "hide a missing field"],

@@ -197,16 +197,22 @@ class PluginSession:
 
         return VariantSession(self, cache)
 
-    def write(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
+    def write(
+        self,
+        label: str,
+        edits: Sequence[ComponentEdit],
+        check: Optional[Callable[[BoardSnapshot], None]] = None,  # noqa: UP045
+    ) -> BoardSnapshot:
         """Write one batch as one undo step and hold the board as it now reads.
 
         Unlike ``apply`` it reports nothing: what stops the write is raised,
         for a caller that shows it itself. A batch that changes nothing is
-        not written.
+        not written. ``check`` is the backend's: it sees the board inside the
+        undo step, before anything is written.
         """
         with self.lock.watch():
             self.check_board()
-            return self._hold(self.backend.apply(label, edits))
+            return self._hold(self.backend.apply(label, edits, check=check))
 
     def report(self, error: BaseException, text: str = "") -> None:
         """Tell the view about the error an operation stopped on.

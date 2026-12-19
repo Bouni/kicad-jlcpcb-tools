@@ -6,7 +6,7 @@ board with design variants keeps a ``VariantRecord`` for each footprint a
 variant changes, as KiCad does.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
@@ -328,12 +328,24 @@ class FakeBackend:
             assert isinstance(before, VariantRecord)
             self.records[(planned.key, planned.variant)] = before
 
-    def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
-        """Write a batch edit by edit, undoing it all if one write fails."""
+    def apply(
+        self,
+        label: str,
+        edits: Sequence[ComponentEdit],
+        check: Optional[Callable[[BoardSnapshot], None]] = None,  # noqa: UP045
+    ) -> BoardSnapshot:
+        """Write a batch edit by edit, undoing it all if one write fails.
+
+        ``check`` sees the board after the batch is planned and before the
+        first write, where KiCad's undo step would have opened; planning
+        asked the lock, and nothing runs in between.
+        """
         with self.lock.watch():
             prepared = [planned for planned in self._prepare(edits) if planned.changed]
             if not prepared:
                 return self.snapshot()
+            if check is not None:
+                check(self.snapshot())
             written: list[
                 tuple[_Planned, Union[ComponentRecord, VariantRecord, None]]
             ] = []

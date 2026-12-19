@@ -193,9 +193,9 @@ def test_a_matrix_write_hands_the_backend_its_label(
     labels = []
     write = session.board_session.write
 
-    def recording(label: str, edits: Any) -> Any:
+    def recording(label: str, edits: Any, check: Any = None) -> Any:
         labels.append(label)
-        return write(label, edits)
+        return write(label, edits, check=check)
 
     monkeypatch.setattr(session.board_session, "write", recording)
     target = session.snapshot.target("component-1", "A")
@@ -215,9 +215,10 @@ def test_a_board_unreadable_after_a_write_says_the_write_was_kept(
     read = session_module.assembly_snapshot
     written: list[str] = []
 
-    def writing(label: str, edits: Any) -> Any:
+    def writing(label: str, edits: Any, check: Any = None) -> Any:
+        board = write(label, edits, check=check)
         written.append(label)
-        return write(label, edits)
+        return board
 
     def reading(snapshot: Any, board_id: str) -> Any:
         if written:
@@ -523,6 +524,49 @@ def test_an_edit_made_before_its_footprint_changed_pads_or_place_is_refused(
     again = session.snapshot.target("component-1", "A")
     session.apply((assembly.VariantEdit(again, (("lcsc", "C999"),)),))
     assert session.snapshot.get("component-1", "A").lcsc == "C999"
+
+
+def _before_the_write(monkeypatch: pytest.MonkeyPatch, session: Any, step: Any) -> None:
+    """Run ``step`` inside KiCad's action wrapper, just before the batch is written."""
+
+    def commit(write: Any) -> None:
+        step()
+        write()
+
+    monkeypatch.setattr(session.board_session.backend, "_commit", commit)
+
+
+@pytest.mark.parametrize("change", ["pads", "moved", "rotated"])
+def test_a_footprint_that_changes_inside_the_undo_step_is_not_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    """The matrix's targets are checked again inside the step, before the first setter."""
+    _, session, _, board = _native_session(tmp_path)
+    target = session.snapshot.target("component-1", "A")
+    _before_the_write(monkeypatch, session, lambda: _reshape(board.parts[0], change))
+    with pytest.raises(backend_api.StaleTarget):
+        session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
+    assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C200"
+
+
+def test_a_lock_tripped_inside_the_undo_step_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Save As found inside the step stops the write, though the name is put back."""
+    _, session, _, board = _native_session(tmp_path)
+    target = session.snapshot.target("component-1", "A")
+    original = board.filename
+
+    def saved_as() -> None:
+        board.filename = tmp_path / "renamed.kicad_pcb"
+        with pytest.raises(backend_api.BoardChanged):
+            session.board_session.read_board()
+        board.filename = original
+
+    _before_the_write(monkeypatch, session, saved_as)
+    with pytest.raises(backend_api.BoardChanged):
+        session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
+    assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C200"
 
 
 def test_an_edit_in_one_variant_survives_a_change_to_another(tmp_path: Path) -> None:

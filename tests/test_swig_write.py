@@ -1358,6 +1358,43 @@ def test_a_record_that_kicad_reports_differently_is_undone(
     assert backend.lock.reason is None
 
 
+@pytest.mark.parametrize(
+    ("getter", "flag"),
+    [
+        ("GetDNPForVariant", "dnp"),
+        ("GetExcludedFromBOMForVariant", "exclude_from_bom"),
+        ("GetExcludedFromPosFilesForVariant", "exclude_from_pos"),
+    ],
+)
+def test_a_retry_from_a_getter_that_disagrees_keeps_the_records_flag(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, getter: str, flag: str
+) -> None:
+    """An edit of a variant's text keeps the flags its record holds.
+
+    A getter that stops reporting the record's flag fails the first write,
+    which is undone. The retry, made from the board as it then reads, must
+    not write the getter's answer into the record either.
+    """
+    fp = Footprint("R1", {"LCSC": "C100"})
+    fp.variants["A"] = swig_doubles.Variant({"LCSC": "C1"}, name="A", **{flag: True})
+    held = _held(fp.variants["A"])
+    backend = _variant_backend(swig, fp)
+    written = fp.SetVariant
+    kept = []
+
+    def keep(variant: Any) -> None:
+        written(variant)
+        kept.append(variant)
+
+    monkeypatch.setattr(fp, "SetVariant", keep)
+    monkeypatch.setattr(fp, getter, lambda name: False if kept else True)
+    for _attempt in range(2):
+        batch = [_variant_edit(swig, backend, "R1", "A", set_fields=(("LCSC", "C9"),))]
+        with pytest.raises(swig.api.EditRejected, match="KiCad did not keep"):
+            backend.apply("assign", batch)
+        assert _held(fp.variants["A"]) == held
+
+
 def test_an_edit_for_a_variant_the_board_lost_writes_nothing(
     swig: SimpleNamespace,
 ) -> None:
