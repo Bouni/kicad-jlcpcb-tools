@@ -33,7 +33,7 @@ class RejectGuiImports:
 
 assert not any(name in sys.modules for name in blocked)
 sys.meta_path.insert(0, RejectGuiImports())
-for name in ("native", "session", "store", "matrix_model", "text_layout"):
+for name in ("assembly", "store", "matrix_model", "text_layout"):
     imported = importlib.import_module(prefix + "." + name)
     assert Path(imported.__file__).resolve() == root / "variant" / (name + ".py")
 assert not any(name in sys.modules for name in blocked)

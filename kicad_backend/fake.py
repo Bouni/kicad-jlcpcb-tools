@@ -7,7 +7,7 @@ variant changes, as KiCad does.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
@@ -16,10 +16,19 @@ from . import (
     BoardChanged,
     BoardLock,
     EditRecoveryFailed,
-    EditRejected,
     StaleTarget,
 )
-from .edits import check_batch, check_unshared, copies, edited_state
+from .edits import (
+    check_batch,
+    check_unshared,
+    copies,
+    edited_record,
+    edited_state,
+    footprint_flags,
+    stale_target,
+    variant_gone,
+    write_refused,
+)
 from .records import (
     BoardInfo,
     BoardSnapshot,
@@ -30,9 +39,9 @@ from .records import (
     FieldRecord,
     PadRecord,
     VariantDefinition,
+    VariantRecord,
     component_state,
     keyed_components,
-    variant_state,
 )
 
 
@@ -137,19 +146,20 @@ def component(
 
 
 @dataclass(frozen=True)
-class VariantRecord:
-    """A footprint's record for one design variant, as KiCad keeps it.
+class _Planned:
+    """One edit of a batch, checked against the board.
 
-    ``fields`` holds the text the variant gives fields of its own. Once a
-    footprint has a record for a variant, the variant's flags are the
-    record's own; without one, the variant shows the footprint's fields and
-    flags.
+    ``state`` is the footprint's own state afterwards, for an edit of the
+    footprint itself, and ``record`` a variant edit's record afterwards.
+    ``changed`` says whether writing it changes the board.
     """
 
-    fields: Mapping[str, str] = field(default_factory=dict)
-    dnp: bool = False
-    exclude_from_bom: bool = False
-    exclude_from_pos: bool = False
+    key: str
+    place: int
+    variant: str
+    state: Optional[ComponentState]  # noqa: UP045
+    record: Optional[VariantRecord]  # noqa: UP045
+    changed: bool
 
 
 def _reference(state: ComponentState, current: str) -> str:
@@ -215,16 +225,7 @@ class FakeBackend:
         for definition in self.variants:
             record = self.records.get((component.key, definition.name))
             states[definition.name] = (
-                default
-                if record is None
-                else variant_state(
-                    default,
-                    record.fields,
-                    dnp=record.dnp,
-                    exclude_from_bom=record.exclude_from_bom,
-                    exclude_from_pos=record.exclude_from_pos,
-                    own_record=True,
-                )
+                default if record is None else record.state(default)
             )
         return replace(component, states=states)
 
@@ -245,18 +246,15 @@ class FakeBackend:
             self.current_variant,
         )
 
-    def _prepare(
-        self, edits: Sequence[ComponentEdit]
-    ) -> list[tuple[str, int, ComponentState]]:
-        """Check a batch against the board.
-
-        Return each target's key and place on the board, with its new state.
-        """
+    def _prepare(self, edits: Sequence[ComponentEdit]) -> list[_Planned]:
+        """Check a batch against the board, and work out what each edit leads to."""
         self.lock.check()
         batch = check_batch(edits)
+        own_flags = footprint_flags(batch)
         self.info()
         components = keyed_components(self.components)
         places = {component.key: place for place, component in enumerate(components)}
+        names = {definition.name for definition in self.variants}
         prepared = []
         for edit in batch:
             place = places.get(edit.key)
@@ -264,23 +262,33 @@ class FakeBackend:
                 raise StaleTarget(
                     "A footprint to edit is no longer on the board; nothing was written."
                 )
-            component = components[place]
+            component = self._in_variants(components[place])
             check_unshared(component.reference, component.uuid_count)
-            if component.revision != edit.based_on:
-                raise StaleTarget(
-                    f"Footprint {component.reference} changed since it was read, "
-                    "or another took its key; nothing was written."
-                )
-            prepared.append((edit.key, place, edited_state(component.default, edit)))
+            if edit.variant and edit.variant not in names:
+                raise variant_gone(edit.variant)
+            if component.variant_revision(edit.variant) != edit.based_on:
+                raise stale_target(component.reference)
+            if not edit.variant:
+                state = edited_state(component.default, edit)
+                changed = state.revision != component.default.revision
+                prepared.append(_Planned(edit.key, place, "", state, None, changed))
+                continue
+            held = self.records.get((edit.key, edit.variant))
+            record = edited_record(
+                component.states[edit.variant],
+                held,
+                edit,
+                own_flags.get(edit.key, ()),
+            )
+            prepared.append(
+                _Planned(edit.key, place, edit.variant, None, record, record != held)
+            )
         return prepared
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch without writing; return whether it changes the board."""
         with self.lock.watch():
-            return any(
-                state.revision != self.components[place].default.revision
-                for _key, place, state in self._prepare(edits)
-            )
+            return any(planned.changed for planned in self._prepare(edits))
 
     def _put(self, place: int, component: ComponentRecord) -> None:
         """Replace the footprint at one place on the board."""
@@ -288,38 +296,60 @@ class FakeBackend:
         components[place] = component
         self.components = tuple(components)
 
+    def _write(self, planned: _Planned) -> Union[ComponentRecord, VariantRecord, None]:
+        """Write one checked edit; return what it wrote over, to put back."""
+        if planned.variant:
+            place = (planned.key, planned.variant)
+            before = self.records.get(place)
+            assert planned.record is not None  # A variant edit leads to a record.
+            self.records[place] = planned.record
+            return before
+        component = self.components[planned.place]
+        self._put(
+            planned.place,
+            replace(
+                component,
+                reference=_reference(planned.state, component.reference),
+                states={"": planned.state},
+            ),
+        )
+        return component
+
+    def _restore(
+        self, planned: _Planned, before: Union[ComponentRecord, VariantRecord, None]
+    ) -> None:
+        """Put back what one write wrote over."""
+        if not planned.variant:
+            assert isinstance(before, ComponentRecord)
+            self._put(planned.place, before)
+        elif before is None:
+            self.records.pop((planned.key, planned.variant), None)
+        else:
+            assert isinstance(before, VariantRecord)
+            self.records[(planned.key, planned.variant)] = before
+
     def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
-        """Write a batch footprint by footprint, undoing it all if one write fails."""
+        """Write a batch edit by edit, undoing it all if one write fails."""
         with self.lock.watch():
-            prepared = self._prepare(edits)
-            if all(
-                state.revision == self.components[place].default.revision
-                for _key, place, state in prepared
-            ):
+            prepared = [planned for planned in self._prepare(edits) if planned.changed]
+            if not prepared:
                 return self.snapshot()
-            written = []
+            written: list[
+                tuple[_Planned, Union[ComponentRecord, VariantRecord, None]]
+            ] = []
+            reference = ""
             try:
-                for key, place, state in prepared:
-                    component = self.components[place]
-                    if state.revision == component.default.revision:
-                        continue
-                    written.append((key, place, component))
-                    self._put(
-                        place,
-                        replace(
-                            component,
-                            reference=_reference(state, component.reference),
-                            states={"": state},
-                        ),
-                    )
-                    if key in self.fail_writes:
-                        raise RuntimeError(f"Writing {component.reference} failed")
+                for planned in prepared:
+                    reference = self.components[planned.place].reference
+                    written.append((planned, self._write(planned)))
+                    if planned.key in self.fail_writes:
+                        raise RuntimeError("KiCad refused it")
             except RuntimeError as error:
-                for key, place, component in reversed(written):
-                    if key not in self.fail_restores:
-                        self._put(place, component)
-                if any(key in self.fail_restores for key, _place, _c in written):
+                for planned, before in reversed(written):
+                    if planned.key not in self.fail_restores:
+                        self._restore(planned, before)
+                if any(planned.key in self.fail_restores for planned, _ in written):
                     raise EditRecoveryFailed(EDIT_RECOVERY_FAILED) from error
-                raise EditRejected(str(error)) from error
+                raise write_refused(reference, written[-1][0].variant, error) from error
             self.applied.append(label)
             return self.snapshot()

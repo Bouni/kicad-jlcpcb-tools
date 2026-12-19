@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from .variant_data_support import _native_session
-from .variant_native_support import KICAD_FP_DNP, assembly
+from .variant_native_support import KICAD_FP_DNP, assembly, backend_api
 
 
 @pytest.mark.parametrize("field", ["bom", "pos", "pop", "lcsc"])
@@ -15,7 +15,7 @@ def test_external_edits_reject_captured_operations_and_refresh_native_rows(
     tmp_path: Path, field: str, operation: str
 ) -> None:
     """The public edit/publication boundaries reject stale captured native state."""
-    module, session, store, adapter, board = _native_session(tmp_path)
+    module, session, store, board = _native_session(tmp_path)
     captured = store.assembly_rows(session.snapshot, "A")[0]
     target = session.snapshot.target("component-1", "A")
     if operation == "generation":
@@ -30,7 +30,7 @@ def test_external_edits_reject_captured_operations_and_refresh_native_rows(
     setters[field]()
     external = session.read()
     if operation == "edit":
-        with pytest.raises(assembly.StaleVariantTarget, match="source changed"):
+        with pytest.raises(backend_api.StaleTarget, match="changed since it was read"):
             session.apply((assembly.VariantEdit(target, (("lcsc", "C777"),)),))
     else:
         with pytest.raises(module.VariantSessionError, match="changed during"):
@@ -54,7 +54,7 @@ def test_external_edits_reject_captured_operations_and_refresh_native_rows(
 def test_reopening_reads_unsaved_native_blank_flags_and_assignments(
     tmp_path: Path,
 ) -> None:
-    _, first, store, _, board = _native_session(tmp_path)
+    _, first, store, board = _native_session(tmp_path)
     first.set_output_variant("B")
     original = first.snapshot
     on_disk = board.filename.read_bytes()
@@ -64,7 +64,7 @@ def test_reopening_reads_unsaved_native_blank_flags_and_assignments(
     variant.SetFieldValue("LCSC", "C900")
     variant.SetExcludedFromBOM(True)
     variant.SetDNP(True)
-    _, reopened, _, _, same_board = _native_session(tmp_path, board=board)
+    _, reopened, _, same_board = _native_session(tmp_path, board=board)
     assert same_board is board and board.filename.read_bytes() == on_disk
     assert first.snapshot is original
     assert reopened.output_variant == "B"

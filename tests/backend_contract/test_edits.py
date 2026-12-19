@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from .support import Board, PadSpec, Part
+from .support import Board, PadSpec, Part, RecordSpec, Variants
 from .swig_board import kicad_editor
 
 MakeBoard = Callable[[Sequence[Part]], Board]
@@ -207,7 +207,7 @@ def test_a_stale_revision_writes_nothing(
 
 @pytest.mark.parametrize(
     "problem",
-    ["twice", "flag", "dnp", "hide a missing field"],
+    ["twice", "flag", "drop a field of its own", "hide a missing field"],
 )
 def test_an_invalid_batch_writes_nothing(
     board: MakeBoard, backend_modules: SimpleNamespace, problem: str
@@ -221,7 +221,7 @@ def test_an_invalid_batch_writes_nothing(
     invalid = {
         "twice": _edit(api, r1, flags=(("exclude_from_bom", True),)),
         "flag": _edit(api, r2, flags=(("hidden", True),)),
-        "dnp": _edit(api, r2, flags=(("dnp", True),)),
+        "drop a field of its own": _edit(api, r2, use_base=("LCSC",)),
         "hide a missing field": _edit(api, r2, field_visibility=(("LCSC", False),)),
     }[problem]
 
@@ -251,7 +251,7 @@ def test_a_failed_write_is_undone(
         ),
     ]
 
-    with pytest.raises(api.EditRejected):
+    with pytest.raises(api.EditRejected, match="^Writing R2 failed: .*put back"):
         backend.apply("assign", batch)
     assert backend.snapshot() == before
     after = backend.apply("assign", batch[:1])
@@ -604,3 +604,281 @@ def test_swig_writes_run_inside_kicads_action_wrapper(
     assert frame.seen == ["", "C25804"]
     assert after.get(r1.uuid).default.fields["LCSC"].text == "C25804"
     assert not editor.IsActionRunning()
+
+
+VARIANTS = Variants((("A", "Fitted"), ("B", "Cheaper")))
+
+
+def test_dnp_edits_read_back(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """DNP is set and cleared as the exclusions are, and the other flags stay.
+
+    A KiCad with no DNP flag refuses the batch whole.
+    """
+    api = backend_modules.api
+    made = board([Part("R1"), Part("R2", dnp=True, exclude_from_bom=True)])
+    backend = made.backend
+    before = backend.snapshot()
+    r1, r2 = before.components
+    batch = [
+        _edit(api, r1, flags=(("dnp", True),)),
+        _edit(api, r2, flags=(("dnp", False),)),
+    ]
+
+    if not made.holds_dnp:
+        with pytest.raises(api.EditRejected):
+            backend.apply("fit", batch)
+        assert backend.snapshot() == before
+        return
+    after = backend.apply("fit", batch)
+    assert [
+        (state.dnp, state.exclude_from_bom, state.exclude_from_pos)
+        for state in (component.default for component in after.components)
+    ] == [(True, False, False), (False, True, False)]
+
+
+def test_variant_edits_read_back(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """A variant's own text is set and dropped, and its flags set, in its record.
+
+    A variant with no record yet gets one holding only what the edit sets,
+    with the flags it showed. A field the footprint lacks can be the
+    variant's own. The footprint's own state, and its other variants, stay.
+    """
+    api = backend_modules.api
+    made = variant_board(
+        [
+            Part(
+                "R1",
+                fields=(("LCSC", "C1"),),
+                records=(RecordSpec("A", (("LCSC", "C2"),), exclude_from_pos=True),),
+            ),
+            Part("R2", exclude_from_bom=True),
+        ],
+        VARIANTS,
+    )
+    backend = made.backend
+    before = backend.snapshot()
+    r1, r2 = before.components
+
+    after = backend.apply(
+        "edit variants",
+        [
+            api.variant_edit(r1, "A", use_base=("LCSC",), set_fields=(("MPN", "X1"),)),
+            api.variant_edit(
+                r1, "B", set_fields=(("LCSC", "C3"),), flags=(("dnp", True),)
+            ),
+            api.variant_edit(r2, "A", flags=(("exclude_from_pos", True),)),
+        ],
+    )
+
+    one, two = after.get(r1.key), after.get(r2.key)
+    assert (
+        one.states["A"].fields["LCSC"].text,
+        one.states["A"].fields["MPN"].text,
+        one.states["A"].overridden,
+        one.states["A"].exclude_from_pos,
+    ) == ("C1", "X1", frozenset({"MPN"}), True)
+    assert (
+        one.states["B"].fields["LCSC"].text,
+        one.states["B"].overridden,
+        one.states["B"].dnp,
+    ) == ("C3", frozenset({"LCSC"}), True)
+    assert (
+        two.states["A"].dnp,
+        two.states["A"].exclude_from_bom,
+        two.states["A"].exclude_from_pos,
+        two.states["A"].overridden,
+    ) == (False, True, True, frozenset())
+    assert [c.default for c in after.components] == [
+        c.default for c in before.components
+    ]
+    assert two.states["B"] == before.get(r2.key).states["B"]
+
+
+def test_a_variant_edit_that_changes_nothing_writes_nothing(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """A record left as it is, or text dropped that a variant does not hold, is no change.
+
+    Setting a field or a flag gives a variant a record, even with what it
+    already shows: from then on the variant keeps that when the footprint's
+    own changes, so its revision changes with the record.
+    """
+    api = backend_modules.api
+    made = variant_board(
+        [
+            Part(
+                "R1",
+                fields=(("LCSC", "C1"),),
+                records=(RecordSpec("A", exclude_from_pos=True),),
+            )
+        ],
+        VARIANTS,
+    )
+    backend = made.backend
+    before = backend.snapshot()
+    (r1,) = before.components
+
+    unchanged = [
+        api.variant_edit(r1, "A", flags=(("exclude_from_pos", True),)),
+        api.variant_edit(r1, "B", use_base=("LCSC",)),
+    ]
+    assert not backend.edits_needed(unchanged)
+    assert backend.apply("nothing", unchanged) == before
+    for operations in (
+        {"set_fields": (("LCSC", "C1"),)},
+        {"flags": (("dnp", False),)},
+    ):
+        assert backend.edits_needed([api.variant_edit(r1, "B", **operations)])
+
+    after = backend.apply("pin", [api.variant_edit(r1, "B", flags=(("dnp", False),))])
+    pinned, following = after.get(r1.key), before.get(r1.key)
+    assert pinned.states["B"].own_record and not following.states["B"].own_record
+    assert pinned.states["B"].fields == following.states["B"].fields
+    assert not pinned.states["B"].dnp
+    assert pinned.variant_revision("B") != following.variant_revision("B")
+    (r1,) = backend.apply(
+        "fit", [api.default_edit(after.get(r1.key), flags=(("dnp", True),))]
+    ).components
+    assert (r1.default.dnp, r1.states["A"].dnp, r1.states["B"].dnp) == (
+        True,
+        False,
+        False,
+    )
+
+
+def test_a_footprint_and_its_variant_edited_in_one_batch(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """A variant shows the footprint's new text wherever it has none of its own."""
+    api = backend_modules.api
+    made = variant_board([Part("R1", fields=(("LCSC", "C1"),))], VARIANTS)
+    backend = made.backend
+    (r1,) = backend.snapshot().components
+
+    after = backend.apply(
+        "assign",
+        [
+            _edit(api, r1, set_fields=(("LCSC", "C7"),)),
+            api.variant_edit(r1, "A", flags=(("dnp", True),)),
+        ],
+    )
+
+    component = after.get(r1.key)
+    assert component.default.fields["LCSC"].text == "C7"
+    assert (component.states["A"].fields["LCSC"].text, component.states["A"].dnp) == (
+        "C7",
+        True,
+    )
+
+
+@pytest.mark.parametrize("flag", ["dnp", "exclude_from_bom", "exclude_from_pos"])
+def test_a_new_variant_record_takes_the_flags_the_batch_gives_its_footprint(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace, flag: str
+) -> None:
+    """A variant that showed the footprint's flags still shows them as the batch leaves them.
+
+    The variant's edit asks only for text, so its new record must not hold
+    the flag the footprint had before the batch.
+    """
+    api = backend_modules.api
+    made = variant_board([Part("R1", fields=(("LCSC", "C1"),))], VARIANTS)
+    backend = made.backend
+    (r1,) = backend.snapshot().components
+
+    after = backend.apply(
+        "assign",
+        [
+            _edit(api, r1, flags=((flag, True),)),
+            api.variant_edit(r1, "A", set_fields=(("LCSC", "C9"),)),
+        ],
+    )
+
+    component = after.get(r1.key)
+    assert getattr(component.default, flag)
+    assert component.states["A"].fields["LCSC"].text == "C9"
+    assert getattr(component.states["A"], flag)
+    assert getattr(component.states["B"], flag)
+
+
+def test_a_variant_edit_goes_stale_with_its_footprint_or_its_variant(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """A change to the footprint or to that variant stops the edit; another variant's does not."""
+    api = backend_modules.api
+    made = variant_board([Part("R1", fields=(("LCSC", "C1"),))], VARIANTS)
+    backend = made.backend
+    (r1,) = backend.snapshot().components
+    in_a = api.variant_edit(r1, "A", set_fields=(("LCSC", "C5"),))
+
+    (r1,) = backend.apply(
+        "B", [api.variant_edit(r1, "B", set_fields=(("LCSC", "C6"),))]
+    ).components
+    assert backend.edits_needed([in_a])
+
+    backend.apply("A", [api.variant_edit(r1, "A", flags=(("dnp", True),))])
+    with pytest.raises(api.StaleTarget):
+        backend.apply("late", [in_a])
+
+    (r1,) = backend.snapshot().components
+    in_a = api.variant_edit(r1, "A", set_fields=(("LCSC", "C5"),))
+    backend.apply("own", [_edit(api, r1, set_fields=(("LCSC", "C2"),))])
+    before = backend.snapshot()
+    with pytest.raises(api.StaleTarget):
+        backend.apply("late", [in_a])
+    assert backend.snapshot() == before
+
+
+def test_an_edit_for_a_variant_the_board_lacks_writes_nothing(
+    board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """A variant no longer on the board is stale; a KiCad with none refuses the edit."""
+    api = backend_modules.api
+    made = board([Part("R1"), Part("R2")], VARIANTS)
+    backend = made.backend
+    before = backend.snapshot()
+    r1, r2 = before.components
+    batch = [
+        _edit(api, r1, set_fields=(("LCSC", "C1"),)),
+        api.ComponentEdit(
+            r2.key, r2.revision, variant="Gone", set_fields=(("LCSC", "C2"),)
+        ),
+    ]
+
+    expected = api.StaleTarget if made.holds_variants else api.EditRejected
+    with pytest.raises(expected):
+        backend.apply("assign", batch)
+    assert backend.snapshot() == before
+
+
+def test_a_failed_variant_write_is_undone(
+    variant_board: MakeBoard, backend_modules: SimpleNamespace
+) -> None:
+    """When a later record write fails, the earlier ones are put back."""
+    api = backend_modules.api
+    made = variant_board(
+        [
+            Part("R1", records=(RecordSpec("A", (("LCSC", "C2"),)),)),
+            Part("R2"),
+        ],
+        VARIANTS,
+    )
+    backend = made.backend
+    before = backend.snapshot()
+    r1, r2 = before.components
+    made.fail_writes("R2")
+
+    with pytest.raises(
+        api.EditRejected, match='^Writing R2 in design variant "A" failed: .*put back'
+    ):
+        backend.apply(
+            "assign",
+            [
+                api.variant_edit(r1, "A", set_fields=(("LCSC", "C9"),)),
+                api.variant_edit(r2, "A", set_fields=(("LCSC", "C9"),)),
+            ],
+        )
+    assert backend.snapshot() == before

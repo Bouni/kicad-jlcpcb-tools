@@ -222,23 +222,68 @@ class Variant:
         self,
         fields: Optional[Mapping[str, str]] = None,  # noqa: UP045
         *,
+        name: str = "",
         dnp: bool = False,
         exclude_from_bom: bool = False,
         exclude_from_pos: bool = False,
     ) -> None:
+        self.name = name
         self.fields = dict(fields or {})
         self.dnp, self.exclude_from_bom = dnp, exclude_from_bom
         self.exclude_from_pos = exclude_from_pos
 
+    def GetName(self) -> str:
+        """Return the variant's name."""
+        return self.name
+
     def GetFields(self) -> dict[str, str]:
         """Return the overridden fields' texts by name, in name order as KiCad keeps them."""
         return dict(sorted(self.fields.items()))
+
+    def SetFieldValue(self, name: str, text: str) -> None:
+        """Give a field the variant's own text."""
+        self.fields[name] = text
+
+    def GetDNP(self) -> bool:
+        """Return the variant's own DNP flag."""
+        return self.dnp
+
+    def SetDNP(self, value: bool) -> None:
+        """Set the variant's own DNP flag."""
+        self.dnp = bool(value)
+
+    def GetExcludedFromBOM(self) -> bool:
+        """Return the variant's own BOM exclusion."""
+        return self.exclude_from_bom
+
+    def SetExcludedFromBOM(self, value: bool) -> None:
+        """Set the variant's own BOM exclusion."""
+        self.exclude_from_bom = bool(value)
+
+    def GetExcludedFromPosFiles(self) -> bool:
+        """Return the variant's own position-file exclusion."""
+        return self.exclude_from_pos
+
+    def SetExcludedFromPosFiles(self, value: bool) -> None:
+        """Set the variant's own position-file exclusion."""
+        self.exclude_from_pos = bool(value)
+
+    def copy(self) -> "Variant":
+        """Return a copy, as KiCad copies a record into a footprint."""
+        return Variant(
+            self.fields,
+            name=self.name,
+            dnp=self.dnp,
+            exclude_from_bom=self.exclude_from_bom,
+            exclude_from_pos=self.exclude_from_pos,
+        )
 
 
 class Footprint:
     """A footprint with live fields, attribute bits, placement, pads and variants.
 
     ``variants`` holds its record for each design variant that changes it.
+    DNP is the attribute bit ``dnp_bit``, KiCad 10's unless given.
     """
 
     def __init__(
@@ -258,11 +303,14 @@ class Footprint:
         uuid: Optional[str] = None,  # noqa: UP045
         path: str = "",
         variants: Optional[Mapping[str, Variant]] = None,  # noqa: UP045
+        dnp_bit: int = 0x40,
     ) -> None:
         self.reference, self.value, self.footprint = reference, value, footprint
         self.variants = dict(variants or {})
         self.fields = {name: Field(name, text) for name, text in (fields or {}).items()}
-        self.attributes, self.dnp, self.flipped = attributes, dnp, flipped
+        self.dnp_bit = dnp_bit
+        self.attributes = attributes | (dnp_bit if dnp else 0)
+        self.flipped = flipped
         self.position, self.orientation = position, orientation
         self.pads = list(pads)
         self.shapes = list(shapes)
@@ -326,8 +374,15 @@ class Footprint:
         self.attributes = attributes
 
     def IsDNP(self) -> bool:
-        """Return the DNP flag."""
-        return self.dnp
+        """Return the DNP flag, which is an attribute bit."""
+        return bool(self.attributes & self.dnp_bit)
+
+    def SetDNP(self, value: bool) -> None:
+        """Set or clear the DNP attribute bit."""
+        if value:
+            self.attributes |= self.dnp_bit
+        else:
+            self.attributes &= ~self.dnp_bit
 
     def IsFlipped(self) -> bool:
         """Return whether the footprint is on the bottom."""
@@ -366,15 +421,26 @@ class Footprint:
 
         KiCad finds a record whatever the case of the name.
         """
+        return self.variants.get(self._held_name(name))
+
+    def _held_name(self, name: str) -> str:
+        """Return the name the record for ``name`` is kept under, ignoring case."""
         wanted = _kicad_case(name)
         return next(
-            (
-                record
-                for held, record in self.variants.items()
-                if _kicad_case(held) == wanted
-            ),
-            None,
+            (held for held in self.variants if _kicad_case(held) == wanted), name
         )
+
+    def SetVariant(self, variant: Variant) -> None:
+        """Replace the footprint's record for the variant with a copy of ``variant``.
+
+        A record the footprint holds under another case of the name keeps
+        that name, as in KiCad.
+        """
+        self.variants[self._held_name(variant.GetName())] = variant.copy()
+
+    def DeleteVariant(self, name: str) -> None:
+        """Remove the footprint's record for a design variant; one it lacks is no error."""
+        self.variants.pop(self._held_name(name), None)
 
     def GetFieldValueForVariant(self, name: str, field: str) -> str:
         """Return a field's text in a variant: the variant's own, else the footprint's."""
@@ -474,4 +540,5 @@ def editor(board: Any, version: str = "10.0.4") -> SimpleNamespace:
         GetBuildVersion=lambda: version,
         GetMajorMinorVersion=lambda: ".".join(version.split(".")[:2]),
         Refresh=lambda: None,
+        FOOTPRINT_VARIANT=lambda name: Variant(name=name),
     )

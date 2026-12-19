@@ -71,10 +71,14 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         assert dict(footprint.GetProperties()) == {}
         builtin = ("Reference", "Value")
 
+    # SetDNP() moves one attribute bit, which differs between majors.
     holds_dnp = callable(getattr(footprint, "SetDNP", None))
+    dnp_bit = 0
     if holds_dnp:
+        fitted = int(footprint.GetAttributes())
         footprint.SetDNP(True)
         holds_dnp = bool(footprint.IsDNP())
+        dnp_bit = int(footprint.GetAttributes()) ^ fitted
 
     twice = pcbnew.FOOTPRINT(pcbnew.BOARD())
     for text in ("first", "second"):
@@ -141,6 +145,7 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         "major": int(str(pcbnew.Version()).split(".", 1)[0]),
         "builtin_fields": builtin,
         "holds_dnp": holds_dnp,
+        "dnp_bit": dnp_bit,
         "keeps_repeated_fields": held == ["first", "second"],
         "shows_fields": shows_fields,
         "sorts_fields": added == ["Alpha", "Zeta"],

@@ -24,9 +24,11 @@ from .records import (
     FieldRecord,
     PadRecord,
     VariantDefinition,
+    VariantRecord,
     component_state,
     default_edit,
     footprint_keys,
+    variant_edit,
 )
 
 
@@ -80,17 +82,24 @@ class Unsupported(BackendError):
 EDIT_RECOVERY_FAILED = (
     "Board edit recovery failed; reopen the plugin and inspect the board before editing"
 )
-# What the plugin says once the board it was opened for is gone or replaced,
-# and once a board edit could not be put back. Both stop part assignments.
+# What the plugin says once the board it was opened for is gone or replaced.
+# It stops part assignments.
 BOARD_REPLACED_REASON = "The PCB was closed, replaced, or saved under another name."
 BOARD_REPLACED = f"{BOARD_REPLACED_REASON} Reopen JLCPCB Tools."
-BOARD_UNRESTORED = (
-    "A board edit could not be restored. Inspect the PCB and reopen JLCPCB Tools."
-)
 BOARD_UNREAD = (
     "A board edit was applied to the open PCB, but the PCB could not be read "
     "again. Inspect the PCB and reopen JLCPCB Tools."
 )
+
+
+def untrusts_board(error: BaseException) -> bool:
+    """Return whether the board is not trusted after this error.
+
+    Those errors are BoardChanged, BoardUnread among them, and
+    EditRecoveryFailed: each says what happened to the board, so a view
+    shows it in its own words.
+    """
+    return isinstance(error, (BoardChanged, EditRecoveryFailed))
 
 
 class BoardLock:
@@ -148,11 +157,11 @@ class BoardLock:
     def note(self, error: BaseException) -> bool:
         """Trip the lock on an error after which the board is not trusted.
 
-        Those are BoardChanged, BoardUnread among them, and
-        EditRecoveryFailed; the lock keeps the error's words, unless it was
-        tripped already. Return whether the error was one of them.
+        Those are the errors ``untrusts_board`` names; the lock keeps the
+        error's words, unless it was tripped already. Return whether the
+        error was one of them.
         """
-        if not isinstance(error, (BoardChanged, EditRecoveryFailed)):
+        if not untrusts_board(error):
             return False
         self.trip(str(error))
         return True
@@ -195,9 +204,9 @@ class BoardBackend(Protocol):
         """Check a batch without writing; return whether it changes the board.
 
         Raise EditRejected for a batch no backend may write and StaleTarget
-        when a footprint changed since the state its edit quotes. KiCad marks
-        the board modified for every action it wraps, even one that changes
-        nothing, so callers skip ``apply`` when this returns False.
+        when a footprint changed since the state its edit quotes. ``apply``
+        makes the same check before it writes, so a caller asks first only
+        to do something before a write, never to spare one.
         """
         ...
 
@@ -206,14 +215,16 @@ class BoardBackend(Protocol):
 
         ``label`` says what the batch does, in the words the user chose the
         action by. The whole batch is checked before anything is written; a
-        write that fails is undone. Raise EditRejected or StaleTarget with
-        nothing written, EditRecoveryFailed when a failed write could not be
-        undone, and BoardUnread when the write was kept but the board could
-        not be read again, which includes finding another board, or none, in
-        its place: the batch landed all the same. Those two, and any
-        BoardChanged this or ``edits_needed`` raises, trip the backend's
-        ``BoardLock``; from then on both raise BoardChanged with the lock's
-        reason.
+        write that fails is undone. A batch that changes nothing is not
+        written: KiCad marks the board modified for every action it wraps,
+        so none is opened and no undo step is made. Raise EditRejected or
+        StaleTarget with nothing written, EditRecoveryFailed when a failed
+        write could not be undone, and BoardUnread when the write was kept
+        but the board could not be read again, which includes finding
+        another board, or none, in its place: the batch landed all the same.
+        Those two, and any BoardChanged this or ``edits_needed`` raises, trip
+        the backend's ``BoardLock``; from then on both raise BoardChanged
+        with the lock's reason.
         """
         ...
 
@@ -222,7 +233,6 @@ __all__ = [
     "BOARD_REPLACED",
     "BOARD_REPLACED_REASON",
     "BOARD_UNREAD",
-    "BOARD_UNRESTORED",
     "EDIT_RECOVERY_FAILED",
     "BackendError",
     "BoardBackend",
@@ -242,7 +252,10 @@ __all__ = [
     "StaleTarget",
     "Unsupported",
     "VariantDefinition",
+    "VariantRecord",
     "component_state",
     "default_edit",
     "footprint_keys",
+    "untrusts_board",
+    "variant_edit",
 ]

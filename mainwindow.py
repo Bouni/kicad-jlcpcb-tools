@@ -26,7 +26,7 @@ from wx import adv  # pylint: disable=import-error
 
 from .app.assignments import Outcome, TypedPart, assignment_edit
 from .app.notify import Message, Notice
-from .app.session import PluginSession
+from .app.session import PluginSession, failure_text
 from .legacy_part_storage import retire_legacy_part_info
 from .part_assignments import safe_assignment_value
 from .saved_pcb_assignments import read_saved_pcb_assignments
@@ -1680,7 +1680,7 @@ class JLCPCBTools(wx.Frame):
                         for key, code in plan.assignments
                     ]
                 except Exception as error:
-                    self.session.report(error, f"Unable to {label}: {error}")
+                    self.session.report(error, failure_text(error, label))
                     edits = None
                 if edits is None or not self.session.apply(
                     label, edits, recheck=recheck

@@ -9,6 +9,7 @@ class KiCad9(Dialect):
     major = 9
     builtin_fields = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp = True
+    dnp_bit = 0x100
     keeps_repeated_fields = True
     shows_fields = True
     sorts_fields = False

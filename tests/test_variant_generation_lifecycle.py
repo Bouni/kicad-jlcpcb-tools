@@ -89,7 +89,7 @@ class Generation:
 def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generation:
     """Combine a real native-adapter session, SQLite store, exporter and handler."""
     window_module, wx = mainwindow_module
-    _, session, store, _adapter, board = _native_session(tmp_path)
+    _, session, store, board = _native_session(tmp_path)
     store.increment_generation_count()
     board.Footprints = board.GetFootprints
     board.GetDesignSettings = lambda: SimpleNamespace(GetAuxOrigin=lambda: Point(0, 0))

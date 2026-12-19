@@ -10,6 +10,8 @@ from uuid import uuid4
 
 import wx
 
+from ..app.session import failure_text
+from ..app.variants import EDIT_LABEL, ReadAfterWriteFailed, VariantSessionError
 from ..bom_estimation.assembly_mode import (
     ComponentProductType,
     classify_component_product_type,
@@ -24,8 +26,6 @@ from ..search_prefill import field_prefills, prefill_search, shared_prefills
 from .assembly import BoardVariantSnapshot, VariantEdit
 from .matrix_model import EDITABLE_FIELDS, CatalogMetadata, CorrectionState, MatrixModel
 from .matrix_view import MatrixTarget, VariantMatrixView, coordinates_for
-from .native import VariantNativeAdapter
-from .session import VariantSession, VariantSessionError
 
 if TYPE_CHECKING:
     from ..schematicexport import ExportOutcome
@@ -50,11 +50,7 @@ class VariantMainController:
     def __init__(self, dialog: Any, cache: Any) -> None:
         self.dialog = dialog
         self.cache = cache
-        self.session = VariantSession(
-            dialog.session,
-            cache,
-            VariantNativeAdapter(dialog.pcbnew.GetBoard(), lock=dialog.session.lock),
-        )
+        self.session = dialog.session.open_variants(cache)
         self.closed = False
         self._refreshing = False
         self._clipboard: Any = None
@@ -528,22 +524,19 @@ class VariantMainController:
             for component in components
         )
 
-    def _apply(self, edits: Sequence[Any]) -> None:
-        """Apply captured edits within the editor's native action transaction.
+    def _apply(self, label: str, edits: Sequence[Any]) -> None:
+        """Write captured edits as one undo step, then show the board as it reads.
 
-        The window's own session is asked first. Once it refuses the board,
-        as after a write it could not read back, the matrix opens no undo
-        step either, though its read is from before that write.
+        A failed write is raised worded as the main window words its own,
+        headed by ``label``; what fails after the write keeps its own words.
         """
-        self.dialog.session.check_board()
         try:
-            self.dialog.backend.legacy_variant_edit(
-                lambda: self.session.apply(edits),
-                lambda: self.session.edits_needed(edits),
-            )
-        except Exception:
-            # Native compensation can successfully reread newer external state.
-            # Publish that recovered view before accepting another grid action.
+            self.session.apply(edits, label)
+        except ReadAfterWriteFailed:
+            raise
+        except Exception as error:
+            # The session read the board again after the failure; show that
+            # view before accepting another grid action.
             if self.session.reliable:
                 try:
                     self.render()
@@ -551,10 +544,9 @@ class VariantMainController:
                     self.dialog.logger.warning(
                         "Could not display recovered variant state: %s", refresh_error
                     )
-            raise
+            raise VariantSessionError(failure_text(error, label)) from error
         self.render()
         self.start_enrichment()
-        self.dialog.pcbnew.Refresh()
 
     def select_part(self, *_: Any) -> None:
         """Open or explicitly retarget a selector with immutable native destinations."""
@@ -613,10 +605,11 @@ class VariantMainController:
                 getattr(event, "assignment_context", None)
             )
             self._apply(
+                "apply LCSC assignments",
                 tuple(
                     VariantEdit(target, (("lcsc", event.lcsc),))
                     for target in context.targets
-                )
+                ),
             )
         except Exception as error:
             self._error(error)
@@ -626,7 +619,7 @@ class VariantMainController:
             return
         try:
             native = self.session.snapshot.target(target.component_id, target.variant)
-            self._apply((VariantEdit(native, ((target.field, value),)),))
+            self._apply(EDIT_LABEL, (VariantEdit(native, ((target.field, value),)),))
         except Exception as error:
             self._error(error)
 
@@ -644,7 +637,7 @@ class VariantMainController:
                         tuple((field, not getattr(part, field)) for field in fields),
                     )
                 )
-            self._apply(edits)
+            self._apply("change assembly exclusions", edits)
         except Exception as error:
             self._error(error)
 
@@ -652,9 +645,10 @@ class VariantMainController:
         """Explicitly clear selected LCSC overrides, preserving all other settings."""
         try:
             self._apply(
+                "clear LCSC assignments",
                 tuple(
                     VariantEdit(target, (("lcsc", ""),)) for target in self._targets()
-                )
+                ),
             )
         except Exception as error:
             self._error(error)
@@ -934,7 +928,7 @@ class VariantMainController:
             operation = self.model.plan_text_paste(
                 contents, targets[0].component_id, target.variant, target.field
             )
-        self._apply(operation)
+        self._apply("paste", operation)
         self.dialog.logger.info(
             "Pasted %s into %s / %s",
             ", ".join(field for field, _ in operation[0].changes),
@@ -968,7 +962,10 @@ class VariantMainController:
         )
         if not lcsc or self.dialog.manual_lcsc_details(lcsc) is None:
             return
-        self._apply(tuple(VariantEdit(item, (("lcsc", lcsc),)) for item in targets))
+        self._apply(
+            "enter an LCSC number",
+            tuple(VariantEdit(item, (("lcsc", lcsc),)) for item in targets),
+        )
         self.dialog.logger.info(
             "Entered %s for %s / %s",
             lcsc,
@@ -1021,14 +1018,17 @@ class VariantMainController:
                 destinations[index] for index in choose_destinations.GetSelections()
             )
         operation = source_model.plan_copy_to_variants(payload, chosen)
-        self._apply(operation)
+        self._apply("copy to variants", operation)
 
     def action_use_base(self, target: Any) -> None:
         """Remove only the native LCSC override, retaining unrelated fields/flags."""
         targets = self._targets()
         if targets[0].variant_name == "":
             raise VariantSessionError("Default already contains the base assignment.")
-        self._apply(tuple(VariantEdit(item, use_base=("lcsc",)) for item in targets))
+        self._apply(
+            "use the base assignment",
+            tuple(VariantEdit(item, use_base=("lcsc",)) for item in targets),
+        )
 
     def action_remove(self, target: Any) -> None:
         """Clear assignments through the same explicit native edit coordinator."""
@@ -1080,7 +1080,7 @@ class VariantMainController:
                 if preferred:
                     edits.append(VariantEdit(target, (("lcsc", preferred),)))
             if edits:
-                self._apply(edits)
+                self._apply("apply part preferences", edits)
         except Exception as error:
             self._error(error)
 

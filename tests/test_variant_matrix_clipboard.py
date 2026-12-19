@@ -8,7 +8,7 @@ import pytest
 
 from tests.variant_data_support import Matrix
 from tests.variant_model_test_support import matrix as m, snapshot
-from tests.variant_native_support import assembly
+from tests.variant_native_support import assembly, backend_api
 
 __all__ = ["snapshot"]
 
@@ -195,5 +195,5 @@ def test_captured_native_values_survive_source_change_or_removal(
         assert result.get("component-1", "A").lcsc == "C789"
         assert result.get("component-1", "").lcsc == ("C789" if inherited else "C1")
     assert board.current == "A"
-    with pytest.raises(assembly.StaleVariantTarget):
+    with pytest.raises(backend_api.StaleTarget):
         adapter.apply_edits(edits)

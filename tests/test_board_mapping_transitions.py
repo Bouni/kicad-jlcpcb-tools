@@ -102,7 +102,7 @@ def test_default_assignment_survives_removing_all_named_variants(
 
     # KiCad adds a named assembly; a fresh variant session edits the same PCB.
     board.names.append("A")
-    _, session, cache, _, _ = _native_session(tmp_path, board=board)
+    _, session, cache, _ = _native_session(tmp_path, board=board)
     session.apply(
         (
             assembly.VariantEdit(
@@ -174,7 +174,7 @@ def test_default_alias_resolution_is_unchanged_by_adding_or_removing_variants(
     assert footprint.fields == original_fields
 
     board.names.append("A")
-    _, session, cache, _, _ = _native_session(tmp_path, board=board)
+    _, session, cache, _ = _native_session(tmp_path, board=board)
     resolved.append(session.snapshot.get("component-1", "").lcsc)
     assert session.snapshot.get("component-1", "A").lcsc == expected
     assert cache.assembly_rows(session.snapshot, "")[0]["lcsc"] == expected

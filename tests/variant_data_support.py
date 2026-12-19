@@ -13,14 +13,12 @@ from .variant_native_support import (
     Board,
     Snapshot,
     State,
-    Variant,
     assembly,
     backend_api,
-    native,
 )
 
 store_module_impl = importlib.import_module(f"{PACKAGE}.variant.store")
-session_module = importlib.import_module(f"{PACKAGE}.variant.session")
+session_module = importlib.import_module(f"{PACKAGE}.app.variants")
 swig_backend = importlib.import_module(f"{PACKAGE}.kicad_backend.swig")
 app_session = importlib.import_module(f"{PACKAGE}.app.session")
 settings_persistence = importlib.import_module(f"{PACKAGE}.core.settings_persistence")
@@ -83,7 +81,7 @@ class SavedNativeBoard(Board):
             self.filename.write_text("(kicad_pcb)\n", encoding="utf-8")
 
     def GetFileName(self) -> str:
-        """Return the board identity used by the adapter and settings store."""
+        """Return the board identity used by the backend and settings store."""
         return str(self.filename)
 
 
@@ -112,7 +110,7 @@ def _store(project: Path, name: str = "main") -> Any:
 def _native_session(
     project: Path,
     board: Any = None,
-) -> tuple[ModuleType, Any, Any, Any, SavedNativeBoard]:
+) -> tuple[ModuleType, Any, Any, SavedNativeBoard]:
     """Exercise actual native reads, edits, sessions and row adapters together."""
     if board is None:
         board = SavedNativeBoard(project)
@@ -123,45 +121,44 @@ def _native_session(
     store = store_module_impl.VariantStore(
         _parent(project), str(project), plugin.backend
     )
-    adapter = native.VariantNativeAdapter(
-        board, variant_factory=Variant, lock=plugin.lock
-    )
-    session = session_module.VariantSession(plugin, store, adapter)
-    return session_module, session, store, adapter, board
+    return session_module, plugin.open_variants(store), store, board
 
 
 class Matrix:
-    """The variant matrix's reads and writes of one board, without its session.
+    """The variant matrix's reads and writes of one board, without its window.
 
-    Reads go through the plugin session over the SWIG backend, projected as
-    ``VariantSession.read`` projects them; writes go through the native
-    adapter, which checks them against such a read. ``pcbnew`` is the
-    editor holding ``board``, as for ``board_session``.
+    Reads and writes go through the plugin session over the SWIG backend:
+    a matrix edit becomes the backend's edit of the footprint as just read,
+    as ``VariantSession.apply`` makes it. ``pcbnew`` is the editor holding
+    ``board``, as for ``board_session``.
     """
 
     def __init__(
-        self,
-        board: Any,
-        board_id: str = "project-board",
-        *,
-        pcbnew: Any = None,
-        variant_factory: Any = Variant,
+        self, board: Any, board_id: str = "project-board", *, pcbnew: Any = None
     ) -> None:
         self.plugin = board_session(board, pcbnew)
         self.lock = self.plugin.lock
         self.board_id = board_id
-        self.adapter = native.VariantNativeAdapter(
-            board, variant_factory, lock=self.lock
+        self.cache = SimpleNamespace(
+            board_id=board_id,
+            ensure_current_board=lambda: None,
+            get_output_variant=lambda: None,
+            set_output_variant=lambda name: None,
         )
+        self.session = self.plugin.open_variants(self.cache)
 
     def snapshot(self) -> Any:
         """Read the board again, as the matrix interprets it."""
         return assembly.assembly_snapshot(self.plugin.read_board(), self.board_id)
 
+    def backend_edits(self, edits: Any) -> list[Any]:
+        """Return the backend's edits for a batch, from a fresh read."""
+        return self.session._component_edits(tuple(edits))
+
     def edits_needed(self, edits: Any) -> bool:
         """Check a batch against a fresh read, without writing."""
-        return self.adapter.edits_needed(tuple(edits), self.snapshot)
+        return self.plugin.backend.edits_needed(self.backend_edits(edits))
 
     def apply_edits(self, edits: Any) -> Any:
-        """Write a batch checked against a fresh read; return the read after it."""
-        return self.adapter.apply_edits(tuple(edits), self.snapshot)
+        """Write a batch as the matrix does; return the read after it."""
+        return self.session.apply(tuple(edits))

@@ -72,7 +72,7 @@ class _Pcbnew:
     def __init__(self, board: Any, pcbnew_module: Any) -> None:
         self.board = board
         self.LoadBoard = lambda filename: pcbnew_module.LoadBoard(filename)
-        for name in ("PCB_IO_MGR", "IO_MGR"):
+        for name in ("PCB_IO_MGR", "IO_MGR", "FOOTPRINT_VARIANT"):
             if hasattr(pcbnew_module, name):
                 setattr(self, name, getattr(pcbnew_module, name))
         self.other_items: list[_SelectedItem] = []
@@ -498,7 +498,7 @@ def window_ui(
             Refresh=lambda: None,
             GetBuildVersion=lambda: "10.0-test",
             GetMajorMinorVersion=lambda: "10.0",
-            FOOTPRINT_VARIANT=Variant,
+            FOOTPRINT_VARIANT=lambda name: Variant(name=name),
             ActionPlugin=ActionPlugin,
         )
     pending_threads: list[Callable[[], None]] = []

@@ -10,13 +10,33 @@ thread under KiCad.
 """
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from typing import Any, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Optional, Protocol
 
-from ..kicad_backend import BoardBackend, BoardLock, BoardSnapshot, ComponentEdit
+from ..kicad_backend import (
+    BoardBackend,
+    BoardLock,
+    BoardSnapshot,
+    ComponentEdit,
+    untrusts_board,
+)
 from ..lcsc import Lcsc
 from .assignments import Assignments, Outcome, TypedPart
 from .notify import Notice, Notifier
 from .preferences import Preferences
+
+if TYPE_CHECKING:
+    from .variants import VariantCache, VariantSession
+
+
+def failure_text(error: BaseException, label: str) -> str:
+    """Word a failed write for the user, headed by what they asked for.
+
+    An error after which the board is not trusted keeps its own words, as
+    ``PluginSession.report`` shows it: it says what happened to the board.
+    """
+    if untrusts_board(error):
+        return str(error)
+    return f"Unable to {label}: {error}"
 
 
 class Catalog(Protocol):
@@ -167,9 +187,26 @@ class PluginSession:
                 recheck()
             self._hold(self.backend.apply(label, edits))
         except Exception as error:
-            self.report(error, f"Unable to {label}: {error}")
+            self.report(error, failure_text(error, label))
             return False
         return True
+
+    def open_variants(self, cache: "VariantCache") -> "VariantSession":
+        """Open a variant matrix session over the project's variant store."""
+        from .variants import VariantSession
+
+        return VariantSession(self, cache)
+
+    def write(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
+        """Write one batch as one undo step and hold the board as it now reads.
+
+        Unlike ``apply`` it reports nothing: what stops the write is raised,
+        for a caller that shows it itself. A batch that changes nothing is
+        not written.
+        """
+        with self.lock.watch():
+            self.check_board()
+            return self._hold(self.backend.apply(label, edits))
 
     def report(self, error: BaseException, text: str = "") -> None:
         """Tell the view about the error an operation stopped on.

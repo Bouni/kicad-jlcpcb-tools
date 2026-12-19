@@ -1088,7 +1088,12 @@ def test_context_menu_selection_controls_real_native_edit_scope(
                 (
                     part.fields,
                     {
-                        name: (item.fields, item.dnp, item.bom, item.pos)
+                        name: (
+                            item.fields,
+                            item.dnp,
+                            item.exclude_from_bom,
+                            item.exclude_from_pos,
+                        )
                         for name, item in part.variants.items()
                     },
                 )

@@ -91,7 +91,7 @@ class SwigBackend:
 
             def write() -> None:
                 with self.lock.watch():
-                    apply_edits(self._board(), self._dialect, edits)
+                    apply_edits(self._board(), self._dialect, self._pcbnew, edits)
 
             if self._commit is None:
                 write()
@@ -109,20 +109,3 @@ class SwigBackend:
             except Exception as error:
                 _LOGGER.warning("Unable to redraw the PCB after %s: %s", label, error)
             return snapshot
-
-    def legacy_variant_edit(
-        self, apply: Callable[[], None], needed: Callable[[], bool]
-    ) -> None:
-        """Run a design-variant edit inside KiCad's action wrapper when it changes anything.
-
-        Transitional: variant edits still go through the variant adapter, and
-        reach the wrapper here until they move behind ``apply``. Like
-        ``apply``, it refuses once the board's lock is tripped, and trips it
-        when the wrapper refuses the board.
-        """
-        with self.lock.watch():
-            self.lock.check()
-            if self._commit is None or not needed():
-                apply()
-            else:
-                self._commit(apply)

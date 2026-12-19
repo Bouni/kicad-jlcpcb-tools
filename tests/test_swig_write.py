@@ -41,7 +41,7 @@ class Footprint(swig_doubles.Footprint):
     """A KiCad 9 or 10 footprint whose writes can be made to fail."""
 
     def __init__(self, reference: str, fields: Optional[dict[str, str]] = None) -> None:  # noqa: UP045
-        super().__init__(reference, fields=fields or {}, attributes=0x41)
+        super().__init__(reference, fields=fields or {}, attributes=0x81)
         self.modified_count = 0
         self.fail_after = ""
         self.reject_text = ""
@@ -143,7 +143,7 @@ def user_fields(footprint: Footprint) -> dict[str, tuple[str, bool]]:
 
 def state(footprint: Footprint) -> tuple[dict[str, tuple[str, bool]], int, bool]:
     """Snapshot what the tests assert: own fields, raw attribute bits and DNP."""
-    return user_fields(footprint), footprint.attributes, footprint.dnp
+    return user_fields(footprint), footprint.attributes, footprint.IsDNP()
 
 
 def make(
@@ -193,7 +193,7 @@ def test_a_batch_sets_fields_and_flags_and_marks_each_footprint_modified(
             "LCSC": ("C777", False),
             "JLCPCB Rotation": ("90", True),
         },
-        0x49,
+        0x89,
         False,
     )
     assert fp.modified_count == 1
@@ -391,11 +391,11 @@ def test_flag_edits_keep_dnp_and_the_other_attribute_bits(
             )
         ],
     )
-    assert fp.attributes == 0x4D
+    assert fp.attributes == 0x8D
     backend.apply(
         "include", [edit(swig, backend, "R1", flags=(("exclude_from_bom", False),))]
     )
-    assert (fp.dnp, fp.attributes) == (False, 0x45)
+    assert (fp.IsDNP(), fp.attributes) == (False, 0x85)
 
 
 def test_a_later_write_failure_puts_back_every_alias_and_flag(
@@ -488,7 +488,9 @@ def test_a_setter_that_reports_success_but_changes_nothing_is_caught(
     second.silent_failure = True
     backend = make(swig, first, second)
 
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected, match="Writing R2 failed: KiCad did not keep"
+    ):
         backend.apply(
             "assign",
             [
@@ -538,14 +540,16 @@ def test_a_write_that_changes_another_attribute_bit_is_undone(
 
     def drop_through_hole(value: int) -> None:
         # Putting the original bits back works; the requested write loses one.
-        fp.attributes = value if value == 0x41 else value & ~0x01
+        fp.attributes = value if value == 0x81 else value & ~0x01
 
     monkeypatch.setattr(fp, "SetAttributes", drop_through_hole)
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected, match="Writing R1 failed: KiCad did not keep"
+    ):
         backend.apply(
             "exclude", [edit(swig, backend, "R1", flags=(("exclude_from_bom", True),))]
         )
-    assert fp.attributes == 0x41
+    assert fp.attributes == 0x81
 
 
 def test_an_unreadable_later_footprint_stops_the_first_write(
@@ -670,7 +674,9 @@ def test_a_repeated_field_that_does_not_keep_its_write_is_caught(
     earlier = fp.fields["LCSC"]
     monkeypatch.setattr(earlier, "SetText", lambda text: None)
 
-    with pytest.raises(swig.api.EditRejected, match="did not preserve"):
+    with pytest.raises(
+        swig.api.EditRejected, match="Writing R1 failed: KiCad did not keep"
+    ):
         backend.apply(
             "assign", [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
         )
@@ -701,10 +707,7 @@ def test_a_failed_read_back_does_not_stop_the_fields_being_put_back(
 def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
     swig: SimpleNamespace,
 ) -> None:
-    """The other footprints are still put back, and the backend refuses to go on.
-
-    That includes the variant edits that reach the wrapper through it.
-    """
+    """The other footprints are still put back, and the backend refuses to go on."""
     first, second = Footprint("R1", {"LCSC": "C100"}), Footprint("R2", {"LCSC": "C200"})
     second.fail_after = "LCSC"
     second.reject_text = "C200"
@@ -723,12 +726,6 @@ def test_a_failure_that_cannot_be_undone_stops_every_later_edit(
         backend.edits_needed(retry)
     with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
         backend.apply("again", retry)
-    calls: list[str] = []
-    with pytest.raises(swig.api.BoardChanged, match="recovery failed"):
-        backend.legacy_variant_edit(
-            lambda: calls.append("apply"), lambda: not calls.append("needed")
-        )
-    assert calls == []
     assert backend.snapshot().components
 
 
@@ -773,7 +770,9 @@ def test_a_failed_modified_notification_undoes_the_whole_batch(
         raise RuntimeError("native dirty notification failed")
 
     monkeypatch.setattr(second, "SetModified", reject_modified)
-    with pytest.raises(swig.api.EditRejected, match="dirty notification failed"):
+    with pytest.raises(
+        swig.api.EditRejected, match="^native dirty notification failed$"
+    ):
         backend.apply(
             "assign",
             [
@@ -870,12 +869,13 @@ def test_kicad7_puts_back_a_property_named_like_reference_or_value(
         {"set_fields": (("LCSC", "C1"),), "field_visibility": (("LCSC", True),)},
         {"set_fields": (("Value", "22k"),)},
         {"field_visibility": (("Reference", False),)},
+        {"flags": (("dnp", True),)},
     ],
 )
 def test_kicad7_refuses_what_it_cannot_store(
     swig: SimpleNamespace, operations: dict[str, Any]
 ) -> None:
-    """Properties are never shown, and Reference and Value are not edited."""
+    """Properties are never shown, Reference and Value are not edited, and there is no DNP."""
     fp = LegacyFootprint("R1", {"LCSC": "C100"})
     backend = make(swig, fp, version="7.0.11")
 
@@ -971,51 +971,24 @@ def test_a_read_that_fails_once_the_write_is_kept_refuses_the_board(
         with pytest.raises(swig.api.BoardChanged) as again:
             refused()
         assert str(again.value) == str(raised.value)
-    calls: list[str] = []
-    with pytest.raises(swig.api.BoardChanged, match=swig.api.BOARD_UNREAD):
-        backend.legacy_variant_edit(
-            lambda: calls.append("apply"), lambda: not calls.append("needed")
-        )
-    assert calls == []
     assert backend.snapshot().components
 
 
-@pytest.mark.parametrize(
-    ("has_commit", "needed", "expected"),
-    [
-        (False, True, ["apply"]),
-        (True, False, ["apply"]),
-        (True, True, ["enter", "apply"]),
-    ],
-)
-def test_a_variant_edit_enters_the_commit_only_when_it_changes_the_board(
-    swig: SimpleNamespace, has_commit: bool, needed: bool, expected: list[str]
-) -> None:
-    """The transitional route for variant edits mirrors ``apply``'s rule."""
-    calls: list[str] = []
-
-    def commit(write: Callable[[], None]) -> None:
-        calls.append("enter")
-        write()
-
-    backend = make(swig, Footprint("R1"), commit=commit if has_commit else None)
-    backend.legacy_variant_edit(lambda: calls.append("apply"), lambda: needed)
-    assert calls == expected
-
-
 def test_a_board_the_wrapper_refuses_trips_the_lock(swig: SimpleNamespace) -> None:
-    """A variant edit the action wrapper refuses for its board refuses later edits."""
+    """A batch the action wrapper refuses for its board refuses later edits."""
 
     def commit(write: Callable[[], None]) -> None:
         raise swig.api.BoardChanged("The original PCB is no longer open")
 
-    backend = make(swig, Footprint("R1"), commit=commit)
+    backend = make(swig, Footprint("R1", {"LCSC": "C100"}), commit=commit)
+    change = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
     with pytest.raises(swig.api.BoardChanged):
-        backend.legacy_variant_edit(lambda: None, lambda: True)
+        backend.apply("assign", change)
 
     assert backend.lock.reason == "The original PCB is no longer open"
+    unchanged = [edit(swig, backend, "R1", set_fields=(("LCSC", "C100"),))]
     with pytest.raises(swig.api.BoardChanged, match="no longer open"):
-        backend.legacy_variant_edit(lambda: None, lambda: False)
+        backend.apply("assign", unchanged)
 
 
 def _running_kicad(pcbnew: Any, board: Any) -> SimpleNamespace:
@@ -1194,17 +1167,248 @@ def test_a_lock_tripped_elsewhere_stops_every_edit(swig: SimpleNamespace) -> Non
         lock=lock,
     )
     batch = [edit(swig, backend, "R1", set_fields=(("LCSC", "C999"),))]
-    lock.trip(swig.api.BOARD_UNRESTORED)
+    lock.trip(swig.api.EDIT_RECOVERY_FAILED)
 
     for refused in (
         lambda: backend.edits_needed(batch),
         lambda: backend.apply("assign", batch),
-        lambda: backend.legacy_variant_edit(
-            lambda: committed.append("apply"), lambda: True
-        ),
     ):
         with pytest.raises(swig.api.BoardChanged) as raised:
             refused()
-        assert str(raised.value) == swig.api.BOARD_UNRESTORED
+        assert str(raised.value) == swig.api.EDIT_RECOVERY_FAILED
     assert backend.lock is lock and committed == []
     assert fp.fields["LCSC"].text == "C100"
+
+
+@pytest.mark.parametrize(("version", "bit"), [("9.0.7", 0x100), ("10.0.4", 0x40)])
+def test_a_dnp_edit_moves_this_kicads_dnp_bit_alone(
+    swig: SimpleNamespace, version: str, bit: int
+) -> None:
+    """DNP is written as the dialect's attribute bit; every other bit stays."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    fp.dnp_bit = bit
+    backend = make(swig, fp, version=version)
+
+    backend.apply("fit", [edit(swig, backend, "R1", flags=(("dnp", True),))])
+    assert (fp.IsDNP(), fp.attributes) == (True, 0x81 | bit)
+    backend.apply("fit", [edit(swig, backend, "R1", flags=(("dnp", False),))])
+    assert (fp.IsDNP(), fp.attributes, fp.modified_count) == (False, 0x81, 2)
+
+
+def test_kicad_9_refuses_a_variant_edit(swig: SimpleNamespace) -> None:
+    """A KiCad with no design variants refuses an edit for one, writing nothing."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    backend = make(swig, fp, version="9.0.7")
+    (component,) = backend.snapshot().components
+
+    with pytest.raises(swig.api.EditRejected, match="no design variants"):
+        backend.apply(
+            "assign",
+            [
+                swig.api.ComponentEdit(
+                    component.key,
+                    component.revision,
+                    variant="A",
+                    set_fields=(("LCSC", "C1"),),
+                )
+            ],
+        )
+    assert (fp.variants, fp.fields["LCSC"].text) == ({}, "C100")
+
+
+def _variant_backend(swig: SimpleNamespace, *footprints: Footprint) -> Any:
+    """Open the footprints on a KiCad 10 board with design variants A and B."""
+    board = swig_doubles.Board(footprints, variants=("< Default >", "A", "B"))
+    return swig.SwigBackend(swig_doubles.editor(board))
+
+
+def _variant_edit(
+    swig: SimpleNamespace, backend: Any, reference: str, variant: str, **operations: Any
+) -> Any:
+    """Edit a footprint in a variant from the backend's current read of it."""
+    (component,) = backend.snapshot().by_reference(reference)
+    return swig.api.variant_edit(component, variant, **operations)
+
+
+def _held(record: Any) -> tuple[dict[str, str], bool, bool, bool]:
+    """Return what a variant record holds: its fields and its three flags."""
+    return (
+        dict(record.fields),
+        record.dnp,
+        record.exclude_from_bom,
+        record.exclude_from_pos,
+    )
+
+
+def test_a_variant_record_is_written_whole(swig: SimpleNamespace) -> None:
+    """The record holds what the edit leaves; the footprint's own state stays."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    fp.variants["A"] = swig_doubles.Variant(
+        {"LCSC": "C200", "MPN": "X"}, name="A", exclude_from_pos=True
+    )
+    backend = _variant_backend(swig, fp)
+
+    backend.apply(
+        "assign",
+        [
+            _variant_edit(
+                swig,
+                backend,
+                "R1",
+                "A",
+                use_base=("MPN",),
+                set_fields=(("LCSC", "C300"),),
+                flags=(("dnp", True),),
+            ),
+            _variant_edit(
+                swig, backend, "R1", "B", flags=(("exclude_from_bom", True),)
+            ),
+        ],
+    )
+
+    assert _held(fp.variants["A"]) == ({"LCSC": "C300"}, True, False, True)
+    assert _held(fp.variants["B"]) == ({}, False, True, False)
+    assert (state(fp), fp.modified_count) == (
+        ({"LCSC": ("C100", True)}, 0x81, False),
+        1,
+    )
+
+
+def test_a_record_write_that_reads_back_differently_is_undone(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record KiCad keeps otherwise than written fails the batch, and goes again."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    backend = _variant_backend(swig, fp)
+    batch = [_variant_edit(swig, backend, "R1", "A", set_fields=(("LCSC", "C9"),))]
+
+    def lossy(variant: Any) -> None:
+        fp.variants[variant.GetName()] = swig_doubles.Variant(name=variant.GetName())
+
+    monkeypatch.setattr(fp, "SetVariant", lossy)
+    with pytest.raises(
+        swig.api.EditRejected,
+        match='Writing R1 in design variant "A" failed: KiCad did not keep',
+    ):
+        backend.apply("assign", batch)
+    assert fp.variants == {}
+    assert backend.lock.reason is None
+
+
+def test_a_record_that_cannot_be_put_back_stops_every_later_edit(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other records are still put back, and the backend refuses to go on."""
+    first, second = Footprint("R1"), Footprint("R2")
+    first.variants["A"] = swig_doubles.Variant({"LCSC": "C1"}, name="A")
+    backend = _variant_backend(swig, first, second)
+    batch = [
+        _variant_edit(swig, backend, reference, "A", set_fields=(("LCSC", "C9"),))
+        for reference in ("R1", "R2")
+    ]
+    written = second.SetVariant
+
+    def write_then_fail(variant: Any) -> None:
+        written(variant)
+        raise RuntimeError("KiCad refused the record")
+
+    def refuse(name: str) -> None:
+        raise RuntimeError("KiCad refused to remove the record")
+
+    monkeypatch.setattr(second, "SetVariant", write_then_fail)
+    monkeypatch.setattr(second, "DeleteVariant", refuse)
+    with pytest.raises(swig.api.EditRecoveryFailed):
+        backend.apply("assign", batch)
+    assert _held(first.variants["A"]) == ({"LCSC": "C1"}, False, False, False)
+    assert backend.lock.reason == swig.api.EDIT_RECOVERY_FAILED
+
+
+@pytest.mark.parametrize(
+    "getter",
+    [
+        "GetDNPForVariant",
+        "GetExcludedFromBOMForVariant",
+        "GetExcludedFromPosFilesForVariant",
+    ],
+)
+def test_a_record_that_kicad_reports_differently_is_undone(
+    swig: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, getter: str
+) -> None:
+    """A record read back right fails the batch if KiCad's flag getter disagrees."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    fp.variants["A"] = swig_doubles.Variant({"LCSC": "C1"}, name="A")
+    backend = _variant_backend(swig, fp)
+    batch = [_variant_edit(swig, backend, "R1", "A", set_fields=(("LCSC", "C9"),))]
+    reported = getattr(fp, getter)
+    written = fp.SetVariant
+    kept = []
+
+    def keep(variant: Any) -> None:
+        written(variant)
+        kept.append(variant)
+
+    def disagree(name: str) -> bool:
+        return not reported(name) if kept else reported(name)
+
+    monkeypatch.setattr(fp, "SetVariant", keep)
+    monkeypatch.setattr(fp, getter, disagree)
+    with pytest.raises(swig.api.EditRejected, match="KiCad did not keep"):
+        backend.apply("assign", batch)
+    assert _held(fp.variants["A"]) == ({"LCSC": "C1"}, False, False, False)
+    assert backend.lock.reason is None
+
+
+def test_an_edit_for_a_variant_the_board_lost_writes_nothing(
+    swig: SimpleNamespace,
+) -> None:
+    """An edit for a variant dropped since it was made is stale, and writes nothing."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    backend = _variant_backend(swig, fp)
+    batch = [_variant_edit(swig, backend, "R1", "A", set_fields=(("LCSC", "C9"),))]
+    backend._pcbnew.GetBoard().variants.remove("A")
+
+    for action in (backend.edits_needed, lambda edits: backend.apply("assign", edits)):
+        with pytest.raises(swig.api.StaleTarget, match='variant "A" is no longer'):
+            action(batch)
+    assert fp.variants == {}
+    assert fp.modified_count == 0
+
+
+def test_a_variant_edit_made_before_its_record_changed_writes_nothing(
+    swig: SimpleNamespace,
+) -> None:
+    """An edit quotes its variant's record; a newer record stops the batch."""
+    fp = Footprint("R1", {"LCSC": "C100"})
+    fp.variants["A"] = swig_doubles.Variant({"LCSC": "C1"}, name="A")
+    backend = _variant_backend(swig, fp)
+    batch = [_variant_edit(swig, backend, "R1", "A", set_fields=(("LCSC", "C9"),))]
+    fp.variants["A"].SetFieldValue("LCSC", "C2")
+
+    with pytest.raises(swig.api.StaleTarget, match="R1 changed"):
+        backend.apply("assign", batch)
+    assert _held(fp.variants["A"]) == ({"LCSC": "C2"}, False, False, False)
+    assert fp.modified_count == 0
+
+
+def test_kicad7_refuses_a_variant_edit_as_having_no_design_variants(
+    swig: SimpleNamespace,
+) -> None:
+    """KiCad 7 says it has no design variants, writing nothing."""
+    fp = LegacyFootprint("R1", {"LCSC": "C100"})
+    backend = make(swig, fp, version="7.0.11")
+    (component,) = backend.snapshot().components
+    batch = [
+        swig.api.ComponentEdit(
+            component.key,
+            component.revision,
+            variant="A",
+            set_fields=(("LCSC", "C1"),),
+        )
+    ]
+
+    for action in (backend.edits_needed, lambda edits: backend.apply("assign", edits)):
+        with pytest.raises(
+            swig.api.EditRejected, match="KiCad 7 has no design variants"
+        ):
+            action(batch)
+    assert (fp.variants, fp.GetProperties()) == ({}, {"LCSC": "C100"})

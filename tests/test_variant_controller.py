@@ -53,14 +53,15 @@ def test_modeless_variant_edits_use_the_native_action_boundary(window_ui: Any) -
     def check(ui: Any) -> None:
         target = focus(ui, "A", "lcsc")
         assert not ui.pcbnew.IsActionRunning()
-        apply = ui.controller.session.apply
+        footprint = ui.board.parts[0]
+        write = footprint.SetVariant
         running = []
 
-        def record_transaction(edits: Any) -> None:
+        def record_transaction(variant: Any) -> None:
             running.append(ui.pcbnew.IsActionRunning())
-            apply(edits)
+            write(variant)
 
-        with patch.object(ui.controller.session, "apply", record_transaction):
+        with patch.object(footprint, "SetVariant", record_transaction):
             ui.controller._on_edit(target, "C999")
         assert running == [True]
         assert _state(ui, "A").lcsc == "C999"
@@ -787,11 +788,22 @@ def test_copy_to_partial_native_failure_restores_all_destinations(
 
         assert before, ui.messages
         assert native_read(ui) == before[0]
-        assert ui.messages
+        # A refused write is headed by its action, as the main window words
+        # its own; a board the window no longer trusts keeps its own words.
+        assert ui.messages[-1:] == [
+            {
+                "setter": "Unable to copy to variants: Writing R1 failed: simulated "
+                "partial native failure. The board was put back as it was.",
+                "changed": "Unable to copy to variants: Footprint R1 changed since "
+                "it was read, or another took its key; nothing was written.",
+                "removed": "Unable to copy to variants: Variant is unavailable: B",
+                "board": "The PCB was closed, replaced, or saved under another "
+                "name. Reopen JLCPCB Tools.",
+            }[failure]
+        ]
         if failure == "setter":
             assert _state(ui, "").lcsc == "C1"
             assert _state(ui, "B").lcsc == "C1"
-            assert any("restored" in message for message in ui.messages)
 
     window_ui.run(check)
 
