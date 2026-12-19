@@ -140,10 +140,28 @@ def harness() -> Iterator[Any]:
     def make_window(parent: Any, **kwargs: Any) -> Any:
         if state.open_failure is not None:
             raise state.open_failure
+
+        def show() -> None:
+            window.shown = True
+
+        def iconize(value: bool) -> None:
+            window.iconized = value
+
         window = SimpleNamespace(
             commit=kwargs.get("commit", lambda action: action()),
             Center=lambda: None,
-            Show=lambda: None,
+            shown=False,
+            iconized=False,
+            deleting=False,
+            activation=[],
+            _closing=False,
+            Show=show,
+            IsShown=lambda: window.shown,
+            IsBeingDeleted=lambda: window.deleting,
+            IsIconized=lambda: window.iconized,
+            Iconize=iconize,
+            Raise=lambda: window.activation.append("raise"),
+            SetFocus=lambda: window.activation.append("focus"),
         )
         windows.append(window)
         if state.autofill:
@@ -163,7 +181,7 @@ def harness() -> Iterator[Any]:
         ),
         "wx": module(
             "wx",
-            GetTopLevelWindows=lambda: [state.editor],
+            GetTopLevelWindows=lambda: [state.editor, *windows],
             EVT_MENU=SimpleNamespace(typeId=9),
             CommandEvent=lambda event_type, item_id: SimpleNamespace(
                 event_type=event_type, item_id=item_id
@@ -190,6 +208,55 @@ def open_window(harness: Any) -> Callable[[Callable[[], None]], None]:
     return harness.windows[-1].commit
 
 
+@pytest.mark.parametrize("minimized", [False, True])
+def test_repeat_launch_focuses_the_open_window(harness: Any, minimized: bool) -> None:
+    """Bring back the board's existing window without repeating opening edits."""
+    harness.autofill = lambda: harness.editor.board.fields.update(R1="C400")
+    open_window(harness)
+    (window,) = harness.windows
+    window.iconized = minimized
+    harness.editor.board.fields["R1"] = "C500"
+
+    harness.editor.native_run()
+
+    assert harness.windows == [window]
+    assert window.shown and not window.iconized
+    assert window.activation == ["raise", "focus"]
+    assert harness.editor.board.fields["R1"] == "C500"
+    assert not harness.messages
+
+
+def test_reregistered_plugin_handles_open_window_edits(harness: Any) -> None:
+    """KiCad can replace the action while a modeless window still owns its callback."""
+    editor = harness.editor
+    edit = open_window(harness)
+    editor.plugin = type(editor.plugin)()
+
+    edit(lambda: editor.board.fields.update(R1="C300"))
+    assert editor.board.fields["R1"] == "C300"
+    assert not harness.windows[0].activation
+    editor.native_run()
+    assert len(harness.windows) == 1
+    assert harness.windows[0].activation == ["raise", "focus"]
+
+
+@pytest.mark.parametrize("deleting", [False, True])
+def test_launch_while_previous_window_is_being_deleted(
+    harness: Any, deleting: bool
+) -> None:
+    """A frame awaiting wx destruction cannot be reused."""
+    open_window(harness)
+    (closing,) = harness.windows
+    closing._closing = not deleting
+    closing.deleting = deleting
+
+    harness.editor.native_run()
+
+    assert len(harness.windows) == 2
+    assert not closing.activation
+    assert harness.windows[-1].shown
+
+
 def test_edit_after_save_uses_native_action_without_opening_another_window(
     harness: Any,
 ) -> None:
@@ -203,6 +270,7 @@ def test_edit_after_save_uses_native_action_without_opening_another_window(
     assert editor.undo[-1]["R1"] == "C100"
     assert editor.events == [71]
     assert len(harness.windows) == 1
+    assert not harness.windows[0].activation
 
 
 def test_constructor_autofill_stays_inside_original_native_action(harness: Any) -> None:
@@ -340,9 +408,14 @@ def test_a_write_asked_for_while_another_is_dispatched_is_refused(
     assert harness.editor.board.fields == {"R1": "C300", "R2": "C200"}
 
 
-def test_context_is_rechecked_inside_native_callback(harness: Any) -> None:
+@pytest.mark.parametrize("reregister", [False, True])
+def test_context_is_rechecked_inside_native_callback(
+    harness: Any, reregister: bool
+) -> None:
     """Never apply a queued callback if the board changed during native dispatch."""
     action = open_window(harness)
+    if reregister:
+        harness.editor.plugin = type(harness.editor.plugin)()
     dispatch = harness.editor.ProcessEvent
 
     def switch_then_dispatch(event: Any) -> bool:
@@ -360,6 +433,7 @@ def test_context_is_rechecked_inside_native_callback(harness: Any) -> None:
         action(lambda: called.append(True))
     assert called == []
     assert harness.editor.finalized == 2
+    assert len(harness.windows) == 1
 
 
 def test_failed_event_dispatch_does_not_leave_a_pending_edit(harness: Any) -> None:
@@ -384,7 +458,7 @@ def test_failed_event_dispatch_does_not_leave_a_pending_edit(harness: Any) -> No
 def test_a_failed_dispatch_leaves_no_write_for_the_next_opening(
     harness: Any, failure: str
 ) -> None:
-    """Opening the plugin again opens a window; the refused write stays undone."""
+    """The next launch focuses the window and leaves the refused write undone."""
     action = open_window(harness)
     editor = harness.editor
     dispatch = editor.ProcessEvent
@@ -405,7 +479,8 @@ def test_a_failed_dispatch_leaves_no_write_for_the_next_opening(
     editor.native_run()
 
     assert called == []
-    assert len(harness.windows) == 2
+    assert len(harness.windows) == 1
+    assert harness.windows[0].activation == ["raise", "focus"]
 
 
 def test_a_write_while_opening_outside_kicads_wrapper_is_refused(
@@ -425,10 +500,13 @@ def test_a_window_that_fails_to_open_leaves_other_windows_writing(
 ) -> None:
     """A failed opening ends with it, so an open window's writes are dispatched."""
     action = open_window(harness)
+    original = harness.editor.board
+    harness.editor.board = SimpleNamespace(GetFileName=lambda: "", fields={})
     harness.open_failure = ValueError("Save the PCB before opening the JLCPCB plugin.")
     harness.editor.native_run()
     assert harness.messages == ["Save the PCB before opening the JLCPCB plugin."]
 
+    harness.editor.board = original
     action(lambda: harness.editor.board.fields.update(R1="C300"))
 
     assert harness.editor.board.fields["R1"] == "C300"

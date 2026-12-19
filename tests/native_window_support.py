@@ -377,6 +377,7 @@ def run_frames(ui: Any, *checks: Callable[[Any], None]) -> None:
                 assert host.IsEnabled()
                 pump(wx)
                 ui.dialog = frame
+                ui.invoke_plugin = invoke
                 ui.controller = frame._variant_controller
                 ui.cache = (
                     ui.controller.cache if ui.controller is not None else frame.store

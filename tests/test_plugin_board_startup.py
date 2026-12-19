@@ -58,6 +58,28 @@ def test_plugin_reports_startup_error_without_showing_partial_window(
     assert window_ui.messages == [str(error)]
 
 
+def test_repeat_launch_brings_back_the_same_native_frame(window_ui: Any) -> None:
+    """Exercise repeat launches and a close/reopen through the real action."""
+
+    def check(ui: Any) -> None:
+        frame = ui.dialog
+        frame.Hide()
+        with (
+            patch.object(frame, "Raise", wraps=frame.Raise) as raised,
+            patch.object(frame, "SetFocus", wraps=frame.SetFocus) as focused,
+        ):
+            ui.invoke_plugin()
+        assert frame.IsShown()
+        raised.assert_called_once_with()
+        focused.assert_called_once_with()
+        assert [
+            w for w in ui.wx.GetTopLevelWindows() if isinstance(w, type(frame))
+        ] == [frame]
+        assert not ui.messages
+
+    window_ui.run(check, check)
+
+
 @pytest.mark.parametrize("variants", [False, True])
 @pytest.mark.parametrize("database_state", ["missing", "read_only", "invalid"])
 def test_existing_project_database_cannot_abort_plugin_action(
