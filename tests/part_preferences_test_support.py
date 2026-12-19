@@ -41,7 +41,6 @@ def mainwindow(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
     for name in (
         "bom_estimation.assembly_mode",
         "footprint_helpers",
-        "footprint_metadata",
         "store",
         "library",
     ):

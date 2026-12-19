@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from ..native_kicad_support import add_native_field, set_native_field
-from .support import Board, Part, uuid_owner
+from .support import Board, Part, Variants, uuid_owner
 
 _PAD_LAYOUTS = {
     "smd": ("PAD_ATTRIB_SMD", "SMDMask", False),
@@ -140,6 +140,15 @@ def _footprint(pcbnew: Any, dialect: Any, board: Any, part: Part) -> Any:
     )
     if dialect.holds_dnp:
         footprint.SetDNP(part.dnp)
+    # A KiCad without design variants builds the footprint's Default alone.
+    if dialect.holds_variants:
+        for spec in part.records:
+            record = footprint.AddVariant(spec.variant)
+            for name, text in spec.fields:
+                record.SetFieldValue(name, text)
+            record.SetDNP(spec.dnp)
+            record.SetExcludedFromBOM(spec.exclude_from_bom)
+            record.SetExcludedFromPosFiles(spec.exclude_from_pos)
     # FOOTPRINT.Add puts each pad first, so add them last to first.
     for spec in reversed(part.pads):
         attribute, mask, drilled = _PAD_LAYOUTS[spec.kind]
@@ -205,21 +214,30 @@ def _keep_local(item: Any) -> None:
 
 
 def kicad_editor(
-    modules: SimpleNamespace, parts: Sequence[Part], request: pytest.FixtureRequest
+    modules: SimpleNamespace,
+    parts: Sequence[Part],
+    request: pytest.FixtureRequest,
+    variants: Variants = Variants(),
 ) -> Any:
     """Create a saved KiCad board holding the parts, open in a stand-in editor.
 
     It decides how to build the board from the facts of the dialect the
-    backend speaks.
+    backend speaks; a KiCad without design variants builds Default alone.
     """
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     dialect = modules.dialects.select(pcbnew)
     filename = str(request.getfixturevalue("tmp_path") / "board.kicad_pcb")
     board = pcbnew.NewBoard(filename)
     board.SetFileName(filename)
+    if dialect.holds_variants:
+        for name, description in variants.defined:
+            board.AddVariant(name)
+            board.SetVariantDescription(name, description)
     # BOARD.Add puts each footprint first, so add them last to first.
     built = [_footprint(pcbnew, dialect, board, part) for part in reversed(parts)]
     footprints = built[::-1]
+    if dialect.holds_variants:
+        board.SetCurrentVariant(variants.current)
     uuids = [str(footprint.m_Uuid.AsString()) for footprint in footprints]
     shared = {
         uuids[index]: uuids[uuid_owner(parts, index)]
@@ -251,13 +269,16 @@ def _edits_reference(modules: SimpleNamespace, dialect: Any) -> bool:
 
 
 def swig_board(
-    modules: SimpleNamespace, parts: Sequence[Part], request: pytest.FixtureRequest
+    modules: SimpleNamespace,
+    parts: Sequence[Part],
+    request: pytest.FixtureRequest,
+    variants: Variants = Variants(),
 ) -> Board:
     """Read the parts' board in real KiCad through the SWIG backend.
 
     What this KiCad holds is taken from the backend's dialect.
     """
-    editor = kicad_editor(modules, parts, request)
+    editor = kicad_editor(modules, parts, request, variants)
     dialect = modules.dialects.select(editor)
     board = editor.board
 
@@ -291,6 +312,7 @@ def swig_board(
         fail_writes,
         delete,
         move_first,
+        holds_variants=dialect.holds_variants,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,
         keeps_repeated_fields=dialect.keeps_repeated_fields,

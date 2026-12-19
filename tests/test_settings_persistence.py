@@ -10,7 +10,7 @@ import pytest
 from core import settings_persistence
 
 from .test_settings_defaults import plugin_dir, shipped_defaults
-from .variant_data_support import SavedNativeBoard, store_module_impl
+from .variant_data_support import SavedNativeBoard, board_session, store_module_impl
 from .wx_harness import attach_session, load_mainwindow, wx_stubs
 
 mainwindow = load_mainwindow(
@@ -37,7 +37,9 @@ def test_independent_windows_preserve_other_boards_variant_preferences(
     assert first.settings is not second.settings
     stores = [
         store_module_impl.VariantStore(
-            window, str(tmp_path), SavedNativeBoard(tmp_path, name)
+            window,
+            str(tmp_path),
+            board_session(SavedNativeBoard(tmp_path, name)).backend,
         )
         for window, name in ((first, "first"), (second, "second"))
     ]
@@ -54,7 +56,9 @@ def test_independent_windows_preserve_other_boards_variant_preferences(
     reopened = attach_session(object.__new__(JLCPCBTools))
     reopened.load_settings()
     reopened_store = store_module_impl.VariantStore(
-        reopened, str(tmp_path), SavedNativeBoard(tmp_path, "first")
+        reopened,
+        str(tmp_path),
+        board_session(SavedNativeBoard(tmp_path, "first")).backend,
     )
     assert reopened_store.get_output_variant() == "B"
     assert reopened_store.get_display_preferences() == {
@@ -73,7 +77,7 @@ def test_failed_variant_preference_save_preserves_window_and_disk(
     window = attach_session(object.__new__(JLCPCBTools))
     window.load_settings()
     store = store_module_impl.VariantStore(
-        window, str(tmp_path), SavedNativeBoard(tmp_path)
+        window, str(tmp_path), board_session(SavedNativeBoard(tmp_path)).backend
     )
     store.set_output_variant("A")
     settings_identity = window.settings

@@ -44,13 +44,16 @@ def _generation(
         ensure_current_board=lambda: None,
         set_output_variant=MagicMock(),
     )
-    adapter = SimpleNamespace(
-        board=state.live,
-        lock=backend_api.BoardLock(),
-        is_current_board=lambda board: board is state.live,
-        snapshot=lambda: state.assembly,
-    )
-    state.session = session_module.VariantSession(adapter, cache)
+    plugin = SimpleNamespace(lock=backend_api.BoardLock(), check_board=lambda: None)
+    adapter = SimpleNamespace(board=state.live, lock=plugin.lock)
+
+    class Session(session_module.VariantSession):
+        """A session whose board reads as the generation's assembly."""
+
+        def read(self) -> Any:
+            return state.assembly
+
+    state.session = Session(plugin, cache, adapter)
     harness.parent._variant_controller.session = state.session
     harness.modal_result = harness.wx.ID_OK
     harness.modal_action = lambda dialog: _approve(harness, dialog)

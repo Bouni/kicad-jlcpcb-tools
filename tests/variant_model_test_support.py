@@ -6,7 +6,7 @@ from typing import Any, Optional
 
 import pytest
 
-from .variant_native_support import Snapshot, State, assignment, native
+from .variant_native_support import Snapshot, State, assembly, assignment
 
 __all__ = ["Snapshot", "State", "assignment"]
 
@@ -14,12 +14,12 @@ matrix = importlib.import_module("_variant_test.variant.matrix_model")
 
 
 def changed(
-    source: native.BoardVariantSnapshot,
+    source: assembly.BoardVariantSnapshot,
     *,
     component: Optional[str] = None,
     variants: Optional[tuple[str, ...]] = None,
     **values: Any,
-) -> native.BoardVariantSnapshot:
+) -> assembly.BoardVariantSnapshot:
     """Change explicit fixture identities, retaining the real snapshot index."""
     return replace(
         source,
@@ -34,7 +34,7 @@ def changed(
 
 
 def catalog(
-    source: native.BoardVariantSnapshot,
+    source: assembly.BoardVariantSnapshot,
     values: dict[str, dict[str, Any]],
     *,
     component: Optional[str] = None,
@@ -63,7 +63,7 @@ def coordinates(
 
 
 @pytest.fixture
-def snapshot() -> native.BoardVariantSnapshot:
+def snapshot() -> assembly.BoardVariantSnapshot:
     """Cover equal, A=B≠Default, and same-part/different-population components."""
     states = []
     for component_id, reference in (("id10", "R10"), ("id2", "R2"), ("id1", "R1")):
@@ -84,7 +84,7 @@ def snapshot() -> native.BoardVariantSnapshot:
 
 
 @pytest.fixture
-def matching_snapshot() -> native.BoardVariantSnapshot:
+def matching_snapshot() -> assembly.BoardVariantSnapshot:
     """Three equal variants on each of three naturally ordered references."""
     return Snapshot(
         tuple(

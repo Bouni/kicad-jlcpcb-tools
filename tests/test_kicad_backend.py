@@ -365,12 +365,12 @@ def test_variant_definitions_have_one_home(backend: SimpleNamespace) -> None:
     """The variant adapter reuses the record type instead of declaring its own."""
     with load_siblings(
         "_kicad_backend_variant_tests",
-        ("variant.native", "kicad_backend.records"),
+        ("variant.assembly", "kicad_backend.records"),
         {},
     ) as loaded:
-        native: ModuleType = loaded["variant.native"]
+        assembly: ModuleType = loaded["variant.assembly"]
         records: ModuleType = loaded["kicad_backend.records"]
-        assert native.VariantDefinition is records.VariantDefinition
+        assert assembly.VariantDefinition is records.VariantDefinition
 
 
 def test_an_edit_holds_its_operations_as_tuples(backend: SimpleNamespace) -> None:
@@ -566,3 +566,166 @@ def test_each_field_of_a_name_held_three_times_keeps_its_own_visibility(
     assert edited == records.component_state(
         records.FieldRecord(name, "C9", shown) for name, _text, shown in order
     )
+
+
+def test_a_variant_state_puts_its_overrides_in_place(backend: SimpleNamespace) -> None:
+    """Overridden fields keep their place and visibility; the variant's own go last, hidden."""
+    records = backend.records
+    default = backend.fake.component(
+        "R1", fields={"LCSC": "C1", "MPN": "A"}, hidden=("LCSC",), dnp=True
+    ).default
+    state = records.variant_state(
+        default,
+        {"LCSC": "C2", "Note": "fit"},
+        dnp=False,
+        exclude_from_bom=True,
+        exclude_from_pos=False,
+        own_record=True,
+    )
+
+    assert [(f.name, f.text, f.visible) for f in state.fields.values()] == [
+        *(
+            (f.name, "C2" if f.name == "LCSC" else f.text, f.visible)
+            for f in default.fields.values()
+        ),
+        ("Note", "fit", False),
+    ]
+    assert state.overridden == {"LCSC", "Note"}
+    assert (state.dnp, state.exclude_from_bom, state.exclude_from_pos) == (
+        False,
+        True,
+        False,
+    )
+    assert state.replaced_fields == default.replaced_fields
+
+
+def test_a_variant_overrides_only_fields_its_state_holds(
+    backend: SimpleNamespace,
+) -> None:
+    """A state cannot claim an override for a field it does not hold."""
+    records = backend.records
+    with pytest.raises(ValueError, match="overrides only fields"):
+        records.ComponentState({}, False, False, False, (), frozenset({"LCSC"}))
+
+
+def test_an_override_is_part_of_a_variants_revision(backend: SimpleNamespace) -> None:
+    """The variant's own text and the footprint's same text are two states.
+
+    A Default state, which overrides nothing, keeps the revision it had
+    before variants were read.
+    """
+    records = backend.records
+    default = backend.fake.component("R1", fields={"LCSC": "C1"}).default
+    same_text = records.variant_state(
+        default,
+        {"LCSC": "C1"},
+        dnp=default.dnp,
+        exclude_from_bom=default.exclude_from_bom,
+        exclude_from_pos=default.exclude_from_pos,
+        own_record=True,
+    )
+
+    assert same_text.fields == default.fields
+    assert same_text.revision != default.revision
+    assert default.revision == records.component_state(default.fields.values()).revision
+
+
+def test_a_record_of_its_own_is_part_of_a_variants_revision(
+    backend: SimpleNamespace,
+) -> None:
+    """A record whose flags are the footprint's is another state from no record.
+
+    The record's flags no longer follow the footprint's. A variant without
+    one has the footprint's own revision.
+    """
+    records = backend.records
+    default = backend.fake.component("R1", fields={"LCSC": "C1"}, dnp=True).default
+    flags = {
+        "dnp": default.dnp,
+        "exclude_from_bom": default.exclude_from_bom,
+        "exclude_from_pos": default.exclude_from_pos,
+    }
+    following = records.variant_state(default, {}, **flags, own_record=False)
+    held = records.variant_state(default, {}, **flags, own_record=True)
+
+    assert following == default
+    assert following.revision == default.revision
+    assert held.own_record
+    assert held != following
+    assert held.revision != following.revision
+
+
+def test_a_variants_revision_follows_its_state_and_the_footprint(
+    backend: SimpleNamespace,
+) -> None:
+    """A record for one variant changes that variant's revision, not another's.
+
+    Default's is the footprint's own revision.
+    """
+    fake, records = backend.fake, backend.records
+    component = fake.component("R1", uuid="u")
+    definitions = [records.VariantDefinition(n, n) for n in ("A", "B")]
+
+    def read(**variant_records: object) -> object:
+        made = fake.FakeBackend(
+            [component],
+            variants=definitions,
+            records={("u", name): record for name, record in variant_records.items()},
+        )
+        return made.snapshot().components[0]
+
+    plain = read()
+    held = read(A=fake.VariantRecord({"LCSC": "C1"}))
+
+    assert held.variant_revision("") == held.revision == plain.revision
+    assert held.variant_revision("B") == plain.variant_revision("B")
+    assert held.variant_revision("A") != plain.variant_revision("A")
+    assert plain.variant_revision("A") != plain.variant_revision("B")
+
+
+def test_the_fake_reads_its_variants_records(backend: SimpleNamespace) -> None:
+    """A variant without a record shows the footprint's own state; one with a record, its own.
+
+    The board says it has design variants once it defines one; the current
+    variant is the editor's.
+    """
+    fake, records = backend.fake, backend.records
+    component = fake.component("R1", uuid="u", exclude_from_bom=True)
+    made = fake.FakeBackend(
+        [component],
+        variants=[records.VariantDefinition("A", "A", "Production")],
+        records={("u", "A"): fake.VariantRecord({"LCSC": "C9"}, dnp=True)},
+        current_variant="A",
+    )
+    snapshot = made.snapshot()
+    (read,) = snapshot.components
+
+    assert made.info().has_variants and snapshot.info == made.info()
+    assert [(v.name, v.label, v.description) for v in snapshot.variants] == [
+        ("", "Default", ""),
+        ("A", "A", "Production"),
+    ]
+    assert snapshot.current_variant == "A"
+    state = read.states["A"]
+    assert state.fields["LCSC"].text == "C9" and state.overridden == {"LCSC"}
+    assert (state.dnp, state.exclude_from_bom) == (True, False)
+    assert read.default == component.default
+    assert not fake.FakeBackend([component]).info().has_variants
+
+
+def test_the_fake_board_says_it_has_variants_while_it_defines_one(
+    backend: SimpleNamespace,
+) -> None:
+    """Variants given after the board is made, or a board replaced, still count."""
+    fake, records = backend.fake, backend.records
+    made = fake.FakeBackend([fake.component("R1", uuid="u")])
+    assert not made.info().has_variants
+
+    made.variants = (records.VariantDefinition("A", "A"),)
+    assert made.info().has_variants and made.snapshot().info.has_variants
+
+    made.board = fake.board_info(token="t2")
+    assert made.info().has_variants
+
+    made.variants = ()
+    assert not made.info().has_variants

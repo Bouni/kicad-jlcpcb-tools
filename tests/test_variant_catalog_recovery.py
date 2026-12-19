@@ -86,10 +86,7 @@ def test_catalog_retry_restores_assignment_and_generation(
                 == "C321",
             )
             assert dialog._part_selector is None
-            assert (
-                controller.session.adapter.snapshot().get("component-1", "A").lcsc
-                == "C321"
-            )
+            assert controller.session.read().get("component-1", "A").lcsc == "C321"
 
             dialog.generate_fabrication_data()
             paths = exporter.get_artifact_paths()

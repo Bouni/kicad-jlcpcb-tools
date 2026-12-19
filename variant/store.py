@@ -16,10 +16,12 @@ from ..core.settings_persistence import (
     changed_variant_preferences,
 )
 from ..enrichment.cache import AssemblyMetadataCache
+from ..kicad_backend import BOARD_REPLACED, BoardChanged
 from .generation_counter import generation_count_transaction, publication_guard
 
 if TYPE_CHECKING:
-    from .native import BoardVariantSnapshot
+    from ..kicad_backend import BoardBackend
+    from .assembly import BoardVariantSnapshot
 
 
 class VariantSnapshotError(ValueError):
@@ -33,7 +35,7 @@ class VariantStore:
     only for the existing generation counter.
     Supplier facts are shared by LCSC through the cache the window supplies,
     which saves them in global.db; the default cache keeps them only as long as
-    this store.
+    this store. The board's file is read through ``backend``.
     """
 
     GENERATION_COUNT_KEY = "generation_count"
@@ -45,11 +47,11 @@ class VariantStore:
         self,
         parent: Any,
         project_path: str,
-        board: Any,
+        backend: "BoardBackend",
         *,
         assembly_metadata: Optional[AssemblyMetadataCache] = None,
     ) -> None:
-        filename = str(board.GetFileName())
+        filename = backend.info().file_name
         if not filename.strip():
             raise VariantSnapshotError("Save the PCB before opening the JLCPCB plugin.")
         self.board_path = Path(filename).resolve()
@@ -60,7 +62,7 @@ class VariantStore:
             raise VariantSnapshotError("Save the PCB before opening the JLCPCB plugin.")
         self.parent = parent
         self.project_path = project_path
-        self.board = board
+        self.backend = backend
         self.datadir = os.path.join(project_path, "jlcpcb")
         self.dbfile = os.path.join(self.datadir, "project.db")
         self.board_id = str(uuid4())
@@ -81,12 +83,21 @@ class VariantStore:
         self._assembly_metadata = cache
 
     def ensure_current_board(self) -> None:
-        """Require reopening after Save As without persisting a board registry."""
-        filename = str(self.board.GetFileName())
-        if not filename or Path(filename).resolve() != self.board_path:
-            raise VariantSnapshotError(
-                "The PCB filename changed; reopen the JLCPCB plugin."
-            )
+        """Refuse a board the plugin's lock refuses, as the session's board check does.
+
+        The lock is asked first: once it is tripped, the board is refused
+        with its reason and not read. Then the open board must be the
+        lock's and still saved under this store's name. Another board, the
+        same one saved under another name, or none trips the lock, so the
+        window and the matrix refuse it until JLCPCB Tools is reopened.
+        """
+        lock = self.backend.lock
+        with lock.watch():
+            lock.check()
+            info = self.backend.info()
+            lock.admit(info.board_token)
+            if not info.file_name or Path(info.file_name).resolve() != self.board_path:
+                raise BoardChanged(BOARD_REPLACED)
 
     @contextlib.contextmanager
     def _read_database(self) -> Iterator[Optional[sqlite3.Connection]]:

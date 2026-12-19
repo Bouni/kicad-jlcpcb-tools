@@ -2,10 +2,21 @@
 
 from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 
-from .swig_doubles import Board, Drawings, Field, Footprint, Pad, Shape, Text, editor
+from .swig_doubles import (
+    Board,
+    Drawings,
+    Field,
+    Footprint,
+    Pad,
+    Shape,
+    Text,
+    Variant,
+    editor,
+)
 from .wx_harness import load_siblings
 
 
@@ -82,15 +93,159 @@ def test_snapshot_reads_each_footprint_in_board_order(swig: SimpleNamespace) -> 
 
 
 @pytest.mark.parametrize(
-    "variants, label", [(None, "Default"), (["< Default >", "A"], "< Default >")]
+    "version, label", [("9.0.9", "Default"), ("10.0.4", "< Default >")]
 )
 def test_default_label_follows_kicads_variant_api(
-    swig: SimpleNamespace, variants: object, label: str
+    swig: SimpleNamespace, version: str, label: str
 ) -> None:
-    """KiCad 10 names Default in its own list; KiCad 9 has no variant API."""
-    backend = swig.backend(editor(Board([Footprint()], variants=variants)))
+    """KiCad 10 names Default in its own list; KiCad 9 has no design variants."""
+    board = Board([Footprint()], variants=["< Default >", "A"])
+    backend = swig.backend(editor(board, version))
 
     assert backend.snapshot().variants[0].label == label
+
+
+def test_kicad_10_reads_each_footprint_in_every_variant(swig: SimpleNamespace) -> None:
+    """A record's overrides and flags are the variant's; without one, the footprint's own.
+
+    A field only the variant holds follows the footprint's own, hidden.
+    """
+    held = Footprint(
+        "R1",
+        fields={"LCSC": "C1"},
+        attributes=0x08,
+        variants={"A": Variant({"LCSC": "C2", "MPN": "X"}, dnp=True)},
+    )
+    board = Board(
+        [held, Footprint("R2")],
+        variants=["< Default >", "A", "B"],
+        descriptions={"A": "Production"},
+        current_variant="A",
+    )
+    backend = swig.backend(editor(board))
+
+    snapshot = backend.snapshot()
+
+    assert backend.info().has_variants and snapshot.info.has_variants
+    assert [(v.name, v.label, v.description) for v in snapshot.variants] == [
+        ("", "< Default >", ""),
+        ("A", "A", "Production"),
+        ("B", "B", ""),
+    ]
+    assert snapshot.current_variant == "A"
+    first, second = snapshot.components
+    state = first.states["A"]
+    assert [(f.name, f.text, f.visible) for f in state.fields.values()][-2:] == [
+        ("LCSC", "C2", True),
+        ("MPN", "X", False),
+    ]
+    assert state.overridden == {"LCSC", "MPN"}
+    assert (state.dnp, state.exclude_from_bom, state.exclude_from_pos) == (
+        True,
+        False,
+        False,
+    )
+    assert first.states["B"] == first.default
+    assert first.default.exclude_from_bom
+    assert second.states["A"] == second.states["B"] == second.default
+
+
+def test_kicad_9_reads_default_alone(swig: SimpleNamespace) -> None:
+    """A KiCad without design variants is never asked for them."""
+    footprint = Footprint("R1", variants={"A": Variant({"LCSC": "C2"})})
+    board = Board([footprint], variants=["Default", "A"], current_variant="A")
+    backend = swig.backend(editor(board, "9.0.9"))
+
+    snapshot = backend.snapshot()
+
+    assert not backend.info().has_variants and not snapshot.info.has_variants
+    assert [v.name for v in snapshot.variants] == [""]
+    assert snapshot.current_variant == ""
+    assert set(snapshot.components[0].states) == {""}
+
+
+@pytest.mark.parametrize(
+    "names, message",
+    [
+        ([], "no Default variant entry"),
+        (["A", "A"], "could not be identified"),
+        (["< Default >", "A", "a"], "Invalid or duplicate variant definition: a"),
+        (["< Default >", ""], "Invalid or duplicate variant definition: $"),
+    ],
+)
+def test_kicad_10_refuses_a_variant_list_it_cannot_read(
+    swig: SimpleNamespace, names: list[str], message: str
+) -> None:
+    """Default must come first and be no variant; each variant is named once, ignoring case."""
+    backend = swig.backend(editor(Board([Footprint()], variants=names)))
+
+    with pytest.raises(swig.api.BackendError, match=message):
+        backend.snapshot()
+
+
+def test_kicad_10_names_differing_by_more_than_case_are_separate_variants(
+    swig: SimpleNamespace,
+) -> None:
+    """KiCad lowers each character alone, so these four names are four variants."""
+    names = ["Straße", "STRASSE", "ΟΔΟΣ", "οδος"]
+    backend = swig.backend(editor(Board([Footprint()], variants=["< Default >", *names])))
+
+    assert [v.name for v in backend.snapshot().variants] == ["", *names]
+
+
+def test_kicad_10_lists_a_variants_own_fields_in_name_order(
+    swig: SimpleNamespace,
+) -> None:
+    """KiCad keeps a variant's fields by name; fields only it holds follow in that order."""
+    record = Variant({"Zeta": "z", "Alpha": "a"})
+    footprint = Footprint(variants={"A": record})
+    backend = swig.backend(editor(Board([footprint], variants=["< Default >", "A"])))
+
+    state = backend.snapshot().components[0].states["A"]
+
+    assert list(state.fields)[-2:] == ["Alpha", "Zeta"]
+
+
+@pytest.mark.parametrize("field", ["LCSC", "Value"])
+def test_kicad_10_checks_each_variant_field_against_its_own_lookup(
+    swig: SimpleNamespace, field: str
+) -> None:
+    """KiCad's lookup must agree with the record, for overridden and inherited fields."""
+    footprint = Footprint(
+        "R1", fields={"LCSC": "C1"}, variants={"A": Variant({"LCSC": "C2"})}
+    )
+    lookup = footprint.GetFieldValueForVariant
+    footprint.GetFieldValueForVariant = lambda name, key: (
+        "stale" if key == field else lookup(name, key)
+    )
+    backend = swig.backend(editor(Board([footprint], variants=["< Default >", "A"])))
+
+    with pytest.raises(
+        swig.api.BackendError,
+        match=f"two texts for R1's {field} field in design variant",
+    ):
+        backend.snapshot()
+
+
+@pytest.mark.parametrize("override", [None, "C5"])
+def test_kicad_10_checks_a_repeated_field_only_where_a_variant_overrides_it(
+    swig: SimpleNamespace,
+    override: Optional[str],  # noqa: UP045
+) -> None:
+    """KiCad's lookup finds a field held twice by its first copy; the state reads the last."""
+    footprint = Footprint(
+        "R1",
+        fields={"LCSC": "C1"},
+        variants={"A": Variant({} if override is None else {"LCSC": override})},
+    )
+    fields = footprint.GetFields()
+    footprint.GetFields = lambda: [*fields, Field("LCSC", "C9")]
+    backend = swig.backend(editor(Board([footprint], variants=["< Default >", "A"])))
+
+    (read,) = backend.snapshot().components
+
+    assert read.default.fields["LCSC"].text == "C9"
+    assert read.states["A"].fields["LCSC"].text == (override or "C9")
 
 
 def test_a_snapshot_names_its_board_and_file(swig: SimpleNamespace) -> None:

@@ -4,6 +4,7 @@
 # ruff: noqa: D101, D102, D103
 
 from dataclasses import FrozenInstanceError
+import importlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,33 +13,36 @@ from unittest.mock import Mock
 
 import pytest
 
-from . import native_kicad_support
+from . import native_kicad_support, swig_doubles
+from .native_kicad_support import Editor
+from .variant_data_support import Matrix
 from .variant_native_support import (
     KICAD_FP_DNP,
     KICAD_FP_JUST_ADDED,
+    PACKAGE,
     Board,
     Footprint,
-    Variant,
+    assembly,
     backend_api,
-    native as native_module,
 )
 
 native_bindings = native_kicad_support.native_bindings
 
-NativeVariantError = native_module.NativeVariantError
-StaleVariantTarget = native_module.StaleVariantTarget
-VariantEdit = native_module.VariantEdit
-VariantNativeAdapter = native_module.VariantNativeAdapter
-native_board_identity = native_module.native_board_identity
+NativeVariantError = assembly.NativeVariantError
+StaleVariantTarget = assembly.StaleVariantTarget
+VariantEdit = assembly.VariantEdit
+board_identity = importlib.import_module(
+    f"{PACKAGE}.kicad_backend.swig.read"
+).board_identity
 
 
 @pytest.fixture
-def native() -> tuple[Board, VariantNativeAdapter]:
+def native() -> tuple[Board, Matrix]:
     board = Board()
-    return board, VariantNativeAdapter(board, "project-board", variant_factory=Variant)
+    return board, Matrix(board)
 
 
-def edit(adapter: VariantNativeAdapter, name: str, **changes: Any) -> Any:
+def edit(adapter: Matrix, name: str, **changes: Any) -> Any:
     snapshot = adapter.snapshot()
     return adapter.apply_edits(
         [VariantEdit(snapshot.target("component-1", name), tuple(changes.items()))]
@@ -141,8 +145,12 @@ def test_snapshot_immutable_and_native_changes_invalidate(native: Any) -> None:
 
 def test_named_api_failure_never_falls_back_to_default(native: Any) -> None:
     board, adapter = native
-    board.parts[0].GetDNPForVariant = None
-    with pytest.raises(NativeVariantError):
+
+    def unreadable(name: str) -> bool:
+        raise RuntimeError(f"DNP unreadable in {name}")
+
+    board.parts[0].GetDNPForVariant = unreadable
+    with pytest.raises(RuntimeError, match="DNP unreadable"):
         adapter.snapshot()
     assert board.parts[0].fields["LCSC"] == "C1"
 
@@ -151,7 +159,7 @@ def test_matching_board_uuid_and_references_do_not_allow_cross_board_edits(
     native: Any,
 ) -> None:
     _board, adapter = native
-    other = VariantNativeAdapter(Board(), "project-board", variant_factory=Variant)
+    other = Matrix(Board())
     target = adapter.snapshot().target("component-1", "A")
     with pytest.raises(StaleVariantTarget):
         other.apply_edits([VariantEdit(target, (("lcsc", "C9"),))])
@@ -313,9 +321,9 @@ def test_preflight_rejects_a_tripped_lock_even_for_empty_batch(native: Any) -> N
 def test_estimator_ignores_nonplated_pads(native: Any) -> None:
     board, adapter = native
     pads = [
-        SimpleNamespace(GetAttribute=lambda: 3, HasHole=lambda: True),
-        SimpleNamespace(GetAttribute=lambda: 1, HasHole=lambda: False),
-        SimpleNamespace(GetAttribute=lambda: 3, HasHole=lambda: True),
+        swig_doubles.Pad("", "npth"),
+        swig_doubles.Pad("1", "smd"),
+        swig_doubles.Pad("", "npth"),
     ]
     board.parts[0].Pads = lambda: pads
     state = adapter.snapshot().get("component-1", "A")
@@ -373,7 +381,7 @@ def test_assignment_aliases_keep_provenance_through_clear_reset_and_reopen(
         (VariantEdit(cleared.target("component-1", "A"), use_base=("lcsc",)),)
     ).get("component-1", "A")
     assert inherited.lcsc == "C1" and inherited.assignment.inherited
-    reopened = VariantNativeAdapter(board, "project-board", variant_factory=Variant)
+    reopened = Matrix(board)
     assert edit(reopened, "", lcsc="C3").get("component-1", "A").lcsc == "C3"
     assert fp.GetVariant("A").fields == {"Manufacturer": "keep"}
     assert fp.GetVariant("A").GetDNP() and fp.GetVariant("A").GetExcludedFromBOM()
@@ -384,8 +392,12 @@ def test_missing_modern_enumerator_fails_closed_even_when_default_selected(
 ) -> None:
     board, adapter = native
     board.current = ""
-    board.GetVariantNamesForUI = None
-    with pytest.raises(NativeVariantError, match="GetVariantNamesForUI"):
+
+    def unlisted() -> list[str]:
+        raise RuntimeError("variants unlisted")
+
+    board.GetVariantNamesForUI = unlisted
+    with pytest.raises(RuntimeError, match="variants unlisted"):
         adapter.snapshot()
 
 
@@ -498,6 +510,13 @@ native_desktop_test = pytest.mark.skipif(
 )
 
 
+def native_matrix(pcbnew: Any, board: Any) -> Matrix:
+    """Read and edit a real board through the matrix, as if the editor had it open."""
+    return Matrix(
+        board, "native-test", pcbnew=Editor(pcbnew, board), variant_factory=None
+    )
+
+
 @pytest.fixture
 def native_pcbnew(native_bindings: SimpleNamespace) -> SimpleNamespace:
     """Create a standalone native board without accessing the active editor."""
@@ -529,8 +548,8 @@ def test_native_alias_overrides_flags_and_descriptions_survive_board_reload(
     board.Add(footprint)
     board.SetCurrentVariant("B")
     component = str(footprint.m_Uuid.AsString())
-    assert native_board_identity(board) == native_board_identity(footprint.GetBoard())
-    adapter = VariantNativeAdapter(board, "native-test")
+    assert board_identity(board) == board_identity(footprint.GetBoard())
+    adapter = native_matrix(pcbnew, board)
     before = adapter.snapshot()
     assert not board.IsModified()
     edited = adapter.apply_edits(
@@ -560,7 +579,7 @@ def test_native_alias_overrides_flags_and_descriptions_survive_board_reload(
     assert footprint.GetVariant("A").HasFieldValue("LCSC")
     assert footprint.GetVariant("A").HasFieldValue("JLCPCB")
     assert pcbnew.SaveBoard(path, board)
-    blank = VariantNativeAdapter(pcbnew.LoadBoard(path), "native-test").snapshot()
+    blank = native_matrix(pcbnew, pcbnew.LoadBoard(path)).snapshot()
     assert blank.get(component, "A").assignment.status == "empty"
     assert blank.get(component, "A").lcsc == ""
     reset = adapter.apply_edits(
@@ -572,7 +591,7 @@ def test_native_alias_overrides_flags_and_descriptions_survive_board_reload(
 
     assert pcbnew.SaveBoard(path, board)
     reloaded_board = pcbnew.LoadBoard(path)
-    reloaded = VariantNativeAdapter(reloaded_board, "native-test").snapshot()
+    reloaded = native_matrix(pcbnew, reloaded_board).snapshot()
     assert [variant.name for variant in reloaded.variants] == ["", "A", "B", "Default"]
     assert len({variant.label for variant in reloaded.variants}) == 4
     assert reloaded.variants[1].description == "Production build A"
@@ -613,7 +632,7 @@ def test_native_default_flags_survive_reload_without_changing_explicit_variants(
     component = str(footprint.m_Uuid.AsString())
     path = str(tmp_path / "default-flags.kicad_pcb")
     board.SetFileName(path)
-    adapter = VariantNativeAdapter(board, "native-test")
+    adapter = native_matrix(pcbnew, board)
     for included in (False, True):
         adapter.apply_edits(
             (
@@ -624,7 +643,7 @@ def test_native_default_flags_survive_reload_without_changing_explicit_variants(
         )
         assert pcbnew.SaveBoard(path, board)
         saved_board = pcbnew.LoadBoard(path)
-        saved = VariantNativeAdapter(saved_board, "native-test").snapshot()
+        saved = native_matrix(pcbnew, saved_board).snapshot()
         for name in ("", "Inherited", "Explicit"):
             assert getattr(saved.get(component, name), field) is (
                 included or name == "Explicit"
@@ -645,7 +664,7 @@ def test_native_failed_assignment_removes_new_field_instead_of_leaving_empty(
     native_pcbnew.board.Add(footprint)
     component = str(footprint.m_Uuid.AsString())
 
-    adapter = VariantNativeAdapter(native_pcbnew.board, "native-test")
+    adapter = native_matrix(native_pcbnew.pcbnew, native_pcbnew.board)
     read = adapter.snapshot
 
     def fail_after_native_write() -> Any:
@@ -682,14 +701,16 @@ def test_effective_text_readback_failure_restores_native_override(
     original = fp.GetFieldValueForVariant
     stale = original("A", name)
     fp.GetFieldValueForVariant = (
-        lambda variant, key: stale if key == name else original(variant, key)
+        lambda variant, key: stale
+        if (variant, key) == ("A", name)
+        else original(variant, key)
     )
     update = VariantEdit(
         before.target("component-1", "A"),
         changes=((field, desired),) if operation == "set" else (),
         use_base=(field,) if operation == "use_base" else (),
     )
-    with pytest.raises(NativeVariantError, match="read-back"):
+    with pytest.raises(NativeVariantError, match="two texts for R1.s"):
         adapter.apply_edits((update,))
     fp.GetFieldValueForVariant = original
     assert adapter.snapshot().components == before.components
@@ -736,7 +757,7 @@ def test_ambiguous_native_inventory_is_rejected_before_editing(
             "R1" if duplicate == "reference" else "R2",
         )
     )
-    with pytest.raises(NativeVariantError, match="ambiguous|Duplicate"):
+    with pytest.raises(NativeVariantError, match="ambiguous|share one UUID"):
         adapter.apply_edits(
             (VariantEdit(source.target("component-1", "A"), (("lcsc", "C9"),)),)
         )
@@ -744,41 +765,28 @@ def test_ambiguous_native_inventory_is_rejected_before_editing(
     assert not board.modified
 
 
-def test_variant_fields_are_each_variants_overrides_over_the_default(
-    native: Any,
-) -> None:
-    """An override, even an empty one, wins; other Default fields show through."""
-    board, adapter = native
-    fp = board.parts[0]
-    fp.fields.update({"MPN": "LM358DR", "PART NUMBER": "ACME-0042"})
-    overrides = fp.AddVariant("A")
-    overrides.SetFieldValue("MPN", "LM358DT")
-    overrides.SetFieldValue("PART NUMBER", "")
-    overrides.SetFieldValue("Manufacturer Part", "LM358DT")
-    snapshot = adapter.snapshot()
-    targets = [snapshot.target("component-1", name) for name in ("", "A", "B")]
+def test_footprints_sharing_a_uuid_are_refused_with_the_way_out(native: Any) -> None:
+    """The refusal names each group of footprints and the KiCad command that repairs them.
 
-    default, named, inherited = (
-        dict(fields) for fields in adapter.variant_fields(targets)
+    The matrix tells footprints apart by UUID, so it reads no such board.
+    """
+    board, adapter = native
+    board.parts.extend(
+        Footprint(board, uuid, reference)
+        for uuid, reference in (
+            ("component-1", "R7"),
+            ("component-2", "C1"),
+            ("component-2", "C2"),
+            ("component-2", "C3"),
+        )
     )
 
-    assert default == inherited == fp.fields
-    assert named == {
-        **fp.fields,
-        "MPN": "LM358DT",
-        "PART NUMBER": "",
-        "Manufacturer Part": "LM358DT",
-    }
-    for name, text in named.items():
-        assert fp.GetFieldValueForVariant("A", name) == text
+    with pytest.raises(NativeVariantError) as raised:
+        adapter.snapshot()
+
+    assert str(raised.value) == (
+        "R1 and R7 share one UUID, and so do C1, C2 and C3, so the variant "
+        "matrix can't tell them apart. Run Tools → Repair Board in the PCB "
+        "Editor, save, and reopen JLCPCB Tools."
+    )
     assert not board.modified
-
-
-def test_variant_fields_reject_a_component_the_board_lost(native: Any) -> None:
-    """A target captured before its footprint was deleted cannot be read."""
-    board, adapter = native
-    target = adapter.snapshot().target("component-1", "A")
-    board.parts.clear()
-
-    with pytest.raises(StaleVariantTarget, match="no longer exists"):
-        adapter.variant_fields([target])

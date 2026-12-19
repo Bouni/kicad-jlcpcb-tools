@@ -1,13 +1,13 @@
 """What every backend reports about the open board and its footprints."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
 
-from .support import Board, PadSpec, Part
+from .support import Board, PadSpec, Part, RecordSpec, Variants
 
-MakeBoard = Callable[[Sequence[Part]], Board]
+MakeBoard = Callable[..., Board]
 
 
 def _fields(record: object) -> list[tuple[str, str, bool]]:
@@ -28,6 +28,7 @@ def test_a_snapshot_names_its_board(board: MakeBoard) -> None:
 
     assert info.file_name.endswith("board.kicad_pcb")
     assert info.board_token
+    assert not info.has_variants
     assert backend.snapshot().info == info
     assert backend.info() == info
 
@@ -234,3 +235,113 @@ def test_a_closed_board_raises_board_changed(
         made.backend.info()
     with pytest.raises(backend_modules.api.BoardChanged):
         made.backend.snapshot()
+
+
+def _held(state: object) -> list[tuple[str, str, bool]]:
+    """Return a state's fields as (name, text, visible), in order."""
+    return [
+        (field.name, field.text, field.visible)
+        for field in state.fields.values()  # type: ignore[attr-defined]
+    ]
+
+
+def test_design_variants_read_back(board: MakeBoard) -> None:
+    """Each footprint reads in every variant: its record's, or else its own.
+
+    A variant's record overrides fields in their own places, keeping their
+    visibility; a field only the variant holds follows the footprint's own,
+    hidden. Once a footprint has a record for a variant, the record's flags
+    are the variant's; without one, the variant shows the footprint's own
+    fields and flags. Default comes first, under the backend's label for
+    it. A KiCad without design variants reads Default alone.
+    """
+    variants = Variants((("A", "Production A"), ("B", "")), current="B")
+    parts = [
+        Part(
+            "R1",
+            fields=(("LCSC", "C25804"),),
+            hidden=("LCSC",),
+            exclude_from_bom=True,
+            records=(
+                RecordSpec(
+                    "A",
+                    fields=(("LCSC", "C25805"), ("Value", "22k"), ("MPN", "RC0603")),
+                    dnp=True,
+                ),
+            ),
+        ),
+        Part("R2", exclude_from_pos=True),
+    ]
+    made = board(parts, variants)
+    snapshot = made.backend.snapshot()
+    first, second = snapshot.components
+
+    if not made.holds_variants:
+        assert [variant.name for variant in snapshot.variants] == [""]
+        assert not snapshot.info.has_variants and not made.backend.info().has_variants
+        assert snapshot.current_variant == ""
+        assert set(first.states) == {""}
+        return
+    assert snapshot.info.has_variants and made.backend.info().has_variants
+    assert snapshot.variants[0].name == "" and snapshot.variants[0].label
+    assert [(v.name, v.label, v.description) for v in snapshot.variants[1:]] == [
+        ("A", "A", "Production A"),
+        ("B", "B", ""),
+    ]
+    assert snapshot.current_variant == "B"
+    assert set(first.states) == set(second.states) == {"", "A", "B"}
+
+    named = first.states["A"]
+    default = _held(first.default)
+    assert _held(named) == [
+        *(
+            (name, {"Value": "22k", "LCSC": "C25805"}.get(name, text), visible)
+            for name, text, visible in default
+        ),
+        ("MPN", "RC0603", False),
+    ]
+    assert named.overridden == {"LCSC", "Value", "MPN"}
+    assert (named.dnp, named.exclude_from_bom, named.exclude_from_pos) == (
+        True,
+        False,
+        False,
+    )
+    assert first.states["B"] == first.default
+    assert first.default.overridden == frozenset()
+    assert second.states["A"] == second.states["B"] == second.default
+    assert first.variant_revision("A") != first.variant_revision("B")
+    assert first.variant_revision("") == first.revision
+    assert named.own_record
+    assert not first.states["B"].own_record and not first.default.own_record
+
+
+def test_a_record_giving_the_footprints_own_flags_is_still_the_variants(
+    board: MakeBoard,
+) -> None:
+    """A record that overrides nothing, with the footprint's flags, is read as held.
+
+    Its flags no longer follow the footprint's, so the variant's revision is
+    not the one it had without the record.
+    """
+    variants = Variants((("A", ""), ("B", "")))
+    part = Part(
+        "R1",
+        exclude_from_bom=True,
+        records=(RecordSpec("A", exclude_from_bom=True),),
+    )
+    made = board([part], variants)
+    (component,) = made.backend.snapshot().components
+    if not made.holds_variants:
+        assert set(component.states) == {""}
+        return
+
+    held, following = component.states["A"], component.states["B"]
+    assert held.own_record and not following.own_record
+    assert held.fields == following.fields == component.default.fields
+    assert (held.dnp, held.exclude_from_bom, held.exclude_from_pos) == (
+        False,
+        True,
+        False,
+    )
+    assert held.overridden == frozenset()
+    assert component.variant_revision("A") != component.variant_revision("B")

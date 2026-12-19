@@ -230,7 +230,7 @@ def test_native_shared_correction_manager_saves_and_reopens_one_local_rule(
         controller = frame._variant_controller
         frame.library.switch_to_global_correction_database(False)
         controller.refresh()
-        initial = controller.session.adapter.snapshot().source_token
+        initial = controller.session.read().source_token
 
         def run_manager(reopening: bool) -> None:
             def edit_and_close(manager: Any) -> None:
@@ -269,7 +269,7 @@ def test_native_shared_correction_manager_saves_and_reopens_one_local_rule(
             model = controller.model
             shared = model.get_value(0, model.column_for(None, "correction"))
             assert shared.signature() == (90, 0.5, -0.25)
-            assert controller.session.adapter.snapshot().source_token == initial
+            assert controller.session.read().source_token == initial
 
         for reopening in (False, True):
             run_manager(reopening)

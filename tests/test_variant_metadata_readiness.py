@@ -176,7 +176,7 @@ def test_failed_lookup_preserves_catalog_until_explicit_refresh(
                     assert ui.catalog.parts[component.lcsc]["description"] in (
                         model.cell_tooltip(row, model.column_for(variant, "lcsc"))
                     )
-            assert ui.controller.session.adapter.snapshot().source_token == before
+            assert ui.controller.session.read().source_token == before
             assert not ui.board.modified and not ui.messages
 
         assert _standard_cell(ui, "A", failed_id) == (None, "pending")

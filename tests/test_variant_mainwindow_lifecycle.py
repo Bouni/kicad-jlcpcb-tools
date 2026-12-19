@@ -127,7 +127,7 @@ def test_catalog_publication_preserves_session(window_ui: Any, transition: str) 
             assert value(ui, "lcsc") == "C777"
         else:
             assert value(ui) == value(ui, variant="B") == 90
-            assert c.session.adapter.snapshot().source_token == token
+            assert c.session.read().source_token == token
         with patch.object(
             ui.catalog,
             "get_part_details",
@@ -530,11 +530,11 @@ def test_main_clipboard_actions_report_busy_clipboard_and_recover(
 ) -> None:
     def check(ui: Any) -> None:
         focus(ui, "B")
-        before = ui.controller.session.adapter.snapshot()
+        before = ui.controller.session.read()
         with patch.object(ui.wx.TheClipboard, "Open", return_value=False):
             getattr(ui.dialog, action)()
         assert len(ui.messages) == 1 and "clipboard is busy" in ui.messages[0]
-        assert ui.controller.session.adapter.snapshot() == before
+        assert ui.controller.session.read() == before
         assert ui.controller.session.output_variant == "A"
         ui.controller.refresh()
         assert ui.wx.TheClipboard.Open()
@@ -585,7 +585,7 @@ def test_schematic_autosave_native_failure_keeps_window_open_then_retries(
             ),
         ):
             with patch.object(
-                ui.controller.session.adapter,
+                ui.controller.session.board_session.backend,
                 "snapshot",
                 side_effect=RuntimeError("PCB became unavailable before saving"),
             ):
@@ -661,7 +661,7 @@ def test_native_popup_copy_paste_work_before_and_after_a_modal(window_ui: Any) -
             )
             controller.view.select_components(components, "B")
             activate_popup(ui, "B", "price", "Paste")
-            snapshot = controller.session.adapter.snapshot()
+            snapshot = controller.session.read()
             for component, settings in zip(components, expected):
                 destination = snapshot.get(component, "B")
                 assert {

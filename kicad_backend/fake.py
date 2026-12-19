@@ -1,11 +1,13 @@
 """A board held in memory, read and edited through the same interface as KiCad's.
 
 Tests build components with ``component`` and ``pad`` and change
-``FakeBackend.components`` to stand for edits made in the PCB editor.
+``FakeBackend.components`` to stand for edits made in the PCB editor. A
+board with design variants keeps a ``VariantRecord`` for each footprint a
+variant changes, as KiCad does.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
@@ -30,6 +32,7 @@ from .records import (
     VariantDefinition,
     component_state,
     keyed_components,
+    variant_state,
 )
 
 
@@ -133,6 +136,22 @@ def component(
     )
 
 
+@dataclass(frozen=True)
+class VariantRecord:
+    """A footprint's record for one design variant, as KiCad keeps it.
+
+    ``fields`` holds the text the variant gives fields of its own. Once a
+    footprint has a record for a variant, the variant's flags are the
+    record's own; without one, the variant shows the footprint's fields and
+    flags.
+    """
+
+    fields: Mapping[str, str] = field(default_factory=dict)
+    dnp: bool = False
+    exclude_from_bom: bool = False
+    exclude_from_pos: bool = False
+
+
 def _reference(state: ComponentState, current: str) -> str:
     """Return the reference a footprint holds in this state.
 
@@ -153,6 +172,11 @@ class FakeBackend:
     batch that changed the board, as KiCad would give it an undo step; a
     batch that changes nothing is checked and not recorded. ``lock`` is the
     board's lock, as for ``SwigBackend``.
+
+    ``variants`` defines the board's design variants after Default, and
+    ``records`` holds each footprint's record for a variant by (key,
+    variant); ``components`` hold the footprints' own Default states.
+    ``current_variant`` is the editor's current variant.
     """
 
     def __init__(
@@ -161,8 +185,14 @@ class FakeBackend:
         *,
         info: Optional[BoardInfo] = None,  # noqa: UP045
         lock: Optional[BoardLock] = None,  # noqa: UP045
+        variants: Iterable[VariantDefinition] = (),
+        records: Optional[Mapping[tuple[str, str], VariantRecord]] = None,  # noqa: UP045
+        current_variant: str = "",
     ) -> None:
         self.components = tuple(components)
+        self.variants = tuple(variants)
+        self.records = dict(records or {})
+        self.current_variant = current_variant
         self.board: Optional[BoardInfo] = info or board_info()  # noqa: UP045
         self.reads = 0
         self.fail_writes: set[str] = set()
@@ -174,17 +204,45 @@ class FakeBackend:
         """Describe the board; raise BoardChanged once it is closed."""
         if self.board is None:
             raise BoardChanged("The PCB editor no longer has an open board")
-        return self.board
+        return replace(self.board, has_variants=True) if self.variants else self.board
+
+    def _in_variants(self, component: ComponentRecord) -> ComponentRecord:
+        """Give a footprint its state in each design variant, from its records."""
+        if not self.variants:
+            return component
+        default = component.default
+        states = {"": default}
+        for definition in self.variants:
+            record = self.records.get((component.key, definition.name))
+            states[definition.name] = (
+                default
+                if record is None
+                else variant_state(
+                    default,
+                    record.fields,
+                    dnp=record.dnp,
+                    exclude_from_bom=record.exclude_from_bom,
+                    exclude_from_pos=record.exclude_from_pos,
+                    own_record=True,
+                )
+            )
+        return replace(component, states=states)
 
     def snapshot(self) -> BoardSnapshot:
-        """Read every footprint, as a real backend reads the live board.
+        """Read every footprint in every variant, as a real backend reads the live board.
 
         A closed board raises BoardChanged.
         """
         info = self.info()
         self.reads += 1
         return BoardSnapshot(
-            info, (VariantDefinition("", "Default"),), tuple(self.components)
+            info,
+            (VariantDefinition("", "Default"), *self.variants),
+            tuple(
+                self._in_variants(component)
+                for component in keyed_components(self.components)
+            ),
+            self.current_variant,
         )
 
     def _prepare(

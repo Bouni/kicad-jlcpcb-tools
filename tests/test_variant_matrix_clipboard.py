@@ -6,15 +6,16 @@ from dataclasses import replace
 
 import pytest
 
+from tests.variant_data_support import Matrix
 from tests.variant_model_test_support import matrix as m, snapshot
-from tests.variant_native_support import native
+from tests.variant_native_support import assembly
 
 __all__ = ["snapshot"]
 
 
 @pytest.mark.parametrize("destination", ["", "B"])
 def test_cell_copy_captures_exact_source_and_stable_destination(
-    snapshot: native.BoardVariantSnapshot, destination: str
+    snapshot: assembly.BoardVariantSnapshot, destination: str
 ) -> None:
     """Sorting/filtering after copying cannot redirect a paste to another Ref."""
     model = m.MatrixModel(snapshot)
@@ -54,7 +55,7 @@ def test_cell_copy_captures_exact_source_and_stable_destination(
     ],
 )
 def test_read_only_cells_copy_text_but_never_mutate(
-    snapshot: native.BoardVariantSnapshot, field: str
+    snapshot: assembly.BoardVariantSnapshot, field: str
 ) -> None:
     """Readable clipboard output cannot smuggle a derived field into native data."""
     model = m.MatrixModel(snapshot)
@@ -93,7 +94,7 @@ def test_read_only_cells_copy_text_but_never_mutate(
     ],
 )
 def test_external_text_uses_explicit_single_cell_grammar(
-    snapshot: native.BoardVariantSnapshot, field: str, text: str, expected: object
+    snapshot: assembly.BoardVariantSnapshot, field: str, text: str, expected: object
 ) -> None:
     """Preserve exact text and real bools; None marks an explicitly rejected input."""
     model = m.MatrixModel(snapshot)
@@ -107,7 +108,7 @@ def test_external_text_uses_explicit_single_cell_grammar(
 
 
 def test_incompatible_shapes_fields_removed_targets_and_cross_board_rejected(
-    snapshot: native.BoardVariantSnapshot,
+    snapshot: assembly.BoardVariantSnapshot,
 ) -> None:
     """Reject a whole operation rather than truncate, broadcast, or rebase it."""
     model = m.MatrixModel(snapshot)
@@ -115,7 +116,7 @@ def test_incompatible_shapes_fields_removed_targets_and_cross_board_rejected(
     for targets, variant, error in [
         (("id1",), "B", m.ClipboardError),
         (("id1", "id10"), "B", m.ClipboardError),
-        (("id1", "id2"), "removed", native.StaleVariantTarget),
+        (("id1", "id2"), "removed", assembly.StaleVariantTarget),
     ]:
         with pytest.raises(error):
             model.plan_paste(payload, targets, variant)
@@ -146,7 +147,7 @@ def test_captured_native_values_survive_source_change_or_removal(
     remove_source: bool,
 ) -> None:
     """Both typed cell and block copies capture values, never a live inheritance link."""
-    from tests.variant_native_support import Board, Variant
+    from tests.variant_native_support import Board
 
     board = Board()
     field, native_field = ("value", "Value") if remove_source else ("lcsc", "LCSC")
@@ -158,7 +159,7 @@ def test_captured_native_values_survive_source_change_or_removal(
     if not remove_source:
         source.SetFieldValue("Value", "  μF  ")
         fields.append("value")
-    adapter = native.VariantNativeAdapter(board, "board-one", variant_factory=Variant)
+    adapter = Matrix(board, "board-one")
     model = m.MatrixModel(adapter.snapshot())
     payload = (
         model.copy_cell(0, model.column_for("A", field))
@@ -194,5 +195,5 @@ def test_captured_native_values_survive_source_change_or_removal(
         assert result.get("component-1", "A").lcsc == "C789"
         assert result.get("component-1", "").lcsc == ("C789" if inherited else "C1")
     assert board.current == "A"
-    with pytest.raises(native.StaleVariantTarget):
+    with pytest.raises(assembly.StaleVariantTarget):
         adapter.apply_edits(edits)

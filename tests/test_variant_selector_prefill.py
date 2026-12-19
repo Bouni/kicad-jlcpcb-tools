@@ -186,10 +186,7 @@ def test_a_component_gone_from_the_board_leaves_the_open_selector_assigning(
         ui.controller.assign_parts(
             SimpleNamespace(assignment_context=context, lcsc="C999")
         )
-        assert (
-            ui.controller.session.adapter.snapshot().get("component-1", "A").lcsc
-            == "C999"
-        )
+        assert ui.controller.session.read().get("component-1", "A").lcsc == "C999"
         assert len(ui.messages) == 1
 
     window_ui.run(check)

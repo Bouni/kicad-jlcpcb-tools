@@ -210,8 +210,36 @@ class Drawings:
         return BoardItem(self._items[index], self.casts)
 
 
+def _kicad_case(name: str) -> str:
+    """Fold a variant name as KiCad compares two: each character lowered alone."""
+    return "".join(character.lower() for character in name)
+
+
+class Variant:
+    """A footprint's record for one design variant, as KiCad 10 keeps it."""
+
+    def __init__(
+        self,
+        fields: Optional[Mapping[str, str]] = None,  # noqa: UP045
+        *,
+        dnp: bool = False,
+        exclude_from_bom: bool = False,
+        exclude_from_pos: bool = False,
+    ) -> None:
+        self.fields = dict(fields or {})
+        self.dnp, self.exclude_from_bom = dnp, exclude_from_bom
+        self.exclude_from_pos = exclude_from_pos
+
+    def GetFields(self) -> dict[str, str]:
+        """Return the overridden fields' texts by name, in name order as KiCad keeps them."""
+        return dict(sorted(self.fields.items()))
+
+
 class Footprint:
-    """A footprint with live fields, attribute bits, placement and pads."""
+    """A footprint with live fields, attribute bits, placement, pads and variants.
+
+    ``variants`` holds its record for each design variant that changes it.
+    """
 
     def __init__(
         self,
@@ -229,8 +257,10 @@ class Footprint:
         shapes: Iterable[Shape] = (),
         uuid: Optional[str] = None,  # noqa: UP045
         path: str = "",
+        variants: Optional[Mapping[str, Variant]] = None,  # noqa: UP045
     ) -> None:
         self.reference, self.value, self.footprint = reference, value, footprint
+        self.variants = dict(variants or {})
         self.fields = {name: Field(name, text) for name, text in (fields or {}).items()}
         self.attributes, self.dnp, self.flipped = attributes, dnp, flipped
         self.position, self.orientation = position, orientation
@@ -331,28 +361,97 @@ class Footprint:
         """Record an edit."""
         self.modified = True
 
+    def GetVariant(self, name: str) -> Optional[Variant]:  # noqa: UP045
+        """Return the footprint's record for a design variant, None without one.
+
+        KiCad finds a record whatever the case of the name.
+        """
+        wanted = _kicad_case(name)
+        return next(
+            (
+                record
+                for held, record in self.variants.items()
+                if _kicad_case(held) == wanted
+            ),
+            None,
+        )
+
+    def GetFieldValueForVariant(self, name: str, field: str) -> str:
+        """Return a field's text in a variant: the variant's own, else the footprint's."""
+        record = self.GetVariant(name)
+        if record is not None and field in record.fields:
+            return record.fields[field]
+        held = [f for f in self.GetFields() if f.GetName() == field]
+        return held[0].GetText() if held else ""
+
+    def GetDNPForVariant(self, name: str) -> bool:
+        """Return DNP in a variant: its record's, else the footprint's."""
+        record = self.GetVariant(name)
+        return record.dnp if record is not None else self.IsDNP()
+
+    def GetExcludedFromBOMForVariant(self, name: str) -> bool:
+        """Return the BOM exclusion in a variant: its record's, else the footprint's."""
+        record = self.GetVariant(name)
+        return (
+            record.exclude_from_bom if record is not None else bool(self.attributes & 8)
+        )
+
+    def GetExcludedFromPosFilesForVariant(self, name: str) -> bool:
+        """Return the position-file exclusion in a variant, as for the BOM."""
+        record = self.GetVariant(name)
+        return (
+            record.exclude_from_pos if record is not None else bool(self.attributes & 4)
+        )
+
 
 class Board:
-    """A saved board holding footprints in order."""
+    """A saved board holding footprints in order.
+
+    ``variants`` lists KiCad 10's names for its variants: its label for
+    Default first, then each design variant. ``descriptions`` holds the
+    variants' descriptions by name, and ``current_variant`` the editor's
+    current one.
+    """
 
     def __init__(
         self,
         footprints: Iterable[Footprint] = (),
         *,
         filename: str = "/project/board.kicad_pcb",
-        variants: Optional[Iterable[str]] = None,  # noqa: UP045
+        variants: Iterable[str] = ("Default",),
+        descriptions: Optional[Mapping[str, str]] = None,  # noqa: UP045
+        current_variant: str = "",
     ) -> None:
         self.footprints = list(footprints)
         self.filename = filename
         self.uuid = "board-uuid"
         self.m_Uuid = SimpleNamespace(AsString=lambda: self.uuid)
-        if variants is not None:
-            names = list(variants)
-            self.GetVariantNamesForUI = lambda: names
+        self.variants = list(variants)
+        self.descriptions = dict(descriptions or {})
+        self.current_variant = current_variant
 
     def GetFileName(self) -> str:
         """Return the board file."""
         return self.filename
+
+    def GetVariantNamesForUI(self) -> list[str]:
+        """Return Default's label, then each design variant's name."""
+        return list(self.variants)
+
+    def HasVariant(self, name: str) -> bool:
+        """Return whether the board has this design variant, whatever its case.
+
+        Default is none.
+        """
+        return _kicad_case(name) in {_kicad_case(held) for held in self.variants[1:]}
+
+    def GetVariantDescription(self, name: str) -> str:
+        """Return a variant's description."""
+        return self.descriptions.get(name, "")
+
+    def GetCurrentVariant(self) -> str:
+        """Return the editor's current variant, "" for Default."""
+        return self.current_variant
 
     @staticmethod
     def GetStandardLayerName(layer: int) -> str:

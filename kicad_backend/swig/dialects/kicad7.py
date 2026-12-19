@@ -24,6 +24,7 @@ class KiCad7(Dialect):
     # A footprint's drawings are FP_SHAPE objects, whose class name is MGRAPHIC.
     footprint_shape_class = "MGRAPHIC"
     padstacks = False
+    holds_variants = False
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read Reference and Value, then the property map, which is never shown."""

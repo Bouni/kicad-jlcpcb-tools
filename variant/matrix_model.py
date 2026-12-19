@@ -10,7 +10,7 @@ import re
 from typing import Any, Optional, Union
 
 from ..lcsc import is_lcsc_part, normalize_lcsc
-from .native import BoardVariantSnapshot, ComponentVariantState, VariantEdit
+from .assembly import BoardVariantSnapshot, ComponentVariantState, VariantEdit
 
 EDITABLE_FIELDS = ("value", "lcsc", "bom", "pos", "pop")
 FLAG_FIELDS = ("bom", "pos", "pop")

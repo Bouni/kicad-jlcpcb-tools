@@ -77,9 +77,9 @@ def test_schematic_autosave_uses_current_default_and_preserves_named_output(
         ui.board.parts[0].AddVariant("A").SetFieldValue("LCSC", "C222")
         ui.board.parts[0].AddVariant("B").SetFieldValue("LCSC", "C333")
         ui.board.parts[0].SetField("LCSC", "C111")
-        before = controller.session.adapter.snapshot()
-        remembered = controller.cache.get_output_variant()
         path = _schematic(ui)
+        before = controller.session.read()
+        remembered = controller.cache.get_output_variant()
         try:
             outcome = controller.export_to_schematic([str(path)])
             written = path.read_text(encoding="utf-8")
@@ -88,7 +88,7 @@ def test_schematic_autosave_uses_current_default_and_preserves_named_output(
             assert outcome.saved == ("component-1",)
             assert outcome.retirement_eligible
             assert controller.session.snapshot.get("component-1", "").lcsc == "C111"
-            assert controller.session.adapter.snapshot() == before
+            assert controller.session.read() == before
             assert controller.session.output_variant == selected
             assert controller.cache.get_output_variant() == remembered
             assert controller.output_choice.GetStringSelection() == (
@@ -183,7 +183,7 @@ def test_schematic_autosave_refuses_unreliable_board_before_writing(
 
             owner, attribute, replacement = ui.dialog.pcbnew, "board", Board()
         else:
-            owner, attribute, replacement = controller.session.adapter, "snapshot", None
+            owner, attribute, replacement = controller.session, "read", None
         arguments = (
             {"side_effect": RuntimeError("native read failed")}
             if change == "read_failure"

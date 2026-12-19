@@ -21,9 +21,10 @@ from ..derive_params import params_for_part
 from ..enrichment.worker import AssemblyMetadataLookup
 from ..partselector import PartSelectorDialog
 from ..search_prefill import field_prefills, prefill_search, shared_prefills
+from .assembly import BoardVariantSnapshot, VariantEdit
 from .matrix_model import EDITABLE_FIELDS, CatalogMetadata, CorrectionState, MatrixModel
 from .matrix_view import MatrixTarget, VariantMatrixView, coordinates_for
-from .native import BoardVariantSnapshot, VariantEdit, VariantNativeAdapter
+from .native import VariantNativeAdapter
 from .session import VariantSession, VariantSessionError
 
 if TYPE_CHECKING:
@@ -50,11 +51,9 @@ class VariantMainController:
         self.dialog = dialog
         self.cache = cache
         self.session = VariantSession(
-            VariantNativeAdapter(
-                dialog.pcbnew.GetBoard(), cache.board_id, lock=dialog.session.lock
-            ),
+            dialog.session,
             cache,
-            dialog.pcbnew.GetBoard,
+            VariantNativeAdapter(dialog.pcbnew.GetBoard(), lock=dialog.session.lock),
         )
         self.closed = False
         self._refreshing = False
@@ -500,7 +499,7 @@ class VariantMainController:
             return
         pcbnew = self.dialog.pcbnew
         try:
-            board = pcbnew.GetBoard()
+            board = self.dialog._legacy_board()
             footprints = tuple(board.GetFootprints())
             wanted = set(component_ids)
             targets = [fp for fp in footprints if str(fp.m_Uuid.AsString()) in wanted]
@@ -568,7 +567,7 @@ class VariantMainController:
             prefill = shared_prefills(
                 [
                     field_prefills(fields)
-                    for fields in self.session.adapter.variant_fields(targets)
+                    for fields in self.session.variant_fields(targets)
                 ]
             )
             context = self.session.begin_assignment(targets)
@@ -804,8 +803,7 @@ class VariantMainController:
             return
         if self.session.generating:
             raise VariantSessionError("Finish generation before editing corrections.")
-        self.session._check_board()
-        snapshot = self.session.adapter.snapshot()
+        snapshot = self.session.read()
         variant_name = self.session.output_variant
         part = snapshot.get(target.component_id, variant_name)
         pattern = "^" + re.escape(part.footprint.rsplit(":", 1)[-1]) + "$"

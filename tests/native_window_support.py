@@ -186,6 +186,17 @@ def button(wx: Any, control: Any) -> None:
     control.GetEventHandler().ProcessEvent(event)
 
 
+def native_read(ui: Any, board: Any = None) -> Any:
+    """Read ``board``, by default the one the window opened, as the matrix interprets it.
+
+    The read passes none of the window's checks, so a test that trips the
+    board lock or opens another board can still ask what the board holds.
+    """
+    editor = _Pcbnew(ui.board if board is None else board, ui.pcbnew)
+    snapshot = ui.swig.SwigBackend(editor).snapshot()
+    return ui.assembly.assembly_snapshot(snapshot, ui.cache.board_id)
+
+
 def choose_output(ui: Any, variant: str) -> None:
     """Change the real choice and dispatch its native command handler."""
     choice = ui.controller.output_choice
@@ -596,6 +607,8 @@ def window_ui(
             )
         controller = importlib.import_module(package + ".variant.controller")
         library = importlib.import_module(package + ".library")
+        ui.assembly = importlib.import_module(package + ".variant.assembly")
+        ui.swig = importlib.import_module(package + ".kicad_backend.swig")
         ui.mainwindow = ui.main = main
         ui.module = controller
         ui.view = importlib.import_module(package + ".variant.matrix_view")

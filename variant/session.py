@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..kicad_backend import BOARD_REPLACED
+from .assembly import (
+    BoardVariantSnapshot,
+    StaleVariantTarget,
+    VariantTarget,
+    assembly_snapshot,
+)
 
 if TYPE_CHECKING:
-    from .native import (
-        BoardVariantSnapshot,
-        VariantEdit,
-        VariantNativeAdapter,
-        VariantTarget,
-    )
+    from ..app.session import PluginSession
+    from .assembly import VariantEdit
+    from .native import VariantNativeAdapter
     from .store import VariantStore
 
 
@@ -33,22 +35,23 @@ class AssignmentSession:
 class VariantSession:
     """Own one board lifetime, coherent projection and independent output target.
 
-    Whether the board may be trusted at all is the board lock's, shared with
-    the window through the adapter. ``reliable`` says only whether the
-    matrix's last read and projection are coherent, which ``refresh``
-    restores.
+    The board is read through the window's ``PluginSession``, which checks
+    it first: whether the board may be trusted at all is the board lock's,
+    shared with the window. ``reliable`` says only whether the matrix's last
+    read and projection are coherent, which ``refresh`` restores. Edits are
+    written through ``adapter``.
     """
 
     def __init__(
         self,
-        adapter: VariantNativeAdapter,
+        session: PluginSession,
         cache: VariantStore,
-        get_board: Optional[Callable[[], Any]] = None,
+        adapter: VariantNativeAdapter,
     ) -> None:
+        self.board_session = session
         self.adapter = adapter
-        self.lock = adapter.lock
+        self.lock = session.lock
         self.cache = cache
-        self.get_board = get_board
         self.snapshot: BoardVariantSnapshot
         self.reliable = False
         self.generating = False
@@ -62,23 +65,46 @@ class VariantSession:
         )
 
     def _check_board(self) -> None:
-        """Refuse a board the lock refuses, then one the adapter was not made for.
+        """Refuse a board the window's session refuses.
 
         Another board, or none, trips the lock, so the window refuses it too.
         """
         try:
-            self.lock.check()
-            board = (
-                self.get_board() if self.get_board is not None else self.adapter.board
-            )
-            if board is None or not self.adapter.is_current_board(board):
-                self.lock.trip(BOARD_REPLACED)
-                raise VariantSessionError(BOARD_REPLACED)
+            self.board_session.check_board()
         except Exception:
             self.reliable = False
             self._assignment = None
             raise
         self.cache.ensure_current_board()
+
+    def read(self) -> BoardVariantSnapshot:
+        """Read the board again, as the matrix interprets it, without publishing it."""
+        return assembly_snapshot(self.board_session.read_board(), self.cache.board_id)
+
+    def variant_fields(
+        self, targets: Sequence[VariantTarget]
+    ) -> tuple[tuple[tuple[str, str], ...], ...]:
+        """Read each target's ``(name, text)`` fields again, as its variant sees them.
+
+        A variant's own text for a field, even an empty one, replaces the
+        footprint's; every other field shows the footprint's own. That is how
+        KiCad resolves a field for a variant.
+        """
+        board = self.board_session.read_board()
+        keys = {component.key for component in board.components}
+        result = []
+        for target in targets:
+            if target.component_id not in keys:
+                raise StaleVariantTarget("The target component no longer exists")
+            state = board.get(target.component_id).states.get(target.variant_name)
+            if state is None:
+                raise StaleVariantTarget(
+                    f"Variant is unavailable: {target.variant_name}"
+                )
+            result.append(
+                tuple((name, record.text) for name, record in state.fields.items())
+            )
+        return tuple(result)
 
     @staticmethod
     def _same_assembly(
@@ -95,7 +121,7 @@ class VariantSession:
         """Publish one native snapshot, retaining failure as an explicit state."""
         self._check_board()
         try:
-            snapshot = self.adapter.snapshot()
+            snapshot = self.read()
         except Exception:
             self.reliable = False
             raise
@@ -117,7 +143,7 @@ class VariantSession:
         """Validate a read-only edit batch before opening a native undo action."""
         self.require_editable()
         try:
-            return self.adapter.edits_needed(tuple(edits))
+            return self.adapter.edits_needed(tuple(edits), self.read)
         except Exception:
             # Even validation can discover an unreadable or changed board.
             # Recover the projection exactly as a rejected apply would.
@@ -131,7 +157,7 @@ class VariantSession:
         """Apply native edits first and recover projection failures by rereading."""
         self.require_editable()
         try:
-            snapshot = self.adapter.apply_edits(tuple(edits))
+            snapshot = self.adapter.apply_edits(tuple(edits), self.read)
         except Exception:
             # Compensation belongs to the adapter. A reread establishes whether
             # recovery succeeded; never replay a cached assignment to the board.
@@ -192,7 +218,7 @@ class VariantSession:
         self._check_board()
         if not self.generating or self._generation_snapshot is None:
             raise VariantSessionError("No variant generation is active.")
-        current = self.adapter.snapshot()
+        current = self.read()
         captured = self._generation_snapshot
         # KiCad's monotonically increasing timestamp also changes for legitimate
         # zone preparation. Compare complete assembly state; Fabrication guards

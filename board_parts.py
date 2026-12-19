@@ -139,15 +139,21 @@ def default_assignment(component: ComponentRecord) -> tuple[ResolvedAssignment, 
     return resolve_assignment(fields, {}, "")
 
 
-def part_facts(component: ComponentRecord) -> dict[str, Any]:
-    """Return the parts-list columns one footprint's Default state gives.
+def joint_facts(component: ComponentRecord) -> tuple[int, bool]:
+    """Return a footprint's solder joints and whether one is through-hole.
 
     Pads that are bare holes are not solder joints; a counted pad with a
     hole makes the part through-hole.
     """
+    joints = [pad for pad in component.pads if pad.kind != "npth"]
+    return len(joints), any(pad.has_hole for pad in joints)
+
+
+def part_facts(component: ComponentRecord) -> dict[str, Any]:
+    """Return the parts-list columns one footprint's Default state gives."""
     state = component.default
     assignment, lcsc = default_assignment(component)
-    joints = [pad for pad in component.pads if pad.kind != "npth"]
+    pad_count, has_tht = joint_facts(component)
     flags = {
         "exclude_from_bom": state.exclude_from_bom,
         "exclude_from_pos": state.exclude_from_pos,
@@ -160,7 +166,7 @@ def part_facts(component: ComponentRecord) -> dict[str, Any]:
         "lcsc": lcsc,
         "assignment_status": assignment.status,
         **flags,
-        "pad_count": len(joints),
-        "has_tht": any(pad.has_hole for pad in joints),
+        "pad_count": pad_count,
+        "has_tht": has_tht,
         "assembly_flags": json.dumps(flags, sort_keys=True),
     }
