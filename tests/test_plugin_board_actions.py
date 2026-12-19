@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from core.plugin_version import plugin_version
+
 from .wx_harness import load_siblings, module, package_stubs
 
 
@@ -171,7 +173,10 @@ def harness() -> Iterator[Any]:
             ICON_ERROR=512,
         ),
         f"{package}.mainwindow": module(
-            f"{package}.mainwindow", JLCPCBTools=make_window
+            f"{package}.mainwindow",
+            JLCPCBTools=make_window,
+            # Loaded from the same files as the plugin.
+            LOADED_VERSION=plugin_version(),
         ),
     }
     with load_siblings(package, ("plugin",), stubs) as modules:
