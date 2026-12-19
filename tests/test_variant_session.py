@@ -21,7 +21,7 @@ from .variant_native_support import (
 def test_assignment_requires_explicit_nonempty_single_variant_batch(
     tmp_path: Path,
 ) -> None:
-    _, session, _, _, _ = _native_session(tmp_path)
+    _, session, _, _ = _native_session(tmp_path)
     for targets in (
         (),
         tuple(session.snapshot.target("component-1", name) for name in ("A", "B")),
@@ -35,7 +35,7 @@ def test_partial_native_write_failure_recovers_original_state_and_allows_retry(
     tmp_path: Path,
     existing_record: bool,
 ) -> None:
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     if not existing_record:
         board.parts[0].DeleteVariant("A")
         session.refresh()
@@ -50,7 +50,9 @@ def test_partial_native_write_failure_recovers_original_state_and_allows_retry(
         assembly.VariantEdit(captured.target("component-1", "A"), (("lcsc", "C999"),)),
         assembly.VariantEdit(captured.target("component-2", ""), (("value", "22k"),)),
     )
-    with pytest.raises(assembly.NativeVariantError, match="restored"):
+    with pytest.raises(
+        backend_api.EditRejected, match="simulated partial native failure"
+    ):
         session.apply(edits)
     assert session.reliable
     assert session.snapshot.components == captured.components
@@ -64,13 +66,18 @@ def test_partial_native_write_failure_recovers_original_state_and_allows_retry(
 def test_failed_rollback_blocks_editing_generation_and_refresh(
     tmp_path: Path,
 ) -> None:
-    _, session, _, adapter, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
+    write = board.parts[0].SetVariant
+    calls: list[Any] = []
 
-    def fail(_variant: Any) -> None:
+    def write_once_then_fail(variant: Any) -> None:
+        if not calls:
+            write(variant)
+        calls.append(variant)
         raise RuntimeError("setter failed")
 
-    board.parts[0].SetVariant = fail
-    with pytest.raises(assembly.NativeVariantError, match="recovery is incomplete"):
+    board.parts[0].SetVariant = write_once_then_fail
+    with pytest.raises(backend_api.EditRecoveryFailed):
         session.apply(
             (
                 assembly.VariantEdit(
@@ -78,21 +85,21 @@ def test_failed_rollback_blocks_editing_generation_and_refresh(
                 ),
             )
         )
-    assert adapter.lock.reason == backend_api.BOARD_UNRESTORED
+    assert session.lock.reason == backend_api.EDIT_RECOVERY_FAILED
     assert not session.reliable
     for action in (
         session.begin_generation,
         lambda: session.apply(()),
         session.refresh,
     ):
-        with pytest.raises(backend_api.BoardChanged, match="could not be restored"):
+        with pytest.raises(backend_api.BoardChanged, match="recovery failed"):
             action()
 
 
 def test_generation_blocks_mutations_and_detects_assembly_changes_not_timestamps(
     tmp_path: Path,
 ) -> None:
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     source, name = session.begin_generation()
     assert source is session.snapshot and name == "A"
     for action in (lambda: session.set_output_variant("B"), lambda: session.apply(())):
@@ -113,7 +120,7 @@ def test_generation_blocks_mutations_and_detects_assembly_changes_not_timestamps
 @pytest.mark.parametrize("change", ["save_as", "closed"])
 def test_save_as_invalidates_captured_assignment(tmp_path: Path, change: str) -> None:
     """A board saved under another name, or none open, refuses the matrix for good."""
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     context = session.begin_assignment((session.snapshot.target("component-1", "A"),))
     if change == "save_as":
         board.filename = tmp_path / "renamed.kicad_pcb"
@@ -140,7 +147,7 @@ def test_a_lock_tripped_by_the_window_stops_the_matrix(tmp_path: Path) -> None:
 
     A refresh cannot bring the projection back, and nothing is written.
     """
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     edit = assembly.VariantEdit(
         session.snapshot.target("component-1", "A"), (("lcsc", "C999"),)
     )
@@ -148,7 +155,6 @@ def test_a_lock_tripped_by_the_window_stops_the_matrix(tmp_path: Path) -> None:
 
     for action in (
         session.refresh,
-        lambda: session.edits_needed((edit,)),
         lambda: session.apply((edit,)),
         session.begin_generation,
     ):
@@ -158,30 +164,30 @@ def test_a_lock_tripped_by_the_window_stops_the_matrix(tmp_path: Path) -> None:
     assert not session.reliable and not board.modified
 
 
-def test_preflight_checks_raw_changes_without_mutating_native_state(
-    tmp_path: Path,
-) -> None:
-    _, session, _, _, board = _native_session(tmp_path)
+def test_a_batch_that_changes_nothing_is_not_written(tmp_path: Path) -> None:
+    """Giving a variant the text it already holds marks nothing modified."""
+    _, session, _, board = _native_session(tmp_path)
     before = session.snapshot
     state = before.get("component-1", "A")
     unchanged = assembly.VariantEdit(
         before.target("component-1", "A"), (("lcsc", state.lcsc),)
     )
-    changed = assembly.VariantEdit(
-        before.target("component-1", "A"), (("lcsc", "C999"),)
-    )
-    assert session.edits_needed((unchanged,)) is False
-    assert session.edits_needed((changed,)) is True
-    assert session.snapshot is before
+
+    after = session.apply((unchanged,))
+
+    assert after.components == before.components
     assert not board.modified
-    assert board.parts[0].GetVariant("A").GetFieldValue("LCSC") == state.lcsc
+    assert board.parts[0].GetVariant("A").fields["LCSC"] == state.lcsc
 
 
 @pytest.mark.parametrize("blocked_by", ["generation", "unreliable", "save_as"])
-def test_preflight_rejects_session_that_cannot_edit(
+def test_a_session_that_cannot_edit_writes_nothing(
     tmp_path: Path, blocked_by: str
 ) -> None:
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
+    edit = assembly.VariantEdit(
+        session.snapshot.target("component-1", "A"), (("lcsc", "C999"),)
+    )
     if blocked_by == "generation":
         session.begin_generation()
     elif blocked_by == "unreliable":
@@ -194,43 +200,47 @@ def test_preflight_rejects_session_that_cannot_edit(
         else session_module.VariantSessionError
     )
     with pytest.raises(refused):
-        session.edits_needed(())
+        session.apply((edit,))
     assert not board.modified
 
 
-def test_preflight_stale_target_refreshes_projection_without_writing(
+def test_a_stale_target_refreshes_the_projection_without_writing(
     tmp_path: Path,
 ) -> None:
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     edit = assembly.VariantEdit(
         session.snapshot.target("component-1", "A"), (("lcsc", "C999"),)
     )
     board.parts[0].GetVariant("A").SetFieldValue("LCSC", "C777")
-    with pytest.raises(assembly.StaleVariantTarget):
-        session.edits_needed((edit,))
+    with pytest.raises(backend_api.StaleTarget):
+        session.apply((edit,))
     assert session.reliable
     assert session.snapshot.get("component-1", "A").lcsc == "C777"
     assert not board.modified
 
 
 @pytest.mark.parametrize("recovers", [False, True])
-def test_preflight_snapshot_failure_tracks_recovery_like_apply(
+def test_a_failed_read_before_writing_tracks_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recovers: bool
 ) -> None:
-    _, session, _, _, board = _native_session(tmp_path)
-    read = session.read
+    """A read that fails stops the batch; the matrix is usable again once it reads."""
+    _, session, _, board = _native_session(tmp_path)
+    edit = assembly.VariantEdit(
+        session.snapshot.target("component-1", "A"), (("lcsc", "C999"),)
+    )
+    read = session.board_session.read_board
     calls = 0
 
-    def failing_read() -> assembly.BoardVariantSnapshot:
+    def failing_read() -> Any:
         nonlocal calls
         calls += 1
         if calls == 1 or not recovers:
-            raise assembly.NativeVariantError("snapshot failed")
+            raise RuntimeError("snapshot failed")
         return read()
 
-    monkeypatch.setattr(session, "read", failing_read)
-    with pytest.raises(assembly.NativeVariantError, match="snapshot failed"):
-        session.edits_needed(())
+    monkeypatch.setattr(session.board_session, "read_board", failing_read)
+    with pytest.raises(RuntimeError, match="snapshot failed"):
+        session.apply((edit,))
     assert session.reliable is recovers
     assert calls == 2
     assert not board.modified
@@ -247,7 +257,7 @@ def test_variant_fields_are_each_variants_overrides_over_the_default(
     overrides.SetFieldValue("MPN", "LM358DT")
     overrides.SetFieldValue("PART NUMBER", "")
     overrides.SetFieldValue("Manufacturer Part", "LM358DT")
-    _, session, _, _, _ = _native_session(tmp_path, board)
+    _, session, _, _ = _native_session(tmp_path, board)
     targets = [session.snapshot.target("component-1", name) for name in ("", "A", "B")]
 
     default, named, inherited = (
@@ -268,7 +278,7 @@ def test_variant_fields_are_each_variants_overrides_over_the_default(
 
 def test_variant_fields_reject_a_component_the_board_lost(tmp_path: Path) -> None:
     """A target captured before its footprint was deleted cannot be read."""
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     target = session.snapshot.target("component-1", "A")
     board.parts.clear()
 
@@ -327,7 +337,7 @@ def test_a_part_number_held_twice_after_opening_stops_edits_and_generation(
     tmp_path: Path, action: str
 ) -> None:
     """Neither copy, nor the variant's own number, changes once the board is refused."""
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     edits = {
         "default": assembly.VariantEdit(
             session.snapshot.target("component-1", ""), (("lcsc", "C555"),)
@@ -345,7 +355,7 @@ def test_a_part_number_held_twice_after_opening_stops_edits_and_generation(
     assert str(refused.value) == REPEATED_LCSC
     assert board.parts[0].fields["LCSC"] == "C100"
     assert second.text == "C900"
-    assert board.parts[0].GetVariant("A").GetFieldValue("LCSC") == "C200"
+    assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C200"
     assert not session.reliable
     assert not session.generating
 
@@ -358,7 +368,7 @@ def test_a_store_that_finds_the_board_saved_as_refuses_it_for_good(
     Putting the name back does not bring the board back: the matrix
     refreshes nothing and writes nothing until JLCPCB Tools is reopened.
     """
-    _, session, store, _, board = _native_session(tmp_path)
+    _, session, store, board = _native_session(tmp_path)
     target = session.snapshot.target("component-1", "A")
     original = board.filename
     board.filename = tmp_path / "renamed.kicad_pcb"
@@ -371,12 +381,12 @@ def test_a_store_that_finds_the_board_saved_as_refuses_it_for_good(
         session.refresh()
     with pytest.raises(backend_api.BoardChanged, match="Reopen JLCPCB Tools"):
         session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
-    assert board.parts[0].GetVariant("A").GetFieldValue("LCSC") == "C200"
+    assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C200"
 
 
 def test_a_store_asks_the_lock_before_the_board(tmp_path: Path) -> None:
     """Once the lock is tripped, the store refuses with its reason and reads nothing."""
-    _, session, store, _, _ = _native_session(tmp_path)
+    _, session, store, _ = _native_session(tmp_path)
     session.lock.trip(backend_api.BOARD_UNREAD)
     store.backend._pcbnew.GetBoard = lambda: pytest.fail("the board was read")
     with pytest.raises(backend_api.BoardChanged) as raised:
@@ -393,13 +403,13 @@ def test_a_variant_given_a_record_of_its_own_stales_edits_made_before(
     so an edit made from the earlier read is refused.
     """
     board = SavedNativeBoard(tmp_path)
-    _, session, _, _, board = _native_session(tmp_path, board)
+    _, session, _, board = _native_session(tmp_path, board)
     before = session.snapshot.target("component-1", "A")
     session.apply((assembly.VariantEdit(before, (("bom", True),)),))
     assert board.parts[0].GetVariant("A") is not None
     assert session.snapshot.get("component-1", "A").bom
     assert session.snapshot.target("component-1", "A") != before
-    with pytest.raises(assembly.StaleVariantTarget):
+    with pytest.raises(backend_api.StaleTarget):
         session.apply((assembly.VariantEdit(before, (("pop", False),)),))
     assert not board.parts[0].GetVariant("A").GetDNP()
 
@@ -424,11 +434,11 @@ def test_an_edit_made_before_its_footprint_changed_pads_or_place_is_refused(
     The variant keeps its number, and the edit goes through once made again
     from the matrix as it now reads.
     """
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     target = session.snapshot.target("component-1", "A")
     _reshape(board.parts[0], change)
     session.refresh()
-    with pytest.raises(assembly.StaleVariantTarget):
+    with pytest.raises(backend_api.StaleTarget):
         session.apply((assembly.VariantEdit(target, (("lcsc", "C999"),)),))
     assert board.parts[0].GetVariant("A").GetFields()["LCSC"] == "C200"
     again = session.snapshot.target("component-1", "A")
@@ -438,7 +448,7 @@ def test_an_edit_made_before_its_footprint_changed_pads_or_place_is_refused(
 
 def test_an_edit_in_one_variant_survives_a_change_to_another(tmp_path: Path) -> None:
     """A target quotes its own variant and the footprint, not the board's other variants."""
-    _, session, _, _, board = _native_session(tmp_path)
+    _, session, _, board = _native_session(tmp_path)
     target = session.snapshot.target("component-1", "A")
     board.parts[0].GetVariant("B").SetFieldValue("LCSC", "C301")
     session.refresh()

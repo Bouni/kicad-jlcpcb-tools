@@ -1,8 +1,11 @@
-"""Real native data types and stateful doubles for KiCad's public variant API."""
+"""Real native data types and stateful doubles for KiCad's public variant API.
+
+A footprint's record for a design variant is ``swig_doubles.Variant``, the
+one the SWIG backend's own tests use.
+"""
 
 # Stateful native API doubles retain the C++ method spellings.
 # ruff: noqa: D101, D102, D103
-from copy import deepcopy
 import importlib
 from pathlib import Path
 import sys
@@ -14,11 +17,10 @@ from . import swig_doubles
 PACKAGE = "_variant_test"
 package = sys.modules.setdefault(PACKAGE, ModuleType(PACKAGE))
 package.__path__ = [str(Path(__file__).resolve().parents[1])]
-native = importlib.import_module(f"{PACKAGE}.variant.native")
 assembly = importlib.import_module(f"{PACKAGE}.variant.assembly")
 backend_api = importlib.import_module(f"{PACKAGE}.kicad_backend")
 
-# Verified against KiCad 10's native constants, independently of the adapter.
+# Verified against KiCad 10's native constants, independently of the backend.
 KICAD_FP_DNP = 64
 KICAD_FP_JUST_ADDED = 32
 
@@ -28,41 +30,7 @@ def _kicad_case(name: str) -> str:
     return "".join(character.lower() for character in name)
 
 
-class Variant:
-    def __init__(self, name: str = "") -> None:
-        self.name = name
-        self.fields: dict[str, str] = {}
-        self.dnp = self.bom = self.pos = False
-
-    def GetFields(self) -> dict[str, str]:
-        return dict(sorted(self.fields.items()))
-
-    def HasFieldValue(self, name: str) -> bool:
-        return name in self.fields
-
-    def GetFieldValue(self, name: str) -> str:
-        return self.fields.get(name, "")
-
-    def SetFieldValue(self, name: str, value: str) -> None:
-        self.fields[name] = value
-
-    def GetDNP(self) -> bool:
-        return self.dnp
-
-    def SetDNP(self, value: bool) -> None:
-        self.dnp = value
-
-    def GetExcludedFromBOM(self) -> bool:
-        return self.bom
-
-    def SetExcludedFromBOM(self, value: bool) -> None:
-        self.bom = value
-
-    def GetExcludedFromPosFiles(self) -> bool:
-        return self.pos
-
-    def SetExcludedFromPosFiles(self, value: bool) -> None:
-        self.pos = value
+Variant = swig_doubles.Variant
 
 
 class Field:
@@ -172,38 +140,37 @@ class Footprint:
     def AddVariant(self, name: str) -> Variant:
         name = self._held_name(name)
         if name not in self.variants:
-            v = Variant(name)
-            v.dnp, v.bom, v.pos = (
-                self.IsDNP(),
-                self.IsExcludedFromBOM(),
-                self.IsExcludedFromPosFiles(),
+            self.variants[name] = Variant(
+                name=name,
+                dnp=self.IsDNP(),
+                exclude_from_bom=self.IsExcludedFromBOM(),
+                exclude_from_pos=self.IsExcludedFromPosFiles(),
             )
-            self.variants[name] = v
         return self.variants[name]
 
     def SetVariant(self, variant: Variant) -> None:
-        self.variants[self._held_name(variant.name)] = deepcopy(variant)
+        self.variants[self._held_name(variant.GetName())] = variant.copy()
 
     def DeleteVariant(self, name: str) -> None:
         self.variants.pop(self._held_name(name), None)
 
     def GetFieldValueForVariant(self, name: str, field: str) -> str:
         variant = self.GetVariant(name)
-        if variant and variant.HasFieldValue(field):
-            return variant.GetFieldValue(field)
+        if variant and field in variant.fields:
+            return variant.fields[field]
         return self.fields.get(field, "")
 
     def GetDNPForVariant(self, name: str) -> bool:
         v = self.GetVariant(name)
-        return v.dnp if v else self.IsDNP()
+        return v.GetDNP() if v else self.IsDNP()
 
     def GetExcludedFromBOMForVariant(self, name: str) -> bool:
         v = self.GetVariant(name)
-        return v.bom if v else self.IsExcludedFromBOM()
+        return v.GetExcludedFromBOM() if v else self.IsExcludedFromBOM()
 
     def GetExcludedFromPosFilesForVariant(self, name: str) -> bool:
         v = self.GetVariant(name)
-        return v.pos if v else self.IsExcludedFromPosFiles()
+        return v.GetExcludedFromPosFiles() if v else self.IsExcludedFromPosFiles()
 
     def SetModified(self) -> None:
         self.board.modified = True

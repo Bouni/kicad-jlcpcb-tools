@@ -10,13 +10,16 @@ thread under KiCad.
 """
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from typing import Any, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from ..kicad_backend import BoardBackend, BoardLock, BoardSnapshot, ComponentEdit
 from ..lcsc import Lcsc
 from .assignments import Assignments, Outcome, TypedPart
 from .notify import Notice, Notifier
 from .preferences import Preferences
+
+if TYPE_CHECKING:
+    from .variants import VariantCache, VariantSession
 
 
 class Catalog(Protocol):
@@ -170,6 +173,23 @@ class PluginSession:
             self.report(error, f"Unable to {label}: {error}")
             return False
         return True
+
+    def open_variants(self, cache: "VariantCache") -> "VariantSession":
+        """Open a variant matrix session over the project's variant store."""
+        from .variants import VariantSession
+
+        return VariantSession(self, cache)
+
+    def write(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
+        """Write one batch as one undo step and hold the board as it now reads.
+
+        Unlike ``apply`` it reports nothing: what stops the write is raised,
+        for a caller that shows it itself. A batch that changes nothing is
+        not written.
+        """
+        with self.lock.watch():
+            self.check_board()
+            return self._hold(self.backend.apply(label, edits))
 
     def report(self, error: BaseException, text: str = "") -> None:
         """Tell the view about the error an operation stopped on.

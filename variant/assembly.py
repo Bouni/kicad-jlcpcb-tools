@@ -7,6 +7,9 @@ position file and the assembly, and the placement in millimetres. Each
 footprint and variant carries the revision an edit of it quotes, so an
 edit made from a view of the board is refused once that footprint, its
 placement or its pads have changed.
+
+``component_edit`` goes the other way: it turns a matrix edit into the
+backend's edit of the fields and flags that hold it.
 """
 
 from collections.abc import Mapping
@@ -17,12 +20,25 @@ from types import MappingProxyType
 from typing import Any, Union
 
 from ..board_parts import joint_facts, value_text
-from ..kicad_backend.records import BoardSnapshot, ComponentRecord, VariantDefinition
+from ..kicad_backend.records import (
+    BoardSnapshot,
+    ComponentEdit,
+    ComponentRecord,
+    VariantDefinition,
+    variant_edit,
+)
+from ..lcsc import is_lcsc_part, normalize_lcsc
 from ..part_assignments import (
     ResolvedAssignment,
+    assignment_names,
     is_assignment_alias,
     resolve_assignment,
 )
+
+# What a matrix edit can change in a footprint, in one variant.
+EDITABLE_FIELDS = ("value", "lcsc", "bom", "pos", "pop")
+# Each inclusion the matrix shows, and the flag that excludes the part.
+_EXCLUSIONS = {"bom": "exclude_from_bom", "pos": "exclude_from_pos", "pop": "dnp"}
 
 FieldValue = Union[str, bool]
 
@@ -294,4 +310,79 @@ def assembly_snapshot(board: BoardSnapshot, board_id: str) -> BoardVariantSnapsh
         tuple(states),
         inventory,
         board.current_variant,
+    )
+
+
+def _check_changes(edit: VariantEdit) -> None:
+    """Refuse a matrix edit naming an unknown, repeated or ill-typed change."""
+    variant = edit.target.variant_name
+    changes = dict(edit.changes)
+    resets = set(edit.use_base)
+    if len(changes) != len(edit.changes) or len(resets) != len(edit.use_base):
+        raise NativeVariantError("An edit contains duplicate field keys")
+    if (set(changes) | resets) - set(EDITABLE_FIELDS) or set(changes) & resets:
+        raise NativeVariantError("Unknown or conflicting editable field keys")
+    if resets and (not variant or resets - {"value", "lcsc"}):
+        raise NativeVariantError(
+            "Use base is supported only for named-variant Value/LCSC fields"
+        )
+    for key, value in changes.items():
+        if key in _EXCLUSIONS:
+            if type(value) is not bool:
+                raise NativeVariantError(f"{key} requires a boolean inclusion value")
+        elif not isinstance(value, str):
+            raise NativeVariantError(f"{key} requires text")
+        elif "\x00" in value:
+            raise NativeVariantError(f"{key} cannot contain a NUL character")
+        elif key == "lcsc" and value and not is_lcsc_part(value):
+            raise NativeVariantError("LCSC must be empty or a C followed by digits")
+
+
+def component_edit(component: ComponentRecord, edit: VariantEdit) -> ComponentEdit:
+    """Turn a matrix edit into the backend's edit of ``component`` in its variant.
+
+    ``component`` is the footprint as just read, which the caller has
+    checked against the target; the edit quotes its revision, so the
+    backend refuses it if the footprint or the variant changes before the
+    write. A part number is written
+    into every field that holds one in the footprint or the variant, or a
+    new LCSC field. In Default a new field is hidden; a variant shows none of
+    its own. Restoring a variant's inheritance drops its own text for those
+    fields. Inclusions are written as the flags that exclude.
+    """
+    _check_changes(edit)
+    variant = edit.target.variant_name
+    own = {name: record.text for name, record in component.default.fields.items()}
+    state = component.states[variant]
+    held = (
+        {name: state.fields[name].text for name in state.overridden} if variant else own
+    )
+    aliases = sorted(assignment_names(own, held))
+    use_base: list[str] = []
+    for key in edit.use_base:
+        use_base.extend(aliases if key == "lcsc" else ["Value"])
+    set_fields: dict[str, str] = {}
+    flags = []
+    for key, value in edit.changes:
+        if key in _EXCLUSIONS:
+            flags.append((_EXCLUSIONS[key], not value))
+        elif key == "lcsc":
+            assert isinstance(value, str)
+            for name in aliases or ["LCSC"]:
+                set_fields[name] = normalize_lcsc(value)
+        else:
+            assert isinstance(value, str)
+            set_fields["Value"] = value
+    hidden = (
+        ()
+        if variant
+        else tuple((name, False) for name in set_fields if name not in own)
+    )
+    return variant_edit(
+        component,
+        variant,
+        set_fields=tuple(set_fields.items()),
+        field_visibility=hidden,
+        flags=tuple(flags),
+        use_base=tuple(dict.fromkeys(use_base)),
     )

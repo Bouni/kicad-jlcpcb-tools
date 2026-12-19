@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import wx
 
+from ..app.variants import VariantSessionError
 from ..bom_estimation.assembly_mode import (
     ComponentProductType,
     classify_component_product_type,
@@ -24,8 +25,6 @@ from ..search_prefill import field_prefills, prefill_search, shared_prefills
 from .assembly import BoardVariantSnapshot, VariantEdit
 from .matrix_model import EDITABLE_FIELDS, CatalogMetadata, CorrectionState, MatrixModel
 from .matrix_view import MatrixTarget, VariantMatrixView, coordinates_for
-from .native import VariantNativeAdapter
-from .session import VariantSession, VariantSessionError
 
 if TYPE_CHECKING:
     from ..schematicexport import ExportOutcome
@@ -50,11 +49,7 @@ class VariantMainController:
     def __init__(self, dialog: Any, cache: Any) -> None:
         self.dialog = dialog
         self.cache = cache
-        self.session = VariantSession(
-            dialog.session,
-            cache,
-            VariantNativeAdapter(dialog.pcbnew.GetBoard(), lock=dialog.session.lock),
-        )
+        self.session = dialog.session.open_variants(cache)
         self.closed = False
         self._refreshing = False
         self._clipboard: Any = None
@@ -529,21 +524,12 @@ class VariantMainController:
         )
 
     def _apply(self, edits: Sequence[Any]) -> None:
-        """Apply captured edits within the editor's native action transaction.
-
-        The window's own session is asked first. Once it refuses the board,
-        as after a write it could not read back, the matrix opens no undo
-        step either, though its read is from before that write.
-        """
-        self.dialog.session.check_board()
+        """Write captured edits as one undo step, then show the board as it reads."""
         try:
-            self.dialog.backend.legacy_variant_edit(
-                lambda: self.session.apply(edits),
-                lambda: self.session.edits_needed(edits),
-            )
+            self.session.apply(edits)
         except Exception:
-            # Native compensation can successfully reread newer external state.
-            # Publish that recovered view before accepting another grid action.
+            # The session read the board again after the failure; show that
+            # view before accepting another grid action.
             if self.session.reliable:
                 try:
                     self.render()
@@ -554,7 +540,6 @@ class VariantMainController:
             raise
         self.render()
         self.start_enrichment()
-        self.dialog.pcbnew.Refresh()
 
     def select_part(self, *_: Any) -> None:
         """Open or explicitly retarget a selector with immutable native destinations."""

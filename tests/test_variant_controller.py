@@ -53,14 +53,15 @@ def test_modeless_variant_edits_use_the_native_action_boundary(window_ui: Any) -
     def check(ui: Any) -> None:
         target = focus(ui, "A", "lcsc")
         assert not ui.pcbnew.IsActionRunning()
-        apply = ui.controller.session.apply
+        footprint = ui.board.parts[0]
+        write = footprint.SetVariant
         running = []
 
-        def record_transaction(edits: Any) -> None:
+        def record_transaction(variant: Any) -> None:
             running.append(ui.pcbnew.IsActionRunning())
-            apply(edits)
+            write(variant)
 
-        with patch.object(ui.controller.session, "apply", record_transaction):
+        with patch.object(footprint, "SetVariant", record_transaction):
             ui.controller._on_edit(target, "C999")
         assert running == [True]
         assert _state(ui, "A").lcsc == "C999"
@@ -791,7 +792,9 @@ def test_copy_to_partial_native_failure_restores_all_destinations(
         if failure == "setter":
             assert _state(ui, "").lcsc == "C1"
             assert _state(ui, "B").lcsc == "C1"
-            assert any("restored" in message for message in ui.messages)
+            assert any(
+                "simulated partial native failure" in message for message in ui.messages
+            )
 
     window_ui.run(check)
 

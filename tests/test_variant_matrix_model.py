@@ -18,7 +18,7 @@ from tests.variant_model_test_support import (
     matrix as m,
     snapshot,
 )
-from tests.variant_native_support import Board, assembly
+from tests.variant_native_support import Board, assembly, backend_api
 
 __all__ = ["snapshot"]
 
@@ -47,7 +47,7 @@ def test_native_boundary_normalizes_values_and_rejects_duplicate_edit_targets(
         assert model.cell_style(0, model.column_for("A", field)).status == "known"
     payload = model.copy_block(("component-1",), "A")
     edits = model.plan_copy_to_variants(payload, ("B", "B"))
-    with pytest.raises(assembly.NativeVariantError, match="Combine changes"):
+    with pytest.raises(backend_api.EditRejected, match="Combine changes"):
         adapter.apply_edits(edits)
     assert adapter.snapshot() == snapshot and "B" not in part.variants
 

@@ -70,7 +70,7 @@ def test_default_a_default_assignments_do_not_leak(native: Any) -> None:
         False,
     )
     record = board.parts[0].GetVariant("A")
-    assert record.HasFieldValue("LCSC") and not record.HasFieldValue("Value")
+    assert "LCSC" in record.fields and "Value" not in record.fields
     edit(adapter, "", lcsc="C3")
     assert adapter.snapshot().get("component-1", "A").lcsc == "C2"
 
@@ -95,7 +95,7 @@ def test_stale_target_is_rejected_but_other_variant_edit_keeps_it_valid(
     target = adapter.snapshot().target("component-1", "A")
     edit(adapter, "B", lcsc="C8")
     adapter.apply_edits([VariantEdit(target, (("lcsc", "C2"),))])
-    with pytest.raises(StaleVariantTarget):
+    with pytest.raises(backend_api.StaleTarget):
         adapter.apply_edits([VariantEdit(target, (("lcsc", "C3"),))])
     current = adapter.snapshot().target("component-1", "A")
     board.names.remove("A")
@@ -112,7 +112,7 @@ def test_lcsc_edits_are_judged_and_written_canonically(native: Any) -> None:
     board, adapter = native
     after = edit(adapter, "A", lcsc=" c2 ")
     assert after.get("component-1", "A").lcsc == "C2"
-    assert board.parts[0].GetVariant("A").GetFieldValue("LCSC") == "C2"
+    assert board.parts[0].GetVariant("A").fields["LCSC"] == "C2"
     with pytest.raises(NativeVariantError, match="C followed by digits"):
         edit(adapter, "A", lcsc="C 2")
     with pytest.raises(NativeVariantError, match="C followed by digits"):
@@ -266,7 +266,7 @@ def test_preflight_removing_equal_named_override_restores_inheritance(
     before = adapter.snapshot()
     updates = (VariantEdit(before.target("component-1", "A"), use_base=("lcsc",)),)
     assert adapter.edits_needed(updates) is True
-    assert fp.GetVariant("A").HasFieldValue("LCSC")
+    assert "LCSC" in fp.GetVariant("A").fields
     after = adapter.apply_edits(updates)
     assert after.get("component-1", "A").assignment.inherited
     assert (
@@ -293,7 +293,12 @@ def test_preflight_validates_every_edit_even_after_finding_a_change(
         second = VariantEdit(before.target("component-1", "A"), (("lcsc", "C2"),))
         board.parts[0].AddVariant("A").SetFieldValue("Value", "22k")
     captured = adapter.snapshot()
-    with pytest.raises(NativeVariantError):
+    refused = {
+        "duplicate": backend_api.EditRejected,
+        "invalid_flag": NativeVariantError,
+        "stale": backend_api.StaleTarget,
+    }[invalid]
+    with pytest.raises(refused):
         adapter.edits_needed((first, second))
     assert adapter.snapshot() == captured
     assert not board.modified
@@ -305,7 +310,7 @@ def test_apply_revalidates_source_after_successful_preflight(native: Any) -> Non
     updates = (VariantEdit(before.target("component-1", ""), (("lcsc", "C2"),)),)
     assert adapter.edits_needed(updates) is True
     board.parts[0].fields["LCSC"] = "C3"
-    with pytest.raises(StaleVariantTarget):
+    with pytest.raises(backend_api.StaleTarget):
         adapter.apply_edits(updates)
     assert board.parts[0].fields["LCSC"] == "C3"
     assert not board.modified
@@ -313,8 +318,8 @@ def test_apply_revalidates_source_after_successful_preflight(native: Any) -> Non
 
 def test_preflight_rejects_a_tripped_lock_even_for_empty_batch(native: Any) -> None:
     _, adapter = native
-    adapter.lock.trip(backend_api.BOARD_UNRESTORED)
-    with pytest.raises(backend_api.BoardChanged, match="could not be restored"):
+    adapter.lock.trip(backend_api.EDIT_RECOVERY_FAILED)
+    with pytest.raises(backend_api.BoardChanged, match="recovery failed"):
         adapter.edits_needed(())
 
 
@@ -344,8 +349,8 @@ def test_assignment_aliases_preserve_unrelated_jlc_metadata(native: Any) -> None
     assert adapter.snapshot().get("component-1", "A").assignment.status == "valid"
     after = edit(adapter, "A", lcsc="C7")
     assert after.get("component-1", "A").lcsc == "C7"
-    assert fp.GetVariant("A").GetFieldValue("JLCPCB Rotation") == "180"
-    assert not fp.GetVariant("A").HasFieldValue("LCSC URL")
+    assert fp.GetVariant("A").fields["JLCPCB Rotation"] == "180"
+    assert "LCSC URL" not in fp.GetVariant("A").fields
     del fp.fields["LCSC"]
     assert adapter.snapshot().get("component-1", "").assignment.status == "missing"
     assert (
@@ -492,11 +497,9 @@ def test_raw_native_write_cannot_succeed_with_unchanged_effective_flag(
     setattr(fp, getter, lambda *_args: False)
     before = adapter.snapshot()
 
-    with pytest.raises(NativeVariantError, match=f"effective {field}") as failure:
+    with pytest.raises(backend_api.EditRejected, match="did not preserve"):
         edit(adapter, variant, **{field: False})
 
-    assert f"R1/{variant or 'base'}" in str(failure.value)
-    assert "restored" in str(failure.value)
     assert fp.GetAttributes() == 0
     assert not fp.variants
     assert adapter.snapshot().source_token == before.source_token
@@ -512,9 +515,7 @@ native_desktop_test = pytest.mark.skipif(
 
 def native_matrix(pcbnew: Any, board: Any) -> Matrix:
     """Read and edit a real board through the matrix, as if the editor had it open."""
-    return Matrix(
-        board, "native-test", pcbnew=Editor(pcbnew, board), variant_factory=None
-    )
+    return Matrix(board, "native-test", pcbnew=Editor(pcbnew, board))
 
 
 @pytest.fixture
@@ -659,26 +660,34 @@ def test_native_failed_assignment_removes_new_field_instead_of_leaving_empty(
     native_pcbnew: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Compensation must restore a missing native field, not an empty override."""
-    footprint = native_pcbnew.pcbnew.FOOTPRINT(native_pcbnew.board)
+    pcbnew = native_pcbnew.pcbnew
+    footprint = pcbnew.FOOTPRINT(native_pcbnew.board)
     footprint.SetReference("R1")
     native_pcbnew.board.Add(footprint)
     component = str(footprint.m_Uuid.AsString())
 
-    adapter = native_matrix(native_pcbnew.pcbnew, native_pcbnew.board)
-    read = adapter.snapshot
-
-    def fail_after_native_write() -> Any:
-        if footprint.HasField("LCSC"):
-            assert footprint.GetField("LCSC").GetText() == "C9"
-            raise RuntimeError("native readback failure")
-        return read()
-
-    monkeypatch.setattr(adapter, "snapshot", fail_after_native_write)
+    adapter = native_matrix(pcbnew, native_pcbnew.board)
     before = adapter.snapshot()
-    with pytest.raises(NativeVariantError, match="restored"):
+    set_attributes = pcbnew.FOOTPRINT.SetAttributes
+    calls: list[int] = []
+
+    def fail_once_fields_are_written(self: Any, attributes: int) -> None:
+        calls.append(attributes)
+        if len(calls) == 1:
+            assert self.GetField("LCSC").GetText() == "C9"
+            raise RuntimeError("attributes refused")
+        set_attributes(self, attributes)
+
+    monkeypatch.setattr(pcbnew.FOOTPRINT, "SetAttributes", fail_once_fields_are_written)
+    with pytest.raises(backend_api.EditRejected, match="attributes refused"):
         adapter.apply_edits(
-            [VariantEdit(before.target(component, ""), (("lcsc", "C9"),))]
+            [
+                VariantEdit(
+                    before.target(component, ""), (("lcsc", "C9"), ("pos", False))
+                )
+            ]
         )
+    assert calls
     assert not footprint.HasField("LCSC")
     assert adapter.snapshot().components == before.components
 
@@ -710,7 +719,7 @@ def test_effective_text_readback_failure_restores_native_override(
         changes=((field, desired),) if operation == "set" else (),
         use_base=(field,) if operation == "use_base" else (),
     )
-    with pytest.raises(NativeVariantError, match="two texts for R1.s"):
+    with pytest.raises(backend_api.BackendError, match="two texts for R1.s"):
         adapter.apply_edits((update,))
     fp.GetFieldValueForVariant = original
     assert adapter.snapshot().components == before.components
