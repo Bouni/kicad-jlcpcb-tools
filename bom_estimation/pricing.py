@@ -362,6 +362,43 @@ def _first_rule(rows: list[Mapping[str, object]], key: str) -> Optional[int]:
     return None
 
 
+def _rows_by_code(
+    bom_parts: Iterable[Mapping[str, object]],
+) -> dict[str, list[Mapping[str, object]]]:
+    """Group billable rows by LCSC code, keeping their order."""
+    rows_by_code: dict[str, list[Mapping[str, object]]] = {}
+    for part in bom_parts:
+        rows_by_code.setdefault(str(part.get("lcsc") or ""), []).append(part)
+    return rows_by_code
+
+
+def _placed_sides(
+    rows: list[Mapping[str, object]],
+    sides: Optional[Mapping[str, AbstractSet[str]]],
+) -> dict[str, set[str]]:
+    """Map each side a code's placed rows occupy to the references placed there.
+
+    Without a ``sides`` map, every placed reference counts as on one side.
+    """
+    placed_sides: dict[str, set[str]] = {}
+    for row in rows:
+        if bool(get_assembly_flags(row).get("exclude_from_pos", False)):
+            continue
+        reference = str(row.get("reference") or "")
+        for side in ("",) if sides is None else sides.get(reference, ()):
+            placed_sides.setdefault(side, set()).add(reference)
+    return placed_sides
+
+
+def _order_quantity(
+    need: int, side_count: int, least_number: Optional[int], loss_number: Optional[int]
+) -> int:
+    """Return what JLC orders for ``need`` pieces under its rules, when known."""
+    if least_number is None or loss_number is None:
+        return need
+    return max(least_number, need + loss_number * side_count)
+
+
 def build_lcsc_orders(
     bom_parts: Iterable[Mapping[str, object]],
     board_count: int,
@@ -376,29 +413,13 @@ def build_lcsc_orders(
     once per distinct side the code's placed references occupy; without one, a
     code with any placed row counts one side.
     """
-    rows_by_code: dict[str, list[Mapping[str, object]]] = {}
-    for part in bom_parts:
-        rows_by_code.setdefault(str(part.get("lcsc") or ""), []).append(part)
-
     orders: dict[str, LcscOrder] = {}
-    for lcsc, rows in rows_by_code.items():
-        placed = [
-            row
-            for row in rows
-            if not bool(get_assembly_flags(row).get("exclude_from_pos", False))
-        ]
-        if sides is None:
-            side_count = 1 if placed else 0
-        else:
-            refs = {str(row.get("reference") or "") for row in placed}
-            side_count = len({side for ref in refs for side in sides.get(ref, ())})
+    for lcsc, rows in _rows_by_code(bom_parts).items():
+        side_count = len(_placed_sides(rows, sides))
         need = board_count * len(rows)
         least_number = _first_rule(rows, "least_number")
         loss_number = _first_rule(rows, "loss_number")
-        if least_number is not None and loss_number is not None:
-            order_qty = max(least_number, need + loss_number * side_count)
-        else:
-            order_qty = need
+        order_qty = _order_quantity(need, side_count, least_number, loss_number)
         details = get_part_details(lcsc)
         price = str(details.get("price") or "")
         orders[lcsc] = LcscOrder(
@@ -415,6 +436,65 @@ def build_lcsc_orders(
             need_unit_price=get_unit_price(need, price),
         )
     return orders
+
+
+def order_costs_without_each_reference(
+    bom_parts: Iterable[Mapping[str, object]],
+    board_count: int,
+    get_part_details: Callable[[str], dict],
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
+) -> dict[tuple[str, str], Optional[float]]:
+    """Return what each code's order would cost without each of its references.
+
+    Keys are ``(lcsc, reference)``, and the cost is that of
+    ``build_lcsc_orders`` over the code's other rows: 0.0 when none remain,
+    None when the code has no price. The remaining rows' need, sides and
+    rules follow from counts kept for the whole code, so a code shared by
+    many references takes one pass, not one pass per reference.
+    """
+    costs: dict[tuple[str, str], Optional[float]] = {}
+    for lcsc, rows in _rows_by_code(bom_parts).items():
+        counts: dict[str, int] = {}
+        for row in rows:
+            reference = str(row.get("reference") or "")
+            counts[reference] = counts.get(reference, 0) + 1
+        placed_sides = _placed_sides(rows, sides)
+        rules = {
+            key: [
+                (str(row.get("reference") or ""), rule)
+                for row in rows
+                if (rule := quantity_rule(row.get(key))) is not None
+            ]
+            for key in ("least_number", "loss_number")
+        }
+        price = str(get_part_details(lcsc).get("price") or "")
+        unit_prices: dict[int, float] = {}
+        for reference, count in counts.items():
+            if count == len(rows):
+                costs[(lcsc, reference)] = 0.0
+                continue
+            side_count = sum(
+                1
+                for placed in placed_sides.values()
+                if len(placed) > 1 or reference not in placed
+            )
+            least_number, loss_number = (
+                next((rule for owner, rule in rules[key] if owner != reference), None)
+                for key in ("least_number", "loss_number")
+            )
+            order_qty = _order_quantity(
+                board_count * (len(rows) - count),
+                side_count,
+                least_number,
+                loss_number,
+            )
+            if order_qty not in unit_prices:
+                unit_prices[order_qty] = get_unit_price(order_qty, price)
+            unit_price = unit_prices[order_qty]
+            costs[(lcsc, reference)] = (
+                None if unit_price < 0 else unit_price * order_qty
+            )
+    return costs
 
 
 def _scan_assembly_state(

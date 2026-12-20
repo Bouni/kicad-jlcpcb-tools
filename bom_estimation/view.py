@@ -28,6 +28,7 @@ from .pricing import (
     calculate_part_bom_cost,
     get_assembly_flags,
     get_unit_price,
+    order_costs_without_each_reference,
 )
 
 ASSEMBLY_CAPABILITIES_SOURCE = (
@@ -636,9 +637,9 @@ def _prepare_added_costs(
     parts = list(parts)
     billable = _collect_billable_bom_parts(parts)
     orders = build_lcsc_orders(billable, board_count, get_part_details, sides)
-    rows_by_code: dict[str, list[Mapping[str, object]]] = {}
-    for row in billable:
-        rows_by_code.setdefault(str(row.get("lcsc") or ""), []).append(row)
+    rest_costs = order_costs_without_each_reference(
+        billable, board_count, get_part_details, sides
+    )
     values: dict[str, Optional[float]] = {}
     for part in parts:
         reference = part.get("reference")
@@ -653,16 +654,7 @@ def _prepare_added_costs(
         elif get_assembly_flags(part).get("is_dnp"):
             added = 0.0
         elif order is not None and order.cost is not None:
-            rest = [
-                other
-                for other in rows_by_code[lcsc]
-                if str(other.get("reference") or "") != reference
-            ]
-            rest_cost: Optional[float] = 0.0
-            if rest:
-                rest_cost = build_lcsc_orders(
-                    rest, board_count, get_part_details, sides
-                )[lcsc].cost
+            rest_cost = rest_costs[(lcsc, reference)]
             if rest_cost is not None:
                 added = max(0.0, round(order.cost - rest_cost, 9))
         values[reference] = added

@@ -13,6 +13,7 @@ from bom_estimation.pricing import (  # pylint: disable=import-error
     get_assembly_flags,
     get_unit_price,
     is_tht_part,
+    order_costs_without_each_reference,
 )
 from bom_estimation.view import (
     format_bom_estimate_summary,  # pylint: disable=import-error
@@ -506,3 +507,50 @@ def test_zero_rule_is_a_real_value():
     order = _orders([_ruled(least=0, loss=0)], sides={"R1": {"top"}})["C1"]
     assert order.rules_known
     assert order.order_qty == order.need
+
+
+@pytest.mark.parametrize(
+    ("rows", "sides"),
+    [
+        (
+            [_ruled("R1", least=1, loss=2)] * 2 + [_ruled("R2", least=1, loss=2)],
+            {"R1": {"top", "bottom"}, "R2": {"top"}},
+        ),
+        (
+            [_ruled("R1"), _part(reference="R2"), _part(reference="R3")],
+            {"R1": {"top"}, "R2": {"top"}, "R3": {"top"}},
+        ),
+        (
+            [_ruled("R1"), _ruled("R2"), _ruled("R3", exclude_from_pos=1)],
+            {"R1": {"top"}, "R2": {"bottom"}, "R3": {"bottom"}},
+        ),
+        ([_ruled("R1"), _ruled("R2"), _ruled("")], None),
+    ],
+    ids=("panel-copies", "only-rules", "only-on-a-side", "no-side-map"),
+)
+def test_order_costs_without_each_reference_match_the_remaining_order(
+    rows: list[dict], sides: dict[str, set[str]]
+) -> None:
+    """Each cost is the order the code's other rows would place on their own.
+
+    Removing a reference removes all its panel copies, the rules only it
+    carries, and a side only it occupies.
+    """
+    price = "1-9:0.05,10-29:0.02,30-:0.01"
+    costs = order_costs_without_each_reference(
+        rows, 3, lambda _lcsc: {"price": price}, sides
+    )
+
+    for reference in {row["reference"] for row in rows}:
+        rest = [row for row in rows if row["reference"] != reference]
+        expected = _orders(rest, board_count=3, price=price, sides=sides)["C1"].cost
+        assert costs[("C1", reference)] == pytest.approx(expected)
+
+
+def test_order_costs_without_a_code_s_only_reference_are_zero() -> None:
+    """A code left with no rows orders nothing."""
+    costs = order_costs_without_each_reference(
+        [_ruled("R1"), _ruled("R1")], 2, lambda _lcsc: {"price": "1-:0.01"}
+    )
+
+    assert costs == {("C1", "R1"): 0.0}
