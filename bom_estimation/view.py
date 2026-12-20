@@ -307,16 +307,26 @@ def build_affected_part_rows(
             relationships.append("Classification missing")
 
         part = parts_by_ref.get(reference, {})
-        side = "TOP" if reference in decision.top_refs else "BOT"
-        rows.append(
-            {
-                "relationship": "; ".join(relationships),
-                "reference": reference,
-                "value": str(part.get("value") or ""),
-                "lcsc": str(part.get("lcsc") or ""),
-                "side": side,
-            }
-        )
+        # A panel can place copies of one reference on both sides; each side
+        # gets its own row, as the reason's per-side counts do.
+        placed = [
+            side
+            for side, refs in (
+                ("TOP", decision.top_refs),
+                ("BOT", decision.bottom_refs),
+            )
+            if reference in refs
+        ]
+        for side in placed:
+            rows.append(
+                {
+                    "relationship": "; ".join(relationships),
+                    "reference": reference,
+                    "value": str(part.get("value") or ""),
+                    "lcsc": str(part.get("lcsc") or ""),
+                    "side": side,
+                }
+            )
     return rows
 
 

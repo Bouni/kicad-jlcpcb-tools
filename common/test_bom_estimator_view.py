@@ -349,6 +349,22 @@ def test_build_affected_part_rows_sorts_and_combines_relationships():
     ]
 
 
+def test_a_panel_reference_on_both_sides_gets_a_row_for_each():
+    """Copies of one reference on both sides show on both, as the reason counts."""
+    decision = _decision(
+        top_refs=frozenset({"R1"}),
+        bottom_refs=frozenset({"R1"}),
+        smt_populated_side_count=2,
+    )
+
+    rows = build_affected_part_rows(decision, [{"reference": "R1", "lcsc": "C1"}])
+
+    assert [(row["reference"], row["side"]) for row in rows] == [
+        ("R1", "TOP"),
+        ("R1", "BOT"),
+    ]
+
+
 def test_calculate_part_bom_cost_uses_raw_component_price_only():
     """Per-part cost helper returns only direct component contribution."""
     part = {"lcsc": "C123", "exclude_from_bom": 0}
