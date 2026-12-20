@@ -136,7 +136,15 @@ def test_native_workflow_only_reads_legacy_database_during_recovery_boundaries(
     footprint.SetField("LCSC", "C100")
     footprint.AddVariant("A").SetFieldValue("LCSC", "C200")
     window_ui.supplier.fetch_iter.side_effect = lambda codes: iter(
-        (code, {"assembly_process": "SMT", "component_product_type": 0})
+        (
+            code,
+            {
+                "assembly_process": "SMT",
+                "component_product_type": 0,
+                "least_number": 5,
+                "loss_number": 0,
+            },
+        )
         for code in codes
     )
 
@@ -323,7 +331,15 @@ def test_supplier_completion_joins_captured_lcsc_without_native_snapshot_fanout(
         ui.board.parts[0].AddVariant("A").SetFieldValue("LCSC", "C900")
         ui.supplier.fetch_iter.return_value = iter(
             [
-                ("C1", {"assembly_process": "SMT", "component_product_type": 0}),
+                (
+                    "C1",
+                    {
+                        "assembly_process": "SMT",
+                        "component_product_type": 0,
+                        "least_number": 5,
+                        "loss_number": 0,
+                    },
+                ),
                 ("C1", {"assembly_process": "", "component_product_type": None}),
             ]
         )
@@ -402,7 +418,17 @@ def test_enrichment_completion_during_native_header_drag(
         drag, table = view._header_drag, view.GetTable()
         widths = tuple(view.GetColSize(col) for col in range(view.GetNumberCols()))
         ui.supplier.fetch_iter.return_value = iter(
-            [("C1", {"assembly_process": "SMT", "component_product_type": 2})]
+            [
+                (
+                    "C1",
+                    {
+                        "assembly_process": "SMT",
+                        "component_product_type": 2,
+                        "least_number": 5,
+                        "loss_number": 0,
+                    },
+                )
+            ]
         )
         _complete(ui)
         updated = c.model
@@ -556,6 +582,8 @@ def test_controller_publishes_numeric_prices_and_recomputes_after_variant_edits(
         assert price("B") == Decimal("0.010")
 
         focus(ui, "A", "pop")
+        ui.controller.toggle(("pop",))
+        assert price("A") == 0.0
         ui.controller.toggle(("pop",))
         assert price("A") == Decimal("0.0123420")
         focus(ui, "A", "bom")

@@ -350,7 +350,11 @@ def test_native_flag_edits_repaint_current_difference_styles_without_refresh(
 
             for variant in ("A", ""):
                 for field in ("bom", "pos", "pop"):
-                    click(variant, field, {field})
+                    # A DNP row adds nothing to its variant's BOM cost, so a
+                    # population difference is a price difference too.
+                    click(
+                        variant, field, {field, "price"} if field == "pop" else {field}
+                    )
                     click(variant, field, set())
 
             # KiCad stores DNP separately from BOM/POS attributes. Creating A's

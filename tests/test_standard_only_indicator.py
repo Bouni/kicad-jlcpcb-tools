@@ -308,3 +308,91 @@ def test_unknown_legacy_status_never_implies_economic_eligibility() -> None:
         model.set_enrichment_status("R1", status)
         assert model.GetValue(item, column) == "?"
         assert "Retrieving" not in model.get_assembly_tooltip(item)
+
+
+def test_order_note_joins_the_row_help() -> None:
+    """The JLC order line is the tooltip's last line."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1"))
+    item = model.ObjectToItem(model.data[0])
+    note = "JLC order for C1: 20 pcs (2 needed; minimum 20)"
+    model.set_assembly_metadata("R1", {"lcsc": "C1", "component_product_type": 0})
+
+    model.set_order_note("R1", "C1", note)
+
+    assert model.get_assembly_tooltip(item).splitlines()[-1] == note
+
+
+def test_order_note_hides_after_reassignment() -> None:
+    """A note for the old code never shows on a reassigned row."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1"))
+    item = model.ObjectToItem(model.data[0])
+    model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
+
+    model.set_lcsc("R1", "C2", "Basic", "50", "")
+
+    assert "JLC order" not in model.get_assembly_tooltip(item)
+
+
+def test_empty_order_note_clears_it() -> None:
+    """An empty note removes an earlier one."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1"))
+    item = model.ObjectToItem(model.data[0])
+    model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
+    model.set_order_note("R1", "C1", "")
+
+    assert "JLC order" not in model.get_assembly_tooltip(item)
+
+
+def test_order_note_hides_after_board_rebuild() -> None:
+    """A rebuild through ReplaceAll never shows or keeps an old note."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1"))
+    model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
+
+    model.ReplaceAll([(_row("R1", "C2"), {}, False)])
+    assert "JLC order" not in model.get_assembly_tooltip(
+        model.ObjectToItem(model.data[0])
+    )
+
+    model.ReplaceAll([(_row("R1", "C1"), {}, False)])
+    assert "JLC order" not in model.get_assembly_tooltip(
+        model.ObjectToItem(model.data[0])
+    )
+
+
+def test_order_note_check_rejects_a_mismatched_code() -> None:
+    """A note for another code is not shown, with no reset to hide it."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1", "C2"))
+    item = model.ObjectToItem(model.data[0])
+
+    model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
+
+    assert "JLC order" not in model.get_assembly_tooltip(item)
+
+
+def test_order_note_matches_a_differently_written_code() -> None:
+    """Whitespace and case in the note's code do not hide it."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1", "C1"))
+    item = model.ObjectToItem(model.data[0])
+
+    model.set_order_note("R1", " c1 ", "JLC order for C1: 20 pcs (2 needed)")
+
+    assert model.get_assembly_tooltip(item).endswith("(2 needed)")
+
+
+def test_removing_the_lcsc_number_drops_the_note() -> None:
+    """Clearing a row's LCSC leaves no note to return on reassignment."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.AddEntry(_row("R1"))
+    item = model.ObjectToItem(model.data[0])
+    model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
+
+    model.remove_lcsc_number(item)
+    model.data[0][model.columns["LCSC_COL"]] = "C1"
+
+    assert "JLC order" not in model.get_assembly_tooltip(item)

@@ -354,6 +354,7 @@ class VariantMainController:
                 self._details,
                 sides={part.reference: part.side.lower() for part in parts},
                 force_standard=self.dialog.bom_estimator_force_standard,
+                with_added_costs=True,
             )
             estimates[variant.name] = result
             by_reference = {row["reference"]: row for row in rows}
@@ -371,7 +372,7 @@ class VariantMainController:
                     if classification_known
                     else None,
                     stock=catalog.get("stock"),
-                    price=result.prices.get(part.reference),
+                    price=result.added_costs.get(part.reference),
                     price_label=result.price_labels.get(part.reference, ""),
                     # A known class stays visible while a refresh runs or after
                     # one fails, as the ordinary window's Std column does.
@@ -675,6 +676,8 @@ class VariantMainController:
                 lcsc,
                 metadata.get("assembly_process", ""),
                 metadata.get("component_product_type"),
+                least_number=metadata.get("least_number"),
+                loss_number=metadata.get("loss_number"),
             )
             self._queue_render()
         except Exception as error:

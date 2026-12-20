@@ -53,7 +53,7 @@ def test_facts_survive_a_new_instance(cache_module: Any, tmp_path: Path) -> None
     """A board opened again reads its facts without another lookup."""
     path = str(tmp_path / "global.db")
     first = cache_module.AssemblyMetadataCache(path)
-    first.merge(" c100 ", "SMT", 0)
+    first.merge(" c100 ", "SMT", 0, least_number=1, loss_number=0)
     assert first.get("C100") == ("SMT", 0)
     reopened = cache_module.AssemblyMetadataCache(path)
     assert reopened.get("c100") == ("SMT", 0)
@@ -93,7 +93,7 @@ def test_an_empty_result_keeps_saved_facts_and_their_age(
     """A failed refresh leaves aged facts aged, so the next session retries."""
     path = tmp_path / "global.db"
     cache = cache_module.AssemblyMetadataCache(str(path))
-    cache.merge("C1", "SMT", 0)
+    cache.merge("C1", "SMT", 0, least_number=1, loss_number=0)
     with closing(sqlite3.connect(path)) as con, con:
         con.execute("UPDATE lcsc_assembly_metadata SET fetched_at = 0")
     aged = cache_module.AssemblyMetadataCache(str(path))
@@ -106,13 +106,15 @@ def test_an_empty_result_keeps_saved_facts_and_their_age(
 def test_needs_fetch_follows_missing_facts_and_age(cache_module: Any) -> None:
     """Unknown, incomplete and month-old codes are fetched; fresh ones are not."""
     cache = cache_module.AssemblyMetadataCache(None)
-    cache.merge("C1", "SMT", 0)
+    cache.merge("C1", "SMT", 0, least_number=1, loss_number=0)
     cache.merge("C2", "SMT", None)
     cache.merge("C3", "", 2)
+    cache.merge("C4", "SMT", 0)
     fetched = cache._facts["C1"][2]
     assert cache.needs_fetch("C9")
     assert cache.needs_fetch("C2")
     assert cache.needs_fetch("C3")
+    assert cache.needs_fetch("C4")
     assert not cache.needs_fetch("C1", now=fetched + 30 * DAY_S - 1)
     assert cache.needs_fetch("C1", now=fetched + 30 * DAY_S)
     assert cache.needs_fetch("C1", now=fetched - 1)
@@ -139,10 +141,14 @@ def test_rows_that_cannot_be_read_are_skipped(
     cache_module.AssemblyMetadataCache(str(path)).merge("C1", "SMT", 0)
     with closing(sqlite3.connect(path)) as con, con:
         con.execute(
-            "INSERT INTO lcsc_assembly_metadata VALUES ('C2', 'SMT', 0, 'later')"
+            "INSERT INTO lcsc_assembly_metadata VALUES ('C2', 'SMT', 0, 'later', 1, 0)"
         )
-        con.execute("INSERT INTO lcsc_assembly_metadata VALUES ('', 'SMT', 0, 1.0)")
-        con.execute("INSERT INTO lcsc_assembly_metadata VALUES ('C3', 'SMT', 9, 1.0)")
+        con.execute(
+            "INSERT INTO lcsc_assembly_metadata VALUES ('', 'SMT', 0, 1.0, 1, 0)"
+        )
+        con.execute(
+            "INSERT INTO lcsc_assembly_metadata VALUES ('C3', 'SMT', 9, 1.0, 1, 0)"
+        )
     reopened = cache_module.AssemblyMetadataCache(str(path))
     assert reopened.get("C1") == ("SMT", 0)
     assert reopened.get("C2") == ("", None)
@@ -259,15 +265,19 @@ def test_a_partial_refresh_leaves_the_missing_fact_due(
 ) -> None:
     """A refresh lacking one fact keeps the saved one without vouching for it."""
     path = tmp_path / "global.db"
-    cache_module.AssemblyMetadataCache(str(path)).merge("C1", "SMT", 0)
+    cache_module.AssemblyMetadataCache(str(path)).merge(
+        "C1", "SMT", 0, least_number=1, loss_number=0
+    )
     with closing(sqlite3.connect(path)) as con, con:
         con.execute("UPDATE lcsc_assembly_metadata SET fetched_at = 0")
     aged = cache_module.AssemblyMetadataCache(str(path))
-    aged.merge("C1", "SMT", None)
+    aged.merge("C1", "SMT", None, least_number=1, loss_number=0)
     assert aged.get("C1") == ("SMT", 0)
     assert aged.needs_fetch("C1")
     assert cache_module.AssemblyMetadataCache(str(path)).needs_fetch("C1")
     aged.merge("C1", "THT", 2)
+    assert aged.needs_fetch("C1")
+    aged.merge("C1", "THT", 2, least_number=1, loss_number=0)
     assert not aged.needs_fetch("C1")
     assert not cache_module.AssemblyMetadataCache(str(path)).needs_fetch("C1")
 
@@ -286,3 +296,238 @@ def test_a_held_lock_delays_a_write_by_well_under_a_second(
         other.execute("ROLLBACK")
     assert cache.get("C1") == ("SMT", 0)
     assert elapsed < 1.0
+
+
+def _columns(path: Path) -> list[str]:
+    with closing(sqlite3.connect(path)) as con:
+        return [
+            row[1] for row in con.execute("PRAGMA table_info(lcsc_assembly_metadata)")
+        ]
+
+
+def _fetched_at(path: Path, code: str) -> float:
+    with closing(sqlite3.connect(path)) as con:
+        return con.execute(
+            "SELECT fetched_at FROM lcsc_assembly_metadata WHERE lcsc = ?", (code,)
+        ).fetchone()[0]
+
+
+def test_old_table_gains_quantity_columns_and_its_rows_become_due(
+    cache_module: Any, tmp_path: Path
+) -> None:
+    """A four-column table from an older build is widened, not replaced."""
+    path = tmp_path / "global.db"
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute(
+            "CREATE TABLE lcsc_assembly_metadata ("
+            "lcsc TEXT PRIMARY KEY, "
+            "assembly_process TEXT NOT NULL DEFAULT '', "
+            "component_product_type INTEGER, "
+            "fetched_at REAL NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO lcsc_assembly_metadata VALUES ('C1', 'SMT', 0, ?)",
+            (time.time(),),
+        )
+    cache = cache_module.AssemblyMetadataCache(str(path))
+    columns = _columns(path)
+    assert "least_number" in columns
+    assert "loss_number" in columns
+    assert cache.get("C1") == ("SMT", 0)
+    assert cache.quantity_rules("C1") == (None, None)
+    assert cache.needs_fetch("C1")
+
+
+def test_zero_rules_survive_a_partial_result_and_a_reopen(
+    cache_module: Any, tmp_path: Path
+) -> None:
+    """Zero attrition is a fetched value, not an unset one."""
+    path = str(tmp_path / "global.db")
+    cache = cache_module.AssemblyMetadataCache(path)
+    cache.merge("C1", "SMT", 0, least_number=20, loss_number=0)
+    assert cache.quantity_rules("C1") == (20, 0)
+    reopened = cache_module.AssemblyMetadataCache(path)
+    assert reopened.quantity_rules("C1") == (20, 0)
+    assert not reopened.needs_fetch("C1")
+    reopened.merge("C1", "SMT", 0)
+    assert reopened.quantity_rules("C1") == (20, 0)
+    assert cache_module.AssemblyMetadataCache(path).quantity_rules("C1") == (20, 0)
+
+
+def test_fetched_at_moves_only_with_all_four_facts(
+    cache_module: Any, tmp_path: Path
+) -> None:
+    """A result lacking the rules does not vouch for the row's age."""
+    path = tmp_path / "global.db"
+    cache = cache_module.AssemblyMetadataCache(str(path))
+    cache.merge("C1", "SMT", 0, least_number=5, loss_number=1)
+    old = time.time() - 31 * DAY_S
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("UPDATE lcsc_assembly_metadata SET fetched_at = ?", (old,))
+    reopened = cache_module.AssemblyMetadataCache(str(path))
+    assert reopened.needs_fetch("C1")
+    reopened.merge("C1", "SMT", 0)
+    assert _fetched_at(path, "C1") == old
+    assert reopened.needs_fetch("C1")
+    reopened.merge("C1", "SMT", 0, least_number=5, loss_number=1)
+    assert _fetched_at(path, "C1") > old
+    assert not reopened.needs_fetch("C1")
+    assert not cache_module.AssemblyMetadataCache(str(path)).needs_fetch("C1")
+
+
+def test_rules_without_a_class_are_saved_but_stay_due(
+    cache_module: Any, tmp_path: Path
+) -> None:
+    """Rules alone are worth keeping, but the missing class still forces a fetch."""
+    path = str(tmp_path / "global.db")
+    cache = cache_module.AssemblyMetadataCache(path)
+    cache.merge("C1", "", None, least_number=20, loss_number=10)
+    assert cache.quantity_rules("C1") == (20, 10)
+    assert cache.needs_fetch("C1")
+    reopened = cache_module.AssemblyMetadataCache(path)
+    assert reopened.quantity_rules("C1") == (20, 10)
+    assert reopened.needs_fetch("C1")
+
+
+@pytest.mark.parametrize("invalid", [True, "10", -1, None, 2**63])
+def test_invalid_rules_are_treated_as_unknown(
+    cache_module: Any, tmp_path: Path, invalid: Any
+) -> None:
+    """Only a non-negative int that is not a bool counts as a rule."""
+    path = str(tmp_path / "global.db")
+    cache = cache_module.AssemblyMetadataCache(path)
+    cache.merge("C1", "SMT", 0, least_number=1, loss_number=0)
+    assert cache.quantity_rules("C1") == (1, 0)
+    cache.merge("C1", "SMT", 0, least_number=1, loss_number=invalid)
+    assert cache.quantity_rules("C1") == (1, 0)
+    assert cache_module.AssemblyMetadataCache(path).quantity_rules("C1") == (1, 0)
+    cache.merge("C2", "SMT", 0, least_number=1, loss_number=invalid)
+    assert cache.quantity_rules("C2") == (1, None)
+    assert cache.needs_fetch("C2")
+    assert cache_module.AssemblyMetadataCache(path).quantity_rules("C2") == (1, None)
+
+
+def test_an_older_builds_upsert_still_works_on_the_wider_table(
+    cache_module: Any, tmp_path: Path
+) -> None:
+    """An older plugin build writes by column name and leaves the rules alone."""
+    old_upsert = (
+        "INSERT INTO lcsc_assembly_metadata "
+        "(lcsc, assembly_process, component_product_type, fetched_at) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT(lcsc) DO UPDATE SET "
+        "assembly_process = CASE WHEN excluded.assembly_process != '' "
+        "THEN excluded.assembly_process ELSE lcsc_assembly_metadata.assembly_process END, "
+        "component_product_type = COALESCE("
+        "excluded.component_product_type, lcsc_assembly_metadata.component_product_type), "
+        "fetched_at = CASE WHEN excluded.assembly_process != '' "
+        "AND excluded.component_product_type IS NOT NULL "
+        "THEN excluded.fetched_at ELSE lcsc_assembly_metadata.fetched_at END"
+    )
+    path = tmp_path / "global.db"
+    cache_module.AssemblyMetadataCache(str(path)).merge(
+        "C1", "SMT", 0, least_number=20, loss_number=0
+    )
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute(old_upsert, ("C1", "THT", 2, time.time()))
+    reopened = cache_module.AssemblyMetadataCache(str(path))
+    assert reopened.get("C1") == ("THT", 2)
+    assert reopened.quantity_rules("C1") == (20, 0)
+
+
+@pytest.mark.parametrize("rule", ["least_number", "loss_number"])
+def test_one_rule_alone_does_not_renew_the_row(
+    cache_module: Any, tmp_path: Path, rule: str
+) -> None:
+    """Only a result carrying every fact vouches for the row's age."""
+    path = tmp_path / "global.db"
+    cache_module.AssemblyMetadataCache(str(path)).merge(
+        "C1", "SMT", 0, least_number=5, loss_number=1
+    )
+    old = time.time() - 31 * DAY_S
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("UPDATE lcsc_assembly_metadata SET fetched_at = ?", (old,))
+    reopened = cache_module.AssemblyMetadataCache(str(path))
+    reopened.merge("C1", "SMT", 0, **{rule: 7})
+    assert _fetched_at(path, "C1") == old
+    assert reopened.needs_fetch("C1")
+    assert cache_module.AssemblyMetadataCache(str(path)).needs_fetch("C1")
+
+
+@pytest.mark.parametrize("rule", ["least_number", "loss_number"])
+def test_a_missing_rule_keeps_a_new_row_due(
+    cache_module: Any, tmp_path: Path, rule: str
+) -> None:
+    """A row missing either rule is fetched again, whichever one it lacks."""
+    cache = cache_module.AssemblyMetadataCache(str(tmp_path / "global.db"))
+    cache.merge("C1", "SMT", 0, **{rule: 3})
+    assert cache.needs_fetch("C1")
+
+
+def _old_table(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute(
+            "CREATE TABLE lcsc_assembly_metadata ("
+            "lcsc TEXT PRIMARY KEY, "
+            "assembly_process TEXT NOT NULL DEFAULT '', "
+            "component_product_type INTEGER, "
+            "fetched_at REAL NOT NULL)"
+        )
+        con.execute(
+            "INSERT INTO lcsc_assembly_metadata VALUES ('C1', 'SMT', 0, ?)",
+            (time.time(),),
+        )
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="file permissions do not stop root or apply on Windows",
+)
+def test_a_read_only_old_table_still_serves_its_facts(
+    cache_module: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A table that cannot be widened is read as it is, with one warning."""
+    path = tmp_path / "global.db"
+    _old_table(path)
+    path.chmod(0o444)
+    try:
+        with caplog.at_level(logging.WARNING):
+            cache = cache_module.AssemblyMetadataCache(str(path))
+    finally:
+        path.chmod(0o644)
+    assert cache.get("C1") == ("SMT", 0)
+    assert cache.quantity_rules("C1") == (None, None)
+    assert cache.needs_fetch("C1")
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_an_old_table_locked_at_open_still_serves_its_facts(
+    cache_module: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Another window holding the database at open does not hide saved facts."""
+    monkeypatch.setattr(cache_module, "BUSY_TIMEOUT_S", 0.01)
+    path = tmp_path / "global.db"
+    _old_table(path)
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with caplog.at_level(logging.WARNING):
+            cache = cache_module.AssemblyMetadataCache(str(path))
+        other.execute("ROLLBACK")
+    assert cache.get("C1") == ("SMT", 0)
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_a_window_that_widened_the_table_first_is_not_an_error(
+    cache_module: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two windows upgrading together: the loser's duplicate ALTER is ignored."""
+    path = tmp_path / "global.db"
+    _old_table(path)
+    # Every check sees the old columns, as when both windows checked first.
+    monkeypatch.setattr(cache_module, "_columns", lambda _con: set())
+    with closing(sqlite3.connect(path)) as con, con:
+        cache_module._widen_table(con)
+        cache_module._widen_table(con)
+    assert {"least_number", "loss_number"} <= set(_columns(path))

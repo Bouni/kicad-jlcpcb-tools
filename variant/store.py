@@ -212,6 +212,9 @@ class VariantStore:
             assembly_process, component_product_type = self._assembly_metadata.get(
                 part.lcsc
             )
+            least_number, loss_number = self._assembly_metadata.quantity_rules(
+                part.lcsc
+            )
             rows.append(
                 {
                     "reference": part.reference,
@@ -224,6 +227,8 @@ class VariantStore:
                     "has_tht": part.has_tht,
                     "assembly_process": assembly_process,
                     "component_product_type": component_product_type,
+                    "least_number": least_number,
+                    "loss_number": loss_number,
                     "exclude_from_bom": not part.bom,
                     "exclude_from_pos": not part.pos,
                     "is_dnp": not part.pop,
@@ -244,9 +249,18 @@ class VariantStore:
         lcsc: str,
         assembly_process: Optional[str],
         component_product_type: Optional[int],
+        *,
+        least_number: Optional[int] = None,
+        loss_number: Optional[int] = None,
     ) -> None:
         """Merge supplier facts by the requested identifier, independent of edits."""
-        self._assembly_metadata.merge(lcsc, assembly_process, component_product_type)
+        self._assembly_metadata.merge(
+            lcsc,
+            assembly_process,
+            component_product_type,
+            least_number=least_number,
+            loss_number=loss_number,
+        )
 
     def _preferences(self) -> dict[str, Any]:
         """Read the current board's UI choices from the existing settings document."""

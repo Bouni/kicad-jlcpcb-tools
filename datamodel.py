@@ -133,6 +133,7 @@ class PartListDataModel(_StockDataModel):
         )
         self.standard_only_refs: set[str] = set()
         self._assembly_metadata: dict[str, _AssemblyMetadata] = {}
+        self._order_notes: dict[str, tuple[str, str]] = {}
         self.stock_concern_refs: set[str] = set()
 
         self.bom_pos_icons = [
@@ -236,6 +237,11 @@ class PartListDataModel(_StockDataModel):
             lines.append("Retrieving assembly information.")
         elif metadata.classification is None or not metadata.process:
             lines.append("Some assembly information is unavailable.")
+        note = self._order_notes.get(
+            str(self.ItemToObject(item)[self.columns["REF_COL"]] or "")
+        )
+        if note is not None and note[0] == metadata.lcsc:
+            lines.append(note[1])
         return "\n".join(lines)
 
     def _assembly_indicator(self, row: list[Any]) -> str:
@@ -502,6 +508,7 @@ class PartListDataModel(_StockDataModel):
         marked = self.standard_only_refs | self.stock_concern_refs
         self.standard_only_refs.clear()
         self._assembly_metadata.clear()
+        self._order_notes.clear()
         self.stock_concern_refs.clear()
         return marked
 
@@ -558,6 +565,7 @@ class PartListDataModel(_StockDataModel):
         item[self.columns["PRICE_COL"]] = ""
         self.standard_only_refs.discard(ref)
         self._assembly_metadata.pop(ref, None)
+        self._order_notes.pop(ref, None)
         self.ItemChanged(self.ObjectToItem(item))
 
     def set_catalog_details(
@@ -596,6 +604,13 @@ class PartListDataModel(_StockDataModel):
         item[self.columns["PRICE_COL"]] = price_label
         self.ItemChanged(self.ObjectToItem(item))
 
+    def set_order_note(self, reference: str, lcsc: str, note: str) -> None:
+        """Keep the JLC order line for a row; an empty note clears it."""
+        if note:
+            self._order_notes[reference] = (normalize_lcsc(lcsc), note)
+        else:
+            self._order_notes.pop(reference, None)
+
     def set_enrichment_status(self, ref: str, status: str) -> None:
         """Retain hidden status text and update loading without erasing metadata."""
         if (index := self.find_index(ref)) is None:
@@ -613,6 +628,7 @@ class PartListDataModel(_StockDataModel):
         obj = self.ItemToObject(item)
         self.standard_only_refs.discard(str(obj[self.columns["REF_COL"]] or ""))
         self._assembly_metadata.pop(str(obj[self.columns["REF_COL"]] or ""), None)
+        self._order_notes.pop(str(obj[self.columns["REF_COL"]] or ""), None)
         obj[self.columns["LCSC_COL"]] = ""
         obj[self.columns["TYPE_COL"]] = ""
         obj[self.columns["STOCK_COL"]] = ""

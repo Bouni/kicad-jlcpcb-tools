@@ -39,9 +39,24 @@ def workflow(
         jobs: list[Callable[[], None]] = []
         delivery: list[Callable[[], None]] = []
         metadata = {
-            "C100": {"component_product_type": 2, "assembly_process": "SMT"},
-            "C200": {"component_product_type": 0, "assembly_process": "SMT"},
-            "C300": {"component_product_type": 2, "assembly_process": "SMT"},
+            "C100": {
+                "component_product_type": 2,
+                "assembly_process": "SMT",
+                "least_number": 5,
+                "loss_number": 0,
+            },
+            "C200": {
+                "component_product_type": 0,
+                "assembly_process": "SMT",
+                "least_number": 5,
+                "loss_number": 0,
+            },
+            "C300": {
+                "component_product_type": 2,
+                "assembly_process": "SMT",
+                "least_number": 5,
+                "loss_number": 0,
+            },
         }
 
         def thread(
@@ -219,7 +234,7 @@ def test_completed_cache_repopulates_without_retrieval(
 ) -> None:
     """A complete stored classification supplies Std before estimator completion."""
     window = workflow.window
-    window.store.set_assembly_metadata("R1", "THT", 1, expected_lcsc="C100")
+    window.store.cache_lcsc_metadata("C100", "THT", 1, least_number=5, loss_number=0)
     window.populate_footprint_list()
     assert cell(workflow) == "—"
     assert "Economic Only" in tooltip(workflow)
@@ -278,6 +293,26 @@ def test_supplier_result_reads_each_native_recipient_once(
 
     assert sum(read.call_count for read in field_reads) == count
     assert all(cell(workflow, f"R{index}") == "✓" for index in range(1, count + 1))
+
+
+def test_supplier_rules_reach_the_store_rows(workflow: SimpleNamespace) -> None:
+    """The minimum and attrition counts of a supplier result reach the part rows."""
+    window = workflow.window
+    window.populate_footprint_list()
+
+    window._apply_assembly_metadata(
+        "C100",
+        {
+            "assembly_process": "SMT",
+            "component_product_type": 2,
+            "least_number": 20,
+            "loss_number": 10,
+        },
+    )
+
+    part = window.store.get_part("R1")
+    assert part["least_number"] == 20
+    assert part["loss_number"] == 10
 
 
 def test_late_supplier_result_is_cached_by_code_without_changing_current_assignment(
@@ -382,3 +417,13 @@ def test_partial_supplier_failure_clears_pending_metadata_and_hover(
     controller.refresh.assert_called_once()
     assert window.store.get_part("R1")["component_product_type"] == 2
     assert not window.assembly_lookup.pending
+
+
+def test_bom_estimator_receives_the_order_note_setter(
+    workflow: SimpleNamespace,
+) -> None:
+    """The window hands the estimator the model's hover-note setter."""
+    kwargs = workflow.main.BomEstimatorController.call_args.kwargs
+    assert (
+        kwargs["set_order_note"] == workflow.window.partlist_data_model.set_order_note
+    )

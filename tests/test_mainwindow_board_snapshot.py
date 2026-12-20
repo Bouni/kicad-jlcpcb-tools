@@ -213,6 +213,7 @@ def _refreshing_window(make_window: Callable[..., Any]) -> Any:
         set_standard_only_refs=MagicMock(),
         set_summary_text=MagicMock(),
         set_details_button_label=MagicMock(),
+        set_order_note=MagicMock(),
     )
     return window
 

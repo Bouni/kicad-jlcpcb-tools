@@ -76,6 +76,7 @@ def catalog_window(
             set_standard_only_refs=window.partlist_data_model.set_standard_only_refs,
             set_summary_text=window.catalog_summaries.append,
             set_details_button_label=lambda _label: None,
+            set_order_note=lambda *_: None,
         )
         window.recompute_bom_estimate = types.MethodType(
             workflow.mainwindow.JLCPCBTools.recompute_bom_estimate, window

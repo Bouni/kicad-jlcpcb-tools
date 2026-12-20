@@ -11,7 +11,12 @@ from .native_wx_support import wait_until
 
 __all__ = ["window_ui"]
 pytestmark = pytest.mark.native_wx
-STANDARD_METADATA = {"assembly_process": "SMT", "component_product_type": 2}
+STANDARD_METADATA = {
+    "assembly_process": "SMT",
+    "component_product_type": 2,
+    "least_number": 5,
+    "loss_number": 0,
+}
 
 
 def _standard_cell(

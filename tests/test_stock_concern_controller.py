@@ -89,6 +89,9 @@ class Store:
         lcsc: str,
         assembly_process: Optional[str],
         component_product_type: object,
+        *,
+        least_number: object = None,
+        loss_number: object = None,
     ) -> None:
         """Keep supplier responses keyed by code even if assignments have changed."""
         code = lcsc.strip().upper()
@@ -100,6 +103,10 @@ class Store:
         classification = classify_component_product_type(component_product_type)
         if classification is not None:
             metadata["component_product_type"] = int(classification)
+        if least_number is not None:
+            metadata["least_number"] = least_number
+        if loss_number is not None:
+            metadata["loss_number"] = loss_number
 
     def read_all(self) -> list[dict[str, Any]]:
         """Join fixture metadata to live component assignments and assembly flags."""
@@ -127,6 +134,8 @@ class Store:
             "stock": None,
             "assembly_process": metadata.get("assembly_process", ""),
             "component_product_type": metadata.get("component_product_type"),
+            "least_number": metadata.get("least_number"),
+            "loss_number": metadata.get("loss_number"),
             "exclude_from_bom": bool(footprint.GetAttributes() & (1 << 3)),
             "exclude_from_pos": bool(footprint.GetAttributes() & (1 << 2)),
             "is_dnp": footprint.IsDNP(),

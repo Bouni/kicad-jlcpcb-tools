@@ -43,6 +43,7 @@ def test_ordinary_callbacks_disable_stale_board_view(
         set_standard_only_refs=MagicMock(),
         set_summary_text=MagicMock(),
         set_details_button_label=MagicMock(),
+        set_order_note=MagicMock(),
     )
     window.bom_estimator_decision = None
     window._why_standard_dialog = MagicMock()

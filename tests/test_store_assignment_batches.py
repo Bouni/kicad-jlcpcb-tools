@@ -56,3 +56,21 @@ def test_supplier_result_before_assignment_is_shared_only_with_matching_code(
     reopened = make_store(store_module, tmp_path, store.parent.board)
     assert reopened.get_part("R1")["component_product_type"] is None
     assert reopened.get_assembly_enrichment_targets() == {"C100": ["R1"]}
+
+
+def test_quantity_rules_follow_the_current_code(
+    tmp_path: Path, store_module: ModuleType
+) -> None:
+    """The minimum and attrition counts belong to the code, not the reference."""
+    board = Board(Footprint("R1"), Footprint("R2"), Footprint("R3", "C300"))
+    store = make_store(store_module, tmp_path, board)
+
+    store.cache_lcsc_metadata("C100", "SMT", 0, least_number=20, loss_number=10)
+
+    for ref in ("R1", "R2"):
+        part = store.get_part(ref)
+        assert part["least_number"] == 20
+        assert part["loss_number"] == 10
+    other = store.get_part("R3")
+    assert other["least_number"] is None
+    assert other["loss_number"] is None
