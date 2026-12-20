@@ -291,7 +291,7 @@ def test_the_scan_finds_imports_by_name(source: str, count: int) -> None:
 def test_the_scan_covers_the_plugins_runtime() -> None:
     """The scan reads plugin code, the SWIG backend included, not tests or tooling."""
     modules = {relative for relative, _path in _runtime_modules()}
-    assert {"mainwindow.py", "fabrication.py", "variant/native.py"} <= modules
+    assert {"mainwindow.py", "fabrication.py", "variant/controller.py"} <= modules
     assert {"kicad_backend/records.py", "kicad_backend/swig/read.py"} <= modules
     assert "app/session.py" in modules
     assert not any(

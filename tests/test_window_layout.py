@@ -575,27 +575,26 @@ def test_a_kicad_with_no_dialect_is_refused_before_the_window_opens() -> None:
         mainwindow.JLCPCBTools.__init__(window, None, provider)
 
 
-def test_the_window_checks_its_board_and_writes_through_the_plugins_commit(
+def test_the_window_shares_its_lock_and_hands_its_backend_the_plugins_commit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The backend and session share one board lock, and writes go through KiCad's wrapper.
+    """The backend and session share one board lock, and the backend gets KiCad's wrapper.
 
-    The window's guard refuses a board that gained variants, and that
-    reason stays, whatever the editor holds afterwards.
+    That the wrapper is open while a footprint is written is checked by
+    test_variant_controller's action-boundary test, on a board that can be
+    written. The window's guard refuses a board that gained variants, and
+    that reason stays, whatever the editor holds afterwards.
     """
-    calls: list[str] = []
 
     def commit(write: Callable[[], None]) -> None:
-        calls.append("wrapper")
         write()
 
     window = _open_main(monkeypatch, {}, commit=commit)
     window.session.check_board()
-    window.backend.legacy_variant_edit(lambda: calls.append("write"), lambda: True)
     board = window.pcbnew.GetBoard()
     board.GetVariantNamesForUI.return_value = ["Default", "A"]
 
-    assert calls == ["wrapper", "write"]
+    assert window.backend._commit is commit
     assert window.backend.lock is window.session.lock
     with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
         window.session.check_board()
@@ -606,8 +605,7 @@ def test_the_window_checks_its_board_and_writes_through_the_plugins_commit(
     with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
         window._legacy_board()
     with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
-        window.backend.legacy_variant_edit(lambda: calls.append("write"), lambda: True)
-    assert calls == ["wrapper", "write"]
+        window.backend.apply("assign", [])
 
 
 def test_the_window_refuses_a_board_it_was_not_opened_for(

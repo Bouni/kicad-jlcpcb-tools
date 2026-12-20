@@ -97,17 +97,17 @@ def test_a_lock_tripped_elsewhere_stops_reads_and_edits(
     """
     session = app.session(app.fake.component("R1"))
     (r1,) = session.read_board().components
-    session.lock.trip(app.api.BOARD_UNRESTORED)
+    session.lock.trip(app.api.EDIT_RECOVERY_FAILED)
     session.backend.info = lambda: pytest.fail("the board was looked at")
 
     with pytest.raises(app.api.BoardChanged) as raised:
         session.read_board()
-    assert str(raised.value) == app.api.BOARD_UNRESTORED
+    assert str(raised.value) == app.api.EDIT_RECOVERY_FAILED
     assert not session.apply(
         "toggle", [_edit(app, r1, flags=(("exclude_from_bom", True),))]
     )
     (notice,) = session.notices
-    assert notice.blocking and notice.text == app.api.BOARD_UNRESTORED
+    assert notice.blocking and notice.text == app.api.EDIT_RECOVERY_FAILED
     assert session.backend.applied == []
 
 

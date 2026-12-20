@@ -31,7 +31,7 @@ def _rows(
         return rows
     board = SavedNativeBoard(tmp_path)
     board.parts[0].fields = {"Reference": "R1", "Value": "10k", **fields}
-    _, session, store, _, _ = _native_session(tmp_path, board)
+    _, session, store, _ = _native_session(tmp_path, board)
     return store.assembly_rows(session.snapshot, "")
 
 

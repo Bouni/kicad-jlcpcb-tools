@@ -1,27 +1,74 @@
-"""Coordinate native variant edits and coherent in-memory assembly views."""
+"""The variant matrix's session: its view of the board, its edits, its output variant.
+
+``PluginSession.open_variants`` opens it for the window that shows the
+matrix. It reads and writes the board through the plugin's session, so the board lock
+refuses a board for both, and interprets the board as ``variant.assembly``
+does. Its edits are written as one batch, as one undo step.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Protocol
 
-from .assembly import (
+from ..kicad_backend.edits import stale_target
+from ..variant.assembly import (
     BoardVariantSnapshot,
     StaleVariantTarget,
     VariantTarget,
     assembly_snapshot,
+    component_edit,
 )
 
 if TYPE_CHECKING:
-    from ..app.session import PluginSession
-    from .assembly import VariantEdit
-    from .native import VariantNativeAdapter
-    from .store import VariantStore
+    from ..kicad_backend import BoardSnapshot, ComponentEdit, ComponentRecord
+    from ..variant.assembly import VariantEdit
+    from .session import PluginSession
+
+# What a matrix write does when its caller names nothing else: a cell edit.
+EDIT_LABEL = "edit design variants"
+
+
+class VariantCache(Protocol):
+    """The project's variant store, as the session uses it.
+
+    ``board_id`` names the board's lifetime in the store; an edit made in
+    another refuses to apply.
+    """
+
+    board_id: str
+
+    def ensure_current_board(self) -> None:
+        """Raise BoardChanged unless the editor still has the store's board."""
+        ...
+
+    def get_output_variant(self) -> Optional[str]:  # noqa: UP045
+        """Return the variant last chosen for output, if one was."""
+        ...
+
+    def set_output_variant(self, variant_name: str) -> None:
+        """Remember the variant chosen for output."""
+        ...
+
+
+def _component(board: BoardSnapshot, target: VariantTarget) -> ComponentRecord:
+    """Return the footprint a target names, refusing one that is gone or lacks its variant."""
+    try:
+        component = board.get(target.component_id)
+    except KeyError:
+        raise StaleVariantTarget("The target component no longer exists") from None
+    if target.variant_name not in component.states:
+        raise StaleVariantTarget(f"Variant is unavailable: {target.variant_name}")
+    return component
 
 
 class VariantSessionError(RuntimeError):
     """An operation no longer has a valid, unambiguous native target."""
+
+
+class ReadAfterWriteFailed(VariantSessionError):
+    """A write is on the board, but the board could not be read back to show it."""
 
 
 @dataclass(frozen=True)
@@ -35,21 +82,15 @@ class AssignmentSession:
 class VariantSession:
     """Own one board lifetime, coherent projection and independent output target.
 
-    The board is read through the window's ``PluginSession``, which checks
-    it first: whether the board may be trusted at all is the board lock's,
-    shared with the window. ``reliable`` says only whether the matrix's last
-    read and projection are coherent, which ``refresh`` restores. Edits are
-    written through ``adapter``.
+    The board is read and written through the window's ``PluginSession``,
+    which checks it first: whether the board may be trusted at all is the
+    board lock's, shared with the window. ``reliable`` says only whether the
+    matrix's last read and projection are coherent, which ``refresh``
+    restores.
     """
 
-    def __init__(
-        self,
-        session: PluginSession,
-        cache: VariantStore,
-        adapter: VariantNativeAdapter,
-    ) -> None:
+    def __init__(self, session: PluginSession, cache: VariantCache) -> None:
         self.board_session = session
-        self.adapter = adapter
         self.lock = session.lock
         self.cache = cache
         self.snapshot: BoardVariantSnapshot
@@ -91,16 +132,9 @@ class VariantSession:
         KiCad resolves a field for a variant.
         """
         board = self.board_session.read_board()
-        keys = {component.key for component in board.components}
         result = []
         for target in targets:
-            if target.component_id not in keys:
-                raise StaleVariantTarget("The target component no longer exists")
-            state = board.get(target.component_id).states.get(target.variant_name)
-            if state is None:
-                raise StaleVariantTarget(
-                    f"Variant is unavailable: {target.variant_name}"
-                )
+            state = _component(board, target).states[target.variant_name]
             result.append(
                 tuple((name, record.text) for name, record in state.fields.items())
             )
@@ -139,35 +173,87 @@ class VariantSession:
                 "Variant data is unavailable. Refresh before editing or generating."
             )
 
-    def edits_needed(self, edits: Sequence[VariantEdit]) -> bool:
-        """Validate a read-only edit batch before opening a native undo action."""
-        self.require_editable()
-        try:
-            return self.adapter.edits_needed(tuple(edits), self.read)
-        except Exception:
-            # Even validation can discover an unreadable or changed board.
-            # Recover the projection exactly as a rejected apply would.
-            try:
-                self.refresh()
-            except Exception:
-                self.reliable = False
-            raise
+    def _targets(
+        self, board: BoardSnapshot, edits: Sequence[VariantEdit]
+    ) -> list[ComponentRecord]:
+        """Return each edit's footprint in ``board``, refusing an edit gone stale.
 
-    def apply(self, edits: Sequence[VariantEdit]) -> BoardVariantSnapshot:
-        """Apply native edits first and recover projection failures by rereading."""
+        An edit made for another board, or for a footprint or a variant the
+        board no longer has, is stale. So is one whose target the matrix now
+        reads at another revision: the footprint, the variant, the
+        footprint's placement or its pads changed since. A board the matrix
+        cannot show, as one whose footprints share a UUID or a reference, is
+        refused.
+        """
+        shown = assembly_snapshot(board, self.cache.board_id)
+        result = []
+        for edit in edits:
+            target = edit.target
+            if (target.board_id, target.board_token) != (
+                self.cache.board_id,
+                board.info.board_token,
+            ):
+                raise StaleVariantTarget(
+                    "The edit belongs to a different board lifetime"
+                )
+            component = _component(board, target)
+            if (
+                shown.get(target.component_id, target.variant_name).source_revision
+                != target.source_revision
+            ):
+                raise stale_target(component.reference)
+            result.append(component)
+        return result
+
+    def _component_edits(self, edits: Sequence[VariantEdit]) -> list[ComponentEdit]:
+        """Turn matrix edits into the backend's, from the board as it now reads."""
+        board = self.board_session.read_board()
+        return [
+            component_edit(component, edit)
+            for component, edit in zip(self._targets(board, edits), edits)
+        ]
+
+    def apply(
+        self, edits: Sequence[VariantEdit], label: str = EDIT_LABEL
+    ) -> BoardVariantSnapshot:
+        """Write the edits as one undo step, then show the board as it reads after it.
+
+        ``label`` says what the batch does, in the words the user chose it by.
+        A batch that changes nothing is not written. Every target is checked
+        against the board as it reads before the write, and again inside the
+        undo step before the first setter. Each edit quotes the revision the
+        backend read, so the backend refuses one whose footprint changes
+        after that. Whatever stops it is raised, in the backend's words; the
+        matrix is read again first, so it shows the board as it is. A board that can't be read back once the
+        batch is written raises ReadAfterWriteFailed, and editing waits for
+        the next good read.
+        """
         self.require_editable()
+
+        def check(board: BoardSnapshot) -> None:
+            self._targets(board, edits)
+
         try:
-            snapshot = self.adapter.apply_edits(tuple(edits), self.read)
+            board = self.board_session.write(
+                label, self._component_edits(edits), check=check
+            )
         except Exception:
-            # Compensation belongs to the adapter. A reread establishes whether
-            # recovery succeeded; never replay a cached assignment to the board.
+            # The backend has put back whatever it wrote; reading again
+            # shows whether it could, and never replays an edit.
             try:
                 self.refresh()
             except Exception:
                 self.reliable = False
             raise
-        self.snapshot = snapshot
-        return snapshot
+        try:
+            self.snapshot = assembly_snapshot(board, self.cache.board_id)
+        except Exception as error:
+            self.reliable = False
+            raise ReadAfterWriteFailed(
+                f"The change was written, but the board could not be read back: "
+                f"{error}. Refresh before editing again."
+            ) from error
+        return self.snapshot
 
     def begin_assignment(self, targets: Sequence[VariantTarget]) -> AssignmentSession:
         """Capture an explicit one-variant batch independently of grid focus."""

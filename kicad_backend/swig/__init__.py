@@ -70,13 +70,20 @@ class SwigBackend:
             self.lock.check()
             return edits_needed(self._board(), self._dialect, edits)
 
-    def apply(self, label: str, edits: Sequence[ComponentEdit]) -> BoardSnapshot:
+    def apply(
+        self,
+        label: str,
+        edits: Sequence[ComponentEdit],
+        check: Optional[Callable[[BoardSnapshot], None]] = None,  # noqa: UP045
+    ) -> BoardSnapshot:
         """Write a batch inside KiCad's action wrapper, then read the board again.
 
         The whole batch is checked against the board before KiCad opens an
         undo step, so a batch the board refuses, or one that changes
-        nothing, opens none. Inside the step the footprints are checked
-        again, since one can change in between. A read that fails once the
+        nothing, opens none. Inside the step the lock is asked again, the
+        caller's ``check`` sees the board as it reads there, and the
+        footprints are checked again, all before the first setter, since
+        any of them can change in between. A read that fails once the
         step is kept, even because the editor no longer has the board or has
         another one, raises BoardUnread. That, a write that cannot be
         undone, or any board refusal trips the lock, so no later edit is
@@ -91,7 +98,10 @@ class SwigBackend:
 
             def write() -> None:
                 with self.lock.watch():
-                    apply_edits(self._board(), self._dialect, edits)
+                    self.lock.check()
+                    if check is not None:
+                        check(self.snapshot())
+                    apply_edits(self._board(), self._dialect, self._pcbnew, edits)
 
             if self._commit is None:
                 write()
@@ -109,20 +119,3 @@ class SwigBackend:
             except Exception as error:
                 _LOGGER.warning("Unable to redraw the PCB after %s: %s", label, error)
             return snapshot
-
-    def legacy_variant_edit(
-        self, apply: Callable[[], None], needed: Callable[[], bool]
-    ) -> None:
-        """Run a design-variant edit inside KiCad's action wrapper when it changes anything.
-
-        Transitional: variant edits still go through the variant adapter, and
-        reach the wrapper here until they move behind ``apply``. Like
-        ``apply``, it refuses once the board's lock is tripped, and trips it
-        when the wrapper refuses the board.
-        """
-        with self.lock.watch():
-            self.lock.check()
-            if self._commit is None or not needed():
-                apply()
-            else:
-                self._commit(apply)

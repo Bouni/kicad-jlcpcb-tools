@@ -18,6 +18,7 @@ class KiCad7(Dialect):
     major = 7
     builtin_fields = ("Reference", "Value")
     holds_dnp = False
+    dnp_bit = 0
     keeps_repeated_fields = False
     shows_fields = False
     sorts_fields = True
@@ -49,6 +50,7 @@ class KiCad7(Dialect):
 
     def check_writable(self, edit: ComponentEdit) -> None:
         """Refuse Reference and Value, which stand apart, and showing a property."""
+        super().check_writable(edit)
         named = {name for name, _text in edit.set_fields}
         named.update(name for name, _shown in edit.field_visibility)
         if named & set(self.builtin_fields):

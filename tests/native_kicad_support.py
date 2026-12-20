@@ -197,10 +197,9 @@ VARIANT_SESSION_MODULES = (
     "kicad_backend",
     "kicad_backend.swig",
     "app.session",
+    "app.variants",
     "variant.assembly",
-    "variant.native",
     "variant.store",
-    "variant.session",
 )
 
 
@@ -223,9 +222,9 @@ def variant_session(
         backend, SimpleNamespace(), SimpleNamespace()
     )
     plugin.check_board()
-    cache = load("variant.store").VariantStore(parent, project_path, backend)
-    adapter = load("variant.native").VariantNativeAdapter(board, lock=plugin.lock)
-    return load("variant.session").VariantSession(plugin, cache, adapter)
+    return plugin.open_variants(
+        load("variant.store").VariantStore(parent, project_path, backend)
+    )
 
 
 @pytest.fixture

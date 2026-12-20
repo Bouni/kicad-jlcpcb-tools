@@ -217,7 +217,6 @@ split-on-trailing-comma = false
 "./fabrication.py" = ["TID251"]
 "./mainwindow.py" = ["TID251"]
 "./schematicexport.py" = ["TID251"]
-"./variant/native.py" = ["TID251"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 25

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from ..native_kicad_support import add_native_field, set_native_field
+from ..native_kicad_support import Editor, add_native_field, set_native_field
 from .support import Board, Part, Variants, uuid_owner
 
 _PAD_LAYOUTS = {
@@ -19,7 +19,7 @@ _PAD_LAYOUTS = {
 
 
 class _FailingFootprint:
-    """A real footprint whose field writes change it and then fail.
+    """A real footprint whose field and variant writes change it and then fail.
 
     The first write fails after changing the footprint, as a KiCad setter
     can. Later writes and removals, which put the footprint back, work unless
@@ -59,6 +59,16 @@ class _FailingFootprint:
             raise RuntimeError("KiCad refused to put the footprint back")
         self._footprint.Remove(item)
 
+    def SetVariant(self, variant: Any) -> None:
+        """Write a design variant's record, then fail the first time."""
+        self._write(lambda: self._footprint.SetVariant(variant))
+
+    def DeleteVariant(self, name: str) -> None:
+        """Remove a variant's record, unless putting the footprint back is to fail."""
+        if self._failed and not self._restore:
+            raise RuntimeError("KiCad refused to put the footprint back")
+        self._footprint.DeleteVariant(name)
+
 
 class _Board:
     """The real board, with some footprints, by place, standing in for themselves."""
@@ -79,28 +89,20 @@ class _Board:
         ]
 
 
-class _Editor:
+class _Editor(Editor):
     """The pcbnew module, with this board open in its editor.
 
-    ``running`` stands for KiCad's action wrapper being open.
+    ``running`` stands for KiCad's action wrapper being open. Setting
+    ``board`` to None closes the board.
     """
 
     def __init__(self, pcbnew: Any, board: Any) -> None:
-        self._pcbnew = pcbnew
-        self.board = board
+        super().__init__(pcbnew, board)
         self.running = False
-
-    def GetBoard(self) -> Any:
-        """Return the open board, or None once it is closed."""
-        return self.board
 
     def IsActionRunning(self) -> bool:
         """Report whether KiCad's action wrapper is open."""
         return self.running
-
-    def __getattr__(self, name: str) -> Any:
-        """Reach every other pcbnew function."""
-        return getattr(self._pcbnew, name)
 
 
 def _footprint(pcbnew: Any, dialect: Any, board: Any, part: Part) -> Any:

@@ -210,7 +210,8 @@ def test_a_failed_write_assigns_and_remembers_nothing(app: SimpleNamespace) -> N
     assert (lcsc(session, "R1"), lcsc(session, "R2")) == ("C1", "C2")
     assert session.catalog.saved == []
     assert session.notices.texts == [
-        "Unable to apply LCSC assignments: Writing R2 failed"
+        "Unable to apply LCSC assignments: Writing R2 failed: KiCad refused it. "
+        "The board was put back as it was."
     ]
 
 

@@ -710,12 +710,8 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
     assert window._project_storage_unavailable and window.store is None
     controller.refresh.assert_not_called()
     controller._update_enabled.assert_called_once_with()
-    calls: list[str] = []
     with pytest.raises(mainwindow.BoardChanged, match="applied to the open PCB"):
-        window.backend.legacy_variant_edit(
-            lambda: calls.append("apply"), lambda: not calls.append("needed")
-        )
-    assert calls == []
+        window.backend.apply("edit design variants", [])
     window._legacy_migration_completed = True
     window.init_store()
     assert window._project_storage_unavailable and window.store is None

@@ -10,9 +10,13 @@ import re
 from typing import Any, Optional, Union
 
 from ..lcsc import is_lcsc_part, normalize_lcsc
-from .assembly import BoardVariantSnapshot, ComponentVariantState, VariantEdit
+from .assembly import (
+    EDITABLE_FIELDS,
+    BoardVariantSnapshot,
+    ComponentVariantState,
+    VariantEdit,
+)
 
-EDITABLE_FIELDS = ("value", "lcsc", "bom", "pos", "pop")
 FLAG_FIELDS = ("bom", "pos", "pop")
 SHARED_COLUMN_COUNT = 5
 _UNKNOWN_ASSIGNMENTS = {"invalid", "conflict", "unknown", "error", "unavailable"}
