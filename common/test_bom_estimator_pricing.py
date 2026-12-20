@@ -323,7 +323,9 @@ def _orders(parts, board_count=2, price="1-:0.01", sides=None):
 
 def test_minimum_dominates_a_small_order():
     """A minimum above need plus attrition sets the order size."""
-    result = _estimate([_ruled()], board_count=2, price="1-:0.01", sides={"R1": "top"})
+    result = _estimate(
+        [_ruled()], board_count=2, price="1-:0.01", sides={"R1": {"top"}}
+    )
     assert result.component_cost == pytest.approx(0.20)
     assert result.quantity_overhead_cost == pytest.approx(0.18)
 
@@ -331,7 +333,7 @@ def test_minimum_dominates_a_small_order():
 def test_attrition_dominates_when_above_the_minimum():
     """Need plus attrition beats a small minimum."""
     result = _estimate(
-        [_ruled(least=5)], board_count=2, price="1-:0.01", sides={"R1": "top"}
+        [_ruled(least=5)], board_count=2, price="1-:0.01", sides={"R1": {"top"}}
     )
     assert result.component_cost == pytest.approx(0.12)
     assert result.quantity_overhead_cost == pytest.approx(0.10)
@@ -340,7 +342,7 @@ def test_attrition_dominates_when_above_the_minimum():
 def test_attrition_counts_once_per_side():
     """One code on two sides loses parts on each side."""
     parts = [_ruled("R1"), _ruled("R2")]
-    orders = _orders(parts, board_count=1, sides={"R1": "top", "R2": "bottom"})
+    orders = _orders(parts, board_count=1, sides={"R1": {"top"}, "R2": {"bottom"}})
     assert orders["C1"].sides == 2
     assert orders["C1"].order_qty == 22
 
@@ -348,7 +350,7 @@ def test_attrition_counts_once_per_side():
 def test_attrition_is_per_side_not_per_reference():
     """Two references on one side lose parts once, with or without a map."""
     parts = [_ruled("R1", least=5), _ruled("R2", least=5)]
-    mapped = _orders(parts, board_count=1, sides={"R1": "top", "R2": "top"})
+    mapped = _orders(parts, board_count=1, sides={"R1": {"top"}, "R2": {"top"}})
     assert mapped["C1"].sides == 1
     assert mapped["C1"].order_qty == 12
     unmapped = _orders(parts, board_count=1, sides=None)
@@ -359,7 +361,7 @@ def test_attrition_is_per_side_not_per_reference():
 def test_reference_less_row_with_empty_key_does_not_raise():
     """A row without a reference matches only an empty-string key."""
     parts = [_ruled(reference=None, least=5)]
-    orders = _orders(parts, board_count=1, sides={"": "top"})
+    orders = _orders(parts, board_count=1, sides={"": {"top"}})
     assert orders["C1"].sides == 1
     assert orders["C1"].order_qty == 11
 
@@ -367,7 +369,7 @@ def test_reference_less_row_with_empty_key_does_not_raise():
 def test_bom_only_reference_adds_no_attrition_even_when_mapped():
     """A position-excluded row is not placed, whatever the side map says."""
     parts = [_ruled(least=5, exclude_from_pos=1)]
-    orders = _orders(parts, sides={"R1": "top"})
+    orders = _orders(parts, sides={"R1": {"top"}})
     assert orders["C1"].sides == 0
     assert orders["C1"].order_qty == 5
 
@@ -388,7 +390,7 @@ def test_unknown_rules_keep_todays_cost():
             _part(reference="R2"),
         ],
         board_count=3,
-        sides={"R1": "top", "R2": "top"},
+        sides={"R1": {"top"}, "R2": {"top"}},
     )
     mirrored = _estimate(
         [
@@ -396,7 +398,7 @@ def test_unknown_rules_keep_todays_cost():
             _part(reference="R2"),
         ],
         board_count=3,
-        sides={"R1": "top", "R2": "top"},
+        sides={"R1": {"top"}, "R2": {"top"}},
     )
     keyed = _estimate([_part(reference="R1"), _part(reference="R2")], board_count=3)
     assert half.component_cost == pytest.approx(plain.component_cost)
@@ -410,7 +412,7 @@ def test_unknown_rules_keep_todays_cost():
 
 def test_order_quantity_can_cross_a_price_tier():
     """The price is looked up at the order quantity, not at need."""
-    orders = _orders([_ruled(least=1)], price="1-9:1,10-:0.5", sides={"R1": "top"})
+    orders = _orders([_ruled(least=1)], price="1-9:1,10-:0.5", sides={"R1": {"top"}})
     order = orders["C1"]
     assert order.order_qty == 12
     assert order.unit_price == 0.5
@@ -423,7 +425,7 @@ def test_order_quantity_can_cross_a_price_tier():
 def test_a_need_below_every_price_break_falls_back_to_the_order_price():
     """With no break covering need, overhead prices need at the order's break."""
     parts = [_ruled(reference=f"R{i}", least=1, loss=5) for i in range(1, 4)]
-    orders = _orders(parts, board_count=5, price="1-9:1,20-:0.5", sides={"R1": "top"})
+    orders = _orders(parts, board_count=5, price="1-9:1,20-:0.5", sides={"R1": {"top"}})
     order = orders["C1"]
     # Need 15 falls in the gap between the two breaks; the order of 20 does not.
     assert order.need == 15
@@ -444,7 +446,7 @@ def _crossing(boards, refs):
         parts,
         board_count=boards,
         price="1-9:1.00,10-29:0.80",
-        sides={p["reference"]: "top" for p in parts},
+        sides={p["reference"]: {"top"} for p in parts},
     )
 
 
@@ -470,7 +472,7 @@ def test_minimum_at_a_flat_price_reports_the_extra_pieces():
         [_ruled(reference=f"R{i}", least=20, loss=0) for i in (1, 2, 3)],
         board_count=2,
         price="1-:0.50",
-        sides={"R1": "top", "R2": "top", "R3": "top"},
+        sides={"R1": {"top"}, "R2": {"top"}, "R3": {"top"}},
     )
     assert result.component_cost == pytest.approx(10.0)
     assert result.quantity_overhead_cost == pytest.approx(7.0)
@@ -479,11 +481,11 @@ def test_minimum_at_a_flat_price_reports_the_extra_pieces():
 
 def test_unpriced_code_counts_missing_and_adds_no_overhead():
     """A code with no price is counted missing and costs nothing."""
-    result = _estimate([_ruled()], price="", sides={"R1": "top"})
+    result = _estimate([_ruled()], price="", sides={"R1": {"top"}})
     assert result.missing_prices == 1
     assert result.component_cost == 0
     assert result.quantity_overhead_cost == 0
-    order = _orders([_ruled()], price="", sides={"R1": "top"})["C1"]
+    order = _orders([_ruled()], price="", sides={"R1": {"top"}})["C1"]
     assert order.cost is None
     assert order.overhead == 0.0
 
@@ -492,7 +494,7 @@ def test_unpriced_code_counts_missing_and_adds_no_overhead():
 def test_unusable_rule_values_mean_unknown(bad):
     """A blank, text, negative or bool rule is not a fetched value."""
     row = _ruled(least=bad, loss=bad)
-    order = _orders([row], sides={"R1": "top"})["C1"]
+    order = _orders([row], sides={"R1": {"top"}})["C1"]
     assert order.least_number is None
     assert order.loss_number is None
     assert not order.rules_known
@@ -501,6 +503,6 @@ def test_unusable_rule_values_mean_unknown(bad):
 
 def test_zero_rule_is_a_real_value():
     """Zero is a fetched rule, not a missing one."""
-    order = _orders([_ruled(least=0, loss=0)], sides={"R1": "top"})["C1"]
+    order = _orders([_ruled(least=0, loss=0)], sides={"R1": {"top"}})["C1"]
     assert order.rules_known
     assert order.order_qty == order.need

@@ -6,7 +6,7 @@ reviewed and tested independently from enrichment transport and presentation.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
 import contextlib
 from dataclasses import dataclass, field
 import json
@@ -366,14 +366,15 @@ def build_lcsc_orders(
     bom_parts: Iterable[Mapping[str, object]],
     board_count: int,
     get_part_details: Callable[[str], dict],
-    sides: Optional[Mapping[str, str]] = None,
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
 ) -> dict[str, LcscOrder]:
     """Work out the order JLC would charge for each LCSC code.
 
     ``bom_parts`` is the output of ``_collect_billable_bom_parts``. A row is
     placed when its ``exclude_from_pos`` flag is false. With a ``sides`` map,
-    attrition applies once per distinct side among placed rows whose reference
-    is in the map; without one, a code with any placed row counts one side.
+    which gives the sides of each reference's footprints, attrition applies
+    once per distinct side the code's placed references occupy; without one, a
+    code with any placed row counts one side.
     """
     rows_by_code: dict[str, list[Mapping[str, object]]] = {}
     for part in bom_parts:
@@ -390,7 +391,7 @@ def build_lcsc_orders(
             side_count = 1 if placed else 0
         else:
             refs = {str(row.get("reference") or "") for row in placed}
-            side_count = len({sides[ref] for ref in refs if ref in sides})
+            side_count = len({side for ref in refs for side in sides.get(ref, ())})
         need = board_count * len(rows)
         least_number = _first_rule(rows, "least_number")
         loss_number = _first_rule(rows, "loss_number")
@@ -461,7 +462,7 @@ def calculate_bom_estimate(
     pricing: AssemblyPricing | None = None,
     board_standard: bool | None = None,
     smt_populated_sides: int = 0,
-    sides: Optional[Mapping[str, str]] = None,
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
 ) -> BomEstimateSummary:
     """Calculate BOM and assembly estimate totals.
 

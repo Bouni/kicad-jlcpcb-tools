@@ -125,7 +125,7 @@ def test_dnp_row_has_no_order_note() -> None:
         _part("R2", least_number=1, loss_number=0, assembly_flags='{"is_dnp": true}'),
     ]
     result = evaluate_bom_estimate(
-        parts, 1, lambda _lcsc: {"price": "1-:0.01"}, sides={"R1": "top"}
+        parts, 1, lambda _lcsc: {"price": "1-:0.01"}, sides={"R1": {"top"}}
     )
     assert set(result.order_notes) == {"R1"}
 
@@ -138,7 +138,7 @@ def test_labels_cover_a_billable_row_without_a_reference() -> None:
         {"lcsc": "C1", "exclude_from_bom": 0, "least_number": 1, "loss_number": 0},
     ]
     result = evaluate_bom_estimate(
-        parts, 2, lambda _lcsc: {"price": "1-:0.01"}, sides={"R1": "top"}
+        parts, 2, lambda _lcsc: {"price": "1-:0.01"}, sides={"R1": {"top"}}
     )
     assert result.summary is not None
     assert result.summary.component_cost == pytest.approx(0.06)
@@ -171,7 +171,9 @@ def test_billable_labels_share_the_code_cost() -> None:
     def details(_lcsc: str) -> dict[str, str]:
         return {"price": "1-:0.01"}
 
-    result = evaluate_bom_estimate(parts, 2, details, sides={"R1": "top", "R2": "top"})
+    result = evaluate_bom_estimate(
+        parts, 2, details, sides={"R1": {"top"}, "R2": {"top"}}
+    )
 
     assert result.prices["R1"] == pytest.approx(0.10)
     assert result.prices["R2"] == pytest.approx(0.10)
@@ -195,7 +197,7 @@ def test_order_note_states_the_order() -> None:
         ],
         1,
         details,
-        sides={"R3": "top", "R7": "bottom"},
+        sides={"R3": {"top"}, "R7": {"bottom"}},
     )
     expected = (
         "JLC order for C25804: 22 pcs "
@@ -210,7 +212,7 @@ def test_order_note_states_the_order() -> None:
         [_part("R1", "C1", least_number=1, loss_number=0)],
         2,
         details,
-        sides={"R1": "top"},
+        sides={"R1": {"top"}},
     )
     assert plain.order_notes == {
         "R1": "JLC order for C1: 2 pcs (2 needed; no minimum or attrition)"
@@ -223,7 +225,7 @@ def test_order_note_states_the_order() -> None:
 def test_order_note_shortens_a_long_reference_list_and_singular_side() -> None:
     """Six references are named, then a count; one side reads singular."""
     parts = [_part(f"R{n}", "C9", least_number=1, loss_number=2) for n in range(1, 10)]
-    sides = {f"R{n}": "top" for n in range(1, 10)}
+    sides = {f"R{n}": {"top"} for n in range(1, 10)}
     result = evaluate_bom_estimate(
         parts, 1, lambda _lcsc: {"price": "1-:0.01"}, sides=sides
     )
@@ -254,12 +256,12 @@ def test_invalid_prices_are_missing_from_comparison_and_totals(
 @pytest.mark.parametrize(
     ("classification", "count", "sides", "forced", "expected"),
     [
-        (0, 5, {"R1": "top"}, False, "economic"),
-        (2, 5, {"R1": "top"}, False, "standard"),
-        (0, 5, {"R1": "top"}, True, "standard"),
-        (0, 5, {"R1": "top", "R2": "bottom"}, False, "standard"),
-        (1, 51, {"R1": "top"}, False, "conflict"),
-        (None, 8, {"R1": "top"}, False, "unknown"),
+        (0, 5, {"R1": {"top"}}, False, "economic"),
+        (2, 5, {"R1": {"top"}}, False, "standard"),
+        (0, 5, {"R1": {"top"}}, True, "standard"),
+        (0, 5, {"R1": {"top"}, "R2": {"bottom"}}, False, "standard"),
+        (1, 51, {"R1": {"top"}}, False, "conflict"),
+        (None, 8, {"R1": {"top"}}, False, "unknown"),
         (0, 5, {}, True, "absent"),
     ],
     ids=(
@@ -275,7 +277,7 @@ def test_invalid_prices_are_missing_from_comparison_and_totals(
 def test_estimate_result_keeps_decision_prices_and_presentation_consistent(
     classification: Any,
     count: int,
-    sides: dict[str, str],
+    sides: dict[str, set[str]],
     forced: bool,
     expected: str,
 ) -> None:
@@ -373,7 +375,7 @@ def test_added_cost_includes_the_attrition_the_row_brings() -> None:
     """Removing one of three rows drops the order from 16 to 14 pieces."""
     details = {"C1": {"price": "1-:1"}}
     parts = _rules_parts(3, least_number=1, loss_number=10)
-    sides = {part["reference"]: "top" for part in parts}
+    sides = {part["reference"]: {"top"} for part in parts}
     result = evaluate_bom_estimate(
         parts, 2, details.__getitem__, sides=sides, with_added_costs=True
     )
@@ -428,7 +430,7 @@ def test_equal_added_costs_compare_equal() -> None:
     rules = {"least_number": 1, "loss_number": 5}
 
     def added(rows: list[dict[str, Any]]) -> Optional[float]:
-        sides = {row["reference"]: "top" for row in rows}
+        sides = {row["reference"]: {"top"} for row in rows}
         result = evaluate_bom_estimate(
             rows, 5, details.__getitem__, sides=sides, with_added_costs=True
         )

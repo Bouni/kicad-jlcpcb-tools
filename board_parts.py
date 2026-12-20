@@ -99,12 +99,19 @@ def find_components(
 
 def placement_sides(
     snapshot: BoardSnapshot, references: Iterable[str]
-) -> dict[str, str]:
-    """Return "top" or "bottom" for each reference the board has a footprint for."""
-    return {
-        reference: component.side
-        for reference, component in find_components(snapshot, references).items()
-    }
+) -> dict[str, frozenset[str]]:
+    """Return the sides, "top" or "bottom", of each reference's footprints.
+
+    A panel repeats each reference once per board, and a copy can sit on the
+    other side, so one reference can be placed on both. References with no
+    footprint on the board are left out.
+    """
+    sides = {}
+    for reference in references:
+        found = snapshot.by_reference(reference)
+        if found:
+            sides[reference] = frozenset(component.side for component in found)
+    return sides
 
 
 def with_current_flags(

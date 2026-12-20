@@ -229,3 +229,43 @@ def test_recompute_publishes_order_notes() -> None:
     ) in captured["notes"]
     assert ("R2", "C2", "") in captured["notes"]
     assert {reference for reference, _, _ in captured["notes"]} == {"R1", "R2"}
+
+
+@pytest.mark.parametrize(
+    ("copies", "pieces", "side_count"),
+    [
+        ((("R1", "top"), ("R1", "bottom")), 24, "2 sides"),
+        ((("R1", "top"), ("R2", "bottom")), 24, "2 sides"),
+        ((("R1", "top"), ("R1", "top")), 20, "1 side"),
+    ],
+    ids=("panel-both-sides", "two-references", "panel-one-side"),
+)
+def test_attrition_counts_each_copy_side_of_a_repeated_reference(
+    copies: tuple[tuple[str, str], ...], pieces: int, side_count: str
+) -> None:
+    """A panel copy on the other side loses parts there, as a second reference does.
+
+    A panel repeats each reference once per board, so one reference can be
+    placed on both sides. Its bottom copy adds attrition just as a part with
+    its own reference on the bottom does.
+    """
+    board = fake.FakeBackend(
+        fake.component(reference, uuid=f"u{index}", side=side)
+        for index, (reference, side) in enumerate(copies)
+    ).snapshot()
+    parts = [
+        _part(reference, lcsc="C25804", least_number=20, loss_number=10)
+        for reference, _ in copies
+    ]
+    controller, captured = _make_controller(
+        parts=parts, board=board, details=_details(C25804="0.10")
+    )
+
+    decision = controller.recompute(2)
+
+    note = next(note for _, lcsc, note in captured["notes"] if lcsc == "C25804")
+    assert note.startswith(
+        f"JLC order for C25804: {pieces} pcs (4 needed + 10 attrition \u00d7 {side_count}"
+    )
+    sides = {side for _, side in copies}
+    assert decision.smt_populated_side_count == len(sides)

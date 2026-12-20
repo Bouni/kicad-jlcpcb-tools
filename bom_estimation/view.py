@@ -6,7 +6,7 @@ transport concerns.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
 from dataclasses import dataclass, field
 from functools import cache
 from math import isfinite
@@ -479,7 +479,7 @@ def selected_assembly_parts(
 def _assembly_decision(
     parts: Iterable[Mapping[str, object]],
     board_count: int,
-    sides: Mapping[str, str],
+    sides: Mapping[str, AbstractSet[str]],
     force_standard: bool,
 ) -> AssemblyModeDecision:
     """Classify selected placements from supplied physical and supplier facts."""
@@ -490,12 +490,13 @@ def _assembly_decision(
     smt_sides: set[str] = set()
     for part in selected_assembly_parts(parts):
         reference = str(part["reference"])
-        side = sides.get(reference)
-        if side not in refs_by_side:
+        placed = [side for side in sides.get(reference, ()) if side in refs_by_side]
+        if not placed:
             continue
-        refs_by_side[side].add(reference)
-        if not _safe_int(part.get("has_tht")):
-            smt_sides.add(side)
+        for side in placed:
+            refs_by_side[side].add(reference)
+            if not _safe_int(part.get("has_tht")):
+                smt_sides.add(side)
         product_type = classify_component_product_type(
             part.get("component_product_type")
         )
@@ -540,7 +541,7 @@ def _prepare_bom_prices(
     parts: Iterable[Mapping[str, object]],
     board_count: int,
     get_part_details: Callable[[str], dict],
-    sides: Optional[Mapping[str, str]] = None,
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
 ) -> tuple[dict[str, Optional[float]], dict[str, str], dict[str, str]]:
     """Calculate each assigned part's unrounded cost, display label and note.
 
@@ -621,7 +622,7 @@ def _prepare_added_costs(
     parts: Iterable[Mapping[str, object]],
     board_count: int,
     get_part_details: Callable[[str], dict],
-    sides: Optional[Mapping[str, str]] = None,
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
 ) -> dict[str, Optional[float]]:
     """Calculate what each row adds to its variant's component cost.
 
@@ -686,16 +687,18 @@ def evaluate_bom_estimate(
     board_count: int,
     get_part_details: Callable[[str], dict],
     *,
-    sides: Mapping[str, str],
+    sides: Mapping[str, AbstractSet[str]],
     force_standard: bool = False,
     with_added_costs: bool = False,
 ) -> BomEstimateResult:
     """Prepare the complete estimate without reading a board or updating controls.
 
-    ``sides`` maps references to ``top`` or ``bottom``; absent footprints do not
-    participate in assembly mode selection. All prices in one evaluation use
-    the same catalog response for each LCSC number. ``with_added_costs`` also
-    fills ``added_costs``, which only the variant matrix reads.
+    ``sides`` maps references to the sides, ``top`` or ``bottom``, of their
+    footprints: a panel can place copies of one reference on both. Absent
+    footprints do not participate in assembly mode selection. All prices in one
+    evaluation use the same catalog response for each LCSC number.
+    ``with_added_costs`` also fills ``added_costs``, which only the variant
+    matrix reads.
     """
     parts = list(parts)
     decision = _assembly_decision(parts, board_count, sides, force_standard)
