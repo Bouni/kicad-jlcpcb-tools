@@ -33,19 +33,26 @@ _CREATE = (
     "component_product_type INTEGER, "
     "fetched_at REAL NOT NULL, "
     "least_number INTEGER, "
-    "loss_number INTEGER)"
+    "loss_number INTEGER, "
+    "rules_fetched_at REAL)"
 )
 # Columns an older build's table lacks, added in place when the cache opens.
-_QUANTITY_COLUMNS = ("least_number", "loss_number")
+_ADDED_COLUMNS = (
+    ("least_number", "INTEGER"),
+    ("loss_number", "INTEGER"),
+    ("rules_fetched_at", "REAL"),
+)
 # A result lacking one fact keeps the saved value, so two plugin windows that
 # write the same code cannot erase each other's facts. Only a result carrying
 # all four facts renews the row's age; a partial one leaves the fact it lacked
-# due. Older builds write only the first four columns and leave the rest alone.
+# due. Older builds write only the first four columns and leave the rest alone,
+# so their refresh renews ``fetched_at`` but not ``rules_fetched_at``, and the
+# rules they did not fetch stay due.
 _UPSERT = (
     f"INSERT INTO {TABLE} "
     "(lcsc, assembly_process, component_product_type, fetched_at, "
-    "least_number, loss_number) "
-    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(lcsc) DO UPDATE SET "
+    "least_number, loss_number, rules_fetched_at) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(lcsc) DO UPDATE SET "
     "assembly_process = CASE WHEN excluded.assembly_process != '' "
     f"THEN excluded.assembly_process ELSE {TABLE}.assembly_process END, "
     "component_product_type = COALESCE("
@@ -56,7 +63,12 @@ _UPSERT = (
     "AND excluded.component_product_type IS NOT NULL "
     "AND excluded.least_number IS NOT NULL "
     "AND excluded.loss_number IS NOT NULL "
-    f"THEN excluded.fetched_at ELSE {TABLE}.fetched_at END"
+    f"THEN excluded.fetched_at ELSE {TABLE}.fetched_at END, "
+    "rules_fetched_at = CASE WHEN excluded.assembly_process != '' "
+    "AND excluded.component_product_type IS NOT NULL "
+    "AND excluded.least_number IS NOT NULL "
+    "AND excluded.loss_number IS NOT NULL "
+    f"THEN excluded.rules_fetched_at ELSE {TABLE}.rules_fetched_at END"
 )
 
 
@@ -67,11 +79,11 @@ def _columns(con: sqlite3.Connection) -> set[str]:
 def _widen_table(con: sqlite3.Connection) -> None:
     """Add the columns an older build's table lacks."""
     present = _columns(con)
-    for column in _QUANTITY_COLUMNS:
+    for column, kind in _ADDED_COLUMNS:
         if column in present:
             continue
         try:
-            con.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} INTEGER")
+            con.execute(f"ALTER TABLE {TABLE} ADD COLUMN {column} {kind}")
         except sqlite3.OperationalError as error:
             # Another plugin window widened the table between the check and here.
             if "duplicate column name" not in str(error):
@@ -99,9 +111,13 @@ class AssemblyMetadataCache:
         self._logger = logger if logger is not None else logging.getLogger(__name__)
         self._warned = False
         # Normalised LCSC -> (assembly process, product type, time fetched,
-        # minimum order quantity, attrition per side).
+        # minimum order quantity, attrition per side, time the rules were
+        # fetched).
         self._facts: dict[
-            str, tuple[str, Optional[int], float, Optional[int], Optional[int]]
+            str,
+            tuple[
+                str, Optional[int], float, Optional[int], Optional[int], Optional[float]
+            ],
         ] = {}
         if path:
             self._load(path)
@@ -114,14 +130,14 @@ class AssemblyMetadataCache:
     def get(self, lcsc: str) -> tuple[str, Optional[int]]:
         """Return the assembly process and product type, empty when unknown."""
         process, product_type, *_rest = self._facts.get(
-            normalize_lcsc(lcsc), ("", None, 0.0, None, None)
+            normalize_lcsc(lcsc), ("", None, 0.0, None, None, None)
         )
         return process, product_type
 
     def quantity_rules(self, lcsc: str) -> tuple[Optional[int], Optional[int]]:
         """Return the minimum order quantity and attrition per side, if known."""
-        _process, _type, _fetched_at, least, loss = self._facts.get(
-            normalize_lcsc(lcsc), ("", None, 0.0, None, None)
+        _process, _type, _fetched_at, least, loss, _rules_at = self._facts.get(
+            normalize_lcsc(lcsc), ("", None, 0.0, None, None, None)
         )
         return least, loss
 
@@ -154,9 +170,16 @@ class AssemblyMetadataCache:
         now = time.time()
         saved = self._facts.get(code)
         if saved is None:
-            self._facts[code] = (process, product_type, now, least, loss)
+            self._facts[code] = (process, product_type, now, least, loss, now)
         else:
-            saved_process, saved_type, saved_at, saved_least, saved_loss = saved
+            (
+                saved_process,
+                saved_type,
+                saved_at,
+                saved_least,
+                saved_loss,
+                saved_rules_at,
+            ) = saved
             complete = (
                 bool(process)
                 and product_type is not None
@@ -169,6 +192,7 @@ class AssemblyMetadataCache:
                 now if complete else saved_at,
                 saved_least if least is None else least,
                 saved_loss if loss is None else loss,
+                now if complete else saved_rules_at,
             )
         self._write(code, process, product_type, now, least, loss)
 
@@ -177,13 +201,21 @@ class AssemblyMetadataCache:
         facts = self._facts.get(normalize_lcsc(lcsc))
         if facts is None:
             return True
-        process, product_type, fetched_at, least, loss = facts
-        if not process or product_type is None or least is None or loss is None:
+        process, product_type, fetched_at, least, loss, rules_at = facts
+        if (
+            not process
+            or product_type is None
+            or least is None
+            or loss is None
+            or rules_at is None
+        ):
             return True
         current = time.time() if now is None else now
         # A fetch time in the future means the clock moved; refresh rather than
         # trust the saved facts for however long the clock was off.
-        return not 0 <= current - fetched_at < REFRESH_AFTER_S
+        return not all(
+            0 <= current - stamp < REFRESH_AFTER_S for stamp in (fetched_at, rules_at)
+        )
 
     @staticmethod
     def _connect(path: str) -> sqlite3.Connection:
@@ -199,18 +231,18 @@ class AssemblyMetadataCache:
                 except sqlite3.Error as error:
                     self._warn(error)
                 present = _columns(con)
-                quantities = ", ".join(
+                added = ", ".join(
                     column if column in present else "NULL"
-                    for column in _QUANTITY_COLUMNS
+                    for column, _kind in _ADDED_COLUMNS
                 )
                 rows = con.execute(
                     "SELECT lcsc, assembly_process, component_product_type, "
-                    f"fetched_at, {quantities} FROM {TABLE}"
+                    f"fetched_at, {added} FROM {TABLE}"
                 ).fetchall()
         except (sqlite3.Error, OSError) as error:
             self._warn(error)
             return
-        for lcsc, process, product_type, fetched_at, least, loss in rows:
+        for lcsc, process, product_type, fetched_at, least, loss, rules_at in rows:
             code = normalize_lcsc(lcsc)
             if not code or not isinstance(fetched_at, (int, float)):
                 continue
@@ -221,6 +253,7 @@ class AssemblyMetadataCache:
                 float(fetched_at),
                 quantity_rule(least),
                 quantity_rule(loss),
+                float(rules_at) if isinstance(rules_at, (int, float)) else None,
             )
 
     def _write(
@@ -248,6 +281,7 @@ class AssemblyMetadataCache:
                         fetched_at,
                         least_number,
                         loss_number,
+                        fetched_at,
                     ),
                 )
         except (sqlite3.Error, OSError) as error:

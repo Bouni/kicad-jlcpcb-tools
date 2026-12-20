@@ -141,13 +141,13 @@ def test_rows_that_cannot_be_read_are_skipped(
     cache_module.AssemblyMetadataCache(str(path)).merge("C1", "SMT", 0)
     with closing(sqlite3.connect(path)) as con, con:
         con.execute(
-            "INSERT INTO lcsc_assembly_metadata VALUES ('C2', 'SMT', 0, 'later', 1, 0)"
+            "INSERT INTO lcsc_assembly_metadata VALUES ('C2', 'SMT', 0, 'later', 1, 0, 1.0)"
         )
         con.execute(
-            "INSERT INTO lcsc_assembly_metadata VALUES ('', 'SMT', 0, 1.0, 1, 0)"
+            "INSERT INTO lcsc_assembly_metadata VALUES ('', 'SMT', 0, 1.0, 1, 0, 1.0)"
         )
         con.execute(
-            "INSERT INTO lcsc_assembly_metadata VALUES ('C3', 'SMT', 9, 1.0, 1, 0)"
+            "INSERT INTO lcsc_assembly_metadata VALUES ('C3', 'SMT', 9, 1.0, 1, 0, 1.0)"
         )
     reopened = cache_module.AssemblyMetadataCache(str(path))
     assert reopened.get("C1") == ("SMT", 0)
@@ -305,6 +305,21 @@ def _columns(path: Path) -> list[str]:
         ]
 
 
+# The statement builds before the quantity rules save facts with.
+_OLDER_BUILD_UPSERT = (
+    "INSERT INTO lcsc_assembly_metadata "
+    "(lcsc, assembly_process, component_product_type, fetched_at) "
+    "VALUES (?, ?, ?, ?) ON CONFLICT(lcsc) DO UPDATE SET "
+    "assembly_process = CASE WHEN excluded.assembly_process != '' "
+    "THEN excluded.assembly_process ELSE lcsc_assembly_metadata.assembly_process END, "
+    "component_product_type = COALESCE("
+    "excluded.component_product_type, lcsc_assembly_metadata.component_product_type), "
+    "fetched_at = CASE WHEN excluded.assembly_process != '' "
+    "AND excluded.component_product_type IS NOT NULL "
+    "THEN excluded.fetched_at ELSE lcsc_assembly_metadata.fetched_at END"
+)
+
+
 def _fetched_at(path: Path, code: str) -> float:
     with closing(sqlite3.connect(path)) as con:
         return con.execute(
@@ -333,6 +348,7 @@ def test_old_table_gains_quantity_columns_and_its_rows_become_due(
     columns = _columns(path)
     assert "least_number" in columns
     assert "loss_number" in columns
+    assert "rules_fetched_at" in columns
     assert cache.get("C1") == ("SMT", 0)
     assert cache.quantity_rules("C1") == (None, None)
     assert cache.needs_fetch("C1")
@@ -411,27 +427,43 @@ def test_an_older_builds_upsert_still_works_on_the_wider_table(
     cache_module: Any, tmp_path: Path
 ) -> None:
     """An older plugin build writes by column name and leaves the rules alone."""
-    old_upsert = (
-        "INSERT INTO lcsc_assembly_metadata "
-        "(lcsc, assembly_process, component_product_type, fetched_at) "
-        "VALUES (?, ?, ?, ?) ON CONFLICT(lcsc) DO UPDATE SET "
-        "assembly_process = CASE WHEN excluded.assembly_process != '' "
-        "THEN excluded.assembly_process ELSE lcsc_assembly_metadata.assembly_process END, "
-        "component_product_type = COALESCE("
-        "excluded.component_product_type, lcsc_assembly_metadata.component_product_type), "
-        "fetched_at = CASE WHEN excluded.assembly_process != '' "
-        "AND excluded.component_product_type IS NOT NULL "
-        "THEN excluded.fetched_at ELSE lcsc_assembly_metadata.fetched_at END"
-    )
     path = tmp_path / "global.db"
     cache_module.AssemblyMetadataCache(str(path)).merge(
         "C1", "SMT", 0, least_number=20, loss_number=0
     )
     with closing(sqlite3.connect(path)) as con, con:
-        con.execute(old_upsert, ("C1", "THT", 2, time.time()))
+        con.execute(_OLDER_BUILD_UPSERT, ("C1", "THT", 2, time.time()))
     reopened = cache_module.AssemblyMetadataCache(str(path))
     assert reopened.get("C1") == ("THT", 2)
     assert reopened.quantity_rules("C1") == (20, 0)
+
+
+def test_an_older_builds_refresh_leaves_old_rules_due(
+    cache_module: Any, tmp_path: Path
+) -> None:
+    """Rules keep their own age, which only this build renews.
+
+    An older build refreshes the assembly class and its time but never the
+    rules, so rules fetched 31 days ago stay due after that refresh.
+    """
+    path = tmp_path / "global.db"
+    cache_module.AssemblyMetadataCache(str(path)).merge(
+        "C1", "SMT", 0, least_number=20, loss_number=10
+    )
+    old = time.time() - 31 * DAY_S
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute(
+            "UPDATE lcsc_assembly_metadata SET fetched_at = ?, rules_fetched_at = ?",
+            (old, old),
+        )
+        con.execute(_OLDER_BUILD_UPSERT, ("C1", "SMT", 0, time.time()))
+    assert _fetched_at(path, "C1") > old
+    reopened = cache_module.AssemblyMetadataCache(str(path))
+    assert reopened.quantity_rules("C1") == (20, 10)
+    assert reopened.needs_fetch("C1")
+    reopened.merge("C1", "SMT", 0, least_number=20, loss_number=10)
+    assert not reopened.needs_fetch("C1")
+    assert not cache_module.AssemblyMetadataCache(str(path)).needs_fetch("C1")
 
 
 @pytest.mark.parametrize("rule", ["least_number", "loss_number"])
