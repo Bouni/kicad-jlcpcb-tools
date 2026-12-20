@@ -591,6 +591,7 @@ def _prepare_bom_prices(
     code_notes = {
         lcsc: _order_note(order) for lcsc, order in orders.items() if order.rules_known
     }
+    sharers = {lcsc: len(set(order.references)) for lcsc, order in orders.items()}
     for part in rows:
         reference = str(part["reference"])
         lcsc = str(part.get("lcsc") or "")
@@ -607,7 +608,7 @@ def _prepare_bom_prices(
         elif order is not None:
             unit_price = order.unit_price
             if order.cost is not None:
-                cost = order.cost / len(set(order.references))
+                cost = order.cost / sharers[lcsc]
             if order.rules_known:
                 notes[reference] = code_notes[lcsc]
         values[reference] = (
