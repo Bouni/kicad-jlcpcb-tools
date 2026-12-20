@@ -34,10 +34,15 @@ if TYPE_CHECKING:
 def _footprint_sides(
     parts: Iterable[ComponentVariantState],
 ) -> dict[str, frozenset[str]]:
-    """Return the sides of each reference's footprints; a panel can use both."""
+    """Return the sides of each reference's footprints; a panel can use both.
+
+    Variant parts say ``TOP`` or ``BOT``, as the position file does; the
+    estimate names the sides ``top`` and ``bottom``.
+    """
     sides: dict[str, set[str]] = {}
     for part in parts:
-        sides.setdefault(part.reference, set()).add(part.side.lower())
+        side = "bottom" if part.side == "BOT" else "top"
+        sides.setdefault(part.reference, set()).add(side)
     return {reference: frozenset(found) for reference, found in sides.items()}
 
 
