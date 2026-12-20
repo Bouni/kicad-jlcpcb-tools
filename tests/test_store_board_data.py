@@ -159,12 +159,97 @@ def test_bom_groups_one_captured_native_snapshot_and_filters_population(
     assert store.read_bom_parts() != expected
 
 
-def test_duplicate_native_references_cannot_silently_collapse_bom_rows(
+def test_panel_copies_name_their_reference_once_in_the_bom(
     store_module: ModuleType, tmp_path: Path
 ) -> None:
-    """The old unique SQLite key cannot hide ambiguous native references anymore."""
-    store = make_store(store_module, tmp_path, Board(Footprint(), Footprint()))
-    with pytest.raises(ValueError, match="Duplicate footprint reference R1"):
+    """A panel repeats R1 on every board; JLC takes each designator once."""
+    board = Board(Footprint(), Footprint("R2"), Footprint())
+    store = make_store(store_module, tmp_path, board)
+    assert store.read_bom_parts() == [
+        {"value": "10k", "footprint": "R_0603", "lcsc": "C100", "refs": "R1,R2"}
+    ]
+
+
+def test_bom_grouping_reads_parts_given_once_through(
+    store_module: ModuleType, tmp_path: Path
+) -> None:
+    """Checking the copies must not use up parts that can be read only once."""
+    store = make_store(
+        store_module, tmp_path, Board(Footprint(), Footprint("R2"), Footprint())
+    )
+    assert store.read_bom_parts(iter(store.read_all())) == store.read_bom_parts()
+
+
+@pytest.mark.parametrize("attributes", [4, 8])
+def test_copies_kept_in_one_output_must_still_match(
+    store_module: ModuleType, tmp_path: Path, attributes: int
+) -> None:
+    """Copies excluded from the BOM or the CPL alone still reach the other."""
+    first, second = Footprint(), Footprint(lcsc="C200")
+    first.attributes = second.attributes = attributes
+    store = make_store(store_module, tmp_path, Board(first, second))
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+        store.read_bom_parts()
+
+
+def test_copies_left_out_of_both_outputs_need_not_match(
+    store_module: ModuleType, tmp_path: Path
+) -> None:
+    """Logos still named REF** are in neither output, so they take no part."""
+    logos = [Footprint("REF**", lcsc="") for _ in range(3)]
+    logos[0].footprint, logos[0].attributes = "Logo_OSHW", 12
+    logos[1].footprint, logos[1].attributes = "Logo_KiCad", 12
+    logos[2].value, logos[2].dnp = "Art", True
+    store = make_store(store_module, tmp_path, Board(Footprint(), *logos))
+    assert store.read_bom_parts() == [
+        {"value": "10k", "footprint": "R_0603", "lcsc": "C100", "refs": "R1"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"lcsc": "C200"},
+        {"lcsc": ""},
+        {"value": "22k"},
+        {"footprint": "R_0805"},
+        {"attributes": 8},
+        {"attributes": 4},
+        {"dnp": True},
+    ],
+)
+def test_copies_that_disagree_cannot_collapse_into_one_bom_row(
+    store_module: ModuleType, tmp_path: Path, change: dict[str, object]
+) -> None:
+    """Footprints sharing a reference must agree, or no BOM is grouped at all."""
+    copy = Footprint()
+    for name, value in change.items():
+        setattr(copy, name, value)
+    store = make_store(store_module, tmp_path, Board(Footprint(), copy))
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+        store.read_bom_parts()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"library": "LibB"},
+        {"pads": ["smd", "smd", "smd"]},
+        {"pads": ["pth", "smd"]},
+    ],
+)
+def test_copies_must_be_one_footprint_not_just_one_name(
+    store_module: ModuleType, tmp_path: Path, change: dict[str, object]
+) -> None:
+    """Unassigned J1s named Power in two libraries could share a part (#965)."""
+    first, copy = Footprint("J1", lcsc=""), Footprint("J1", lcsc="")
+    for footprint in (first, copy):
+        footprint.value, footprint.footprint = "DC IN", "Power"
+        footprint.pads = ["smd", "smd"]
+    for name, value in change.items():
+        setattr(copy, name, value)
+    store = make_store(store_module, tmp_path, Board(first, copy))
+    with pytest.raises(ValueError, match="share a reference.*: J1\\."):
         store.read_bom_parts()
 
 

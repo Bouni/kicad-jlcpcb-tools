@@ -106,6 +106,43 @@ def test_mapping_change_cannot_mix_bom_with_prepared_cpl(
     assert not Path(exporter.get_cpl_csv_path()).exists()
 
 
+@pytest.mark.parametrize(
+    ("field", "changed"),
+    [("footprint_lib_id", "LibB:Power"), ("pad_count", 3), ("has_tht", True)],
+)
+def test_a_copy_changed_after_capture_is_refused_before_files_open(
+    runtime: SimpleNamespace, field: str, changed: Any
+) -> None:
+    """A panel copy that stops matching its twin mid-generation writes nothing."""
+    for part in runtime.parts:
+        part.update(
+            reference="R1",
+            value="10k",
+            footprint_lib_id="LibA:Power",
+            pad_count=2,
+            has_tht=False,
+        )
+    runtime.footprints[:] = [
+        make_footprint("R1", 0, 0, Point(10, 20)),
+        make_footprint("R1", 0, 0, Point(30, 40)),
+    ]
+    exporter = runtime.exporter
+    exporter.begin_ordinary_generation(runtime.corrections)
+    placements = exporter.prepare_cpl()
+    previous = Path(exporter.get_bom_csv_path())
+    previous.write_text("previous BOM\n")
+
+    runtime.parts[1][field] = changed
+
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+        exporter.generate_bom()
+    assert previous.read_text() == "previous BOM\n"
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+        exporter.write_cpl(placements)
+    assert not Path(exporter.get_cpl_csv_path()).exists()
+    exporter.end_ordinary_generation()
+
+
 def test_generation_end_discards_mapping_and_refreshes_correction_choice(
     runtime: SimpleNamespace,
 ) -> None:
@@ -216,12 +253,48 @@ def test_duplicate_references_reject_export_even_when_one_is_bom_excluded(
     runtime.parts[1]["lcsc"] = "C222"
     runtime.footprints[1] = make_footprint("R1", 0, 0, Point(30, 40))
 
-    with pytest.raises(ValueError, match="duplicate.*references"):
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
         runtime.exporter.begin_ordinary_generation(runtime.corrections)
 
     assert runtime.exporter.output_snapshot is None
     assert not Path(runtime.exporter.get_bom_csv_path()).exists()
     assert not Path(runtime.exporter.get_cpl_csv_path()).exists()
+
+
+def test_copies_left_out_of_both_outputs_generate_and_are_not_placed(
+    runtime: SimpleNamespace,
+) -> None:
+    """Two different logos still named REF** take no part, so they don't conflict."""
+    for part, footprint in zip(runtime.parts, ("Logo_OSHW", "Logo_KiCad")):
+        part.update(
+            reference="REF**",
+            footprint=footprint,
+            exclude_from_bom=1,
+            exclude_from_pos=1,
+        )
+    runtime.footprints[:] = [
+        make_footprint("REF**", 0, 0, Point(10, 20)),
+        make_footprint("REF**", 0, 0, Point(30, 40)),
+    ]
+
+    output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert output.cpl_rows == ()
+    runtime.exporter.end_ordinary_generation()
+
+
+def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:
+    """A panel repeats R1 on every board; each agreeing copy is placed where it is."""
+    runtime.parts[1].update(reference="R1", value="10k")
+    runtime.footprints[1] = make_footprint("R1", 0, 0, Point(30, 40))
+
+    output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [(row[0], row[3], row[4]) for row in output.cpl_rows] == [
+        ("R1", "9.000000", "-18.000000"),
+        ("R1", "29.000000", "-38.000000"),
+    ]
+    runtime.exporter.end_ordinary_generation()
 
 
 @pytest.mark.parametrize("change", ["filename", "geometry"])

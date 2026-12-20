@@ -45,6 +45,7 @@ and the KiCad 7 and 8 BOM and CPL list it.
 """
 
 from collections.abc import Iterator, Mapping
+import csv
 import difflib
 import json
 import os
@@ -52,6 +53,8 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import subprocess
+import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any, Optional
 import warnings
@@ -517,15 +520,92 @@ def test_variant_outputs_match_their_expected_files(
 @pytest.mark.native_kicad
 @pytest.mark.kicad_golden
 @requires_native_plotting
-def test_repeated_references_are_refused_before_any_output(
+def test_panel_copies_are_named_once_in_the_bom_and_each_placed(
     golden_modules: SimpleNamespace, tmp_path: Path
 ) -> None:
-    """Two footprints named R1 stop generation before a file is written."""
+    """A panel repeats R1 per board: the BOM names it once, the CPL places each copy."""
     board_path = _copy_board("repeated_references", tmp_path, golden_modules.pcbnew)
-    with pytest.raises(ValueError, match="duplicate component references"):
-        export_ordinary(golden_modules, board_path)
-    outputs = board_path.parent / "jlcpcb"
-    assert [path for path in outputs.rglob("*") if path.is_file()] == []
+    outputdir = export_ordinary(golden_modules, board_path)
+    bom, cpl = _assembly_files(outputdir)
+    assert [row[:2] for row in bom[1:]] == [["100n", "C1"], ["10k", "R1"]]
+    columns = cpl[0].index("Designator"), cpl[0].index("Mid X")
+    placed = sorted((row[columns[0]], float(row[columns[1]])) for row in cpl[1:])
+    assert [reference for reference, _ in placed] == ["C1", "R1", "R1"]
+    assert placed[2][1] - placed[1][1] == pytest.approx(5)
+
+
+def _assembly_files(outputdir: Path) -> tuple[list[list[str]], list[list[str]]]:
+    """Read the published BOM and CPL rows, header first."""
+    bom, cpl = (
+        list(csv.reader(next(outputdir.glob(pattern)).read_text("utf-8").splitlines()))
+        for pattern in ("BOM-*.csv", "CPL-*.csv")
+    )
+    return bom, cpl
+
+
+@pytest.mark.native_kicad
+@pytest.mark.kikit_panel
+@requires_native_plotting
+def test_kikit_panel_generates_like_its_board_with_every_copy_placed(
+    golden_modules: SimpleNamespace, tmp_path: Path
+) -> None:
+    """A KiKit panel generates (#144, #440, #963).
+
+    Each copy on the panel keeps its board's references. The BOM is the
+    board's own, naming each designator once, and the CPL places both copies.
+    KiKit's own fiducials and tooling holes (KiKit_FID_*, KiKit_TO_*) are
+    not copies of the board's parts and are left out of the comparison.
+    """
+    kikit = shutil.which("kikit", path=str(Path(sys.executable).parent))
+    if kikit is None:
+        pytest.skip("KiKit is not installed beside this Python")
+    board_path = _copy_board("two_layer", tmp_path, golden_modules.pcbnew)
+    panel_path = tmp_path / "panel" / "panel.kicad_pcb"
+    panel_path.parent.mkdir()
+    subprocess.run(
+        [
+            kikit,
+            "panelize",
+            "--layout",
+            "grid; rows: 1; cols: 2; space: 2mm",
+            "--tabs",
+            "fixed; width: 3mm",
+            "--cuts",
+            "mousebites; drill: 0.5mm; spacing: 1mm",
+            "--framing",
+            "railstb; width: 5mm; space: 2mm",
+            "--fiducials",
+            "3fid; hoffset: 5mm; voffset: 2.5mm",
+            "--tooling",
+            "3hole; hoffset: 2.5mm; voffset: 2.5mm; size: 1.5mm",
+            str(board_path),
+            str(panel_path),
+        ],
+        check=True,
+        timeout=300,
+    )
+    board_bom, board_cpl = _assembly_files(export_ordinary(golden_modules, board_path))
+    panel_bom, panel_cpl = _assembly_files(export_ordinary(golden_modules, panel_path))
+
+    assert panel_bom == board_bom
+    assert panel_cpl[0] == board_cpl[0]
+    x, y = board_cpl[0].index("Mid X"), board_cpl[0].index("Mid Y")
+    copies: dict[tuple[str, ...], list[tuple[float, float]]] = {}
+    for row in panel_cpl[1:]:
+        if row[0].startswith("KiKit_"):
+            continue
+        place = float(row[x]), float(row[y])
+        copies.setdefault(tuple(row[:x] + row[y + 1 :]), []).append(place)
+    assert sorted(copies) == sorted(
+        tuple(row[:x] + row[y + 1 :]) for row in board_cpl[1:]
+    )
+    offsets = set()
+    for places in copies.values():
+        assert len(places) == 2
+        (left_x, left_y), (right_x, right_y) = sorted(places)
+        offsets.add((round(right_x - left_x, 4), round(right_y - left_y, 4)))
+    assert len(offsets) == 1
+    assert offsets.pop()[1] == 0
 
 
 @pytest.mark.parametrize(

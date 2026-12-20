@@ -21,6 +21,8 @@ _VARIANT_API = ("GetVariantNamesForUI", "AddVariant")
 _GENERATOR_API = ("Generators",)
 # The KiCad majors whose golden fabrication outputs are recorded.
 _GOLDEN_BUILDS = Path(__file__).parent / "tests" / "golden" / "kicad_builds.json"
+# KiKit 1.8's number for Edge.Cuts, which KiCad 9 introduced.
+_KIKIT_EDGE_CUTS = 25
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -139,6 +141,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     )
     _skip_standalone_drc_where_it_crashes(session.items)
     _skip_golden_tests_without_recorded_outputs(session.items)
+    _skip_kikit_panels_where_kikit_misreads_layers(session.items)
     mode = session.config.getoption("require_native")
     if mode and not any(
         item.get_closest_marker(f"native_{mode}")
@@ -187,7 +190,7 @@ def _skip_tests_without_board_api(
 
     The skip follows the API a test needs, not a version number: KiCad 10
     added design variants, and KiCad 8 generators. A required native KiCad
-    lane accepts these skips and the two below, no other.
+    lane accepts these skips and the three below, no other.
     """
     marked = [item for item in items if item.get_closest_marker(marker)]
     if not marked:
@@ -262,6 +265,32 @@ def _skip_golden_tests_without_recorded_outputs(items: list[pytest.Item]) -> Non
         f"No golden outputs are recorded for KiCad {major}: "
         "tests/golden/kicad_builds.json lists the KiCad majors whose outputs "
         "are recorded"
+    )
+    for item in marked:
+        item.stash[_CAPABILITY_SKIP] = True
+        item.add_marker(pytest.mark.skip(reason=reason))
+
+
+def _skip_kikit_panels_where_kikit_misreads_layers(items: list[pytest.Item]) -> None:
+    """Skip KiKit panel tests on a KiCad whose layer numbers KiKit doesn't use.
+
+    KiKit 1.8 hardcodes KiCad 9's layer numbers. KiCad 7 and 8 number
+    Edge.Cuts 44, not 25, so KiKit finds no board edges there and refuses to
+    panelize. The KiCad 9 and 10 lanes install KiKit; a missing KiKit fails
+    those lanes.
+    """
+    marked = [item for item in items if item.get_closest_marker("kikit_panel")]
+    if not marked:
+        return
+    try:
+        pcbnew = importlib.import_module("pcbnew")
+    except ImportError:
+        return  # The tests' own fixtures report a missing KiCad.
+    if getattr(pcbnew, "Edge_Cuts", None) == _KIKIT_EDGE_CUTS:
+        return
+    reason = (
+        f"KiKit numbers Edge.Cuts {_KIKIT_EDGE_CUTS}, as KiCad 9 does, but this "
+        f"KiCad numbers it {getattr(pcbnew, 'Edge_Cuts', None)}"
     )
     for item in marked:
         item.stash[_CAPABILITY_SKIP] = True

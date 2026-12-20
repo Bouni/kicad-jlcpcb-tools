@@ -55,7 +55,11 @@ actual=$(dpkg --print-architecture)
 printf 'lane=%s uid=%s architecture=%s expected=%s\n' "$lane" "$(id -u)" "$actual" "$architecture" | tee "$artifacts/setup.log"
 [[ $(id -u) != 0 && $actual == "$architecture" ]]
 /usr/bin/python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install '.[dev]'
+extras=dev
+if [[ $lane == native-kicad-9 || $lane == native-kicad-10 ]]; then
+    extras=dev,panel-tests  # KiKit, which needs KiCad 9's layer numbers
+fi
+.venv/bin/python -m pip install ".[$extras]"
 pytest=(.venv/bin/python -m pytest -rs --junitxml="$artifacts/pytest.xml")
 case "$lane" in
     ordinary-tests)

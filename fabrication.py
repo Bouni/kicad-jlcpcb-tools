@@ -41,6 +41,7 @@ from pcbnew import (  # pylint: disable=import-error
     wxPoint,
 )
 
+from .board_parts import ASSEMBLY_FACTS, require_matching_copies
 from .bom_csv import BomGroup, plan_bom
 from .copper_zones import EmptyCopperZone, collect_empty_copper_zones
 from .correction_data import (
@@ -160,15 +161,7 @@ class Fabrication:
         parts: Iterable[dict[str, Any]],
     ) -> tuple[tuple[Any, ...], ...]:
         """Compare assembly decisions without supplier cache or table sort state."""
-        keys = (
-            "reference",
-            "value",
-            "footprint",
-            "lcsc",
-            "exclude_from_bom",
-            "exclude_from_pos",
-            "is_dnp",
-        )
+        keys = ("reference", *ASSEMBLY_FACTS)
         return tuple(sorted(tuple(part[key] for key in keys) for part in parts))
 
     def begin_ordinary_generation(
@@ -182,19 +175,22 @@ class Fabrication:
         self._validate_ordinary_board()
         filename = self.board.GetFileName()
         parts = tuple(dict(part) for part in self.parent.store.read_all())
-        if len({part["reference"] for part in parts}) != len(parts):
-            raise ValueError(
-                "Board has duplicate component references; repair them before generating"
-            )
+        require_matching_copies(parts)
         source = self._ordinary_mapping(parts)
         geometry = self._physical_geometry_snapshot()
 
         def validate_source() -> None:
-            """Reject changed board mappings or physical placement before output."""
+            """Reject changed board mappings or physical placement before output.
+
+            The mapping leaves out what only the copy check compares, such as
+            a footprint's library, so the fresh read is checked for copies too.
+            """
             self._validate_ordinary_board()
+            fresh = self.parent.store.read_all()
+            require_matching_copies(fresh)
             if (
                 self.board.GetFileName() != filename
-                or self._ordinary_mapping(self.parent.store.read_all()) != source
+                or self._ordinary_mapping(fresh) != source
                 or self._physical_geometry_snapshot() != geometry
             ):
                 raise RuntimeError(
