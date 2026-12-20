@@ -106,6 +106,43 @@ def test_mapping_change_cannot_mix_bom_with_prepared_cpl(
     assert not Path(exporter.get_cpl_csv_path()).exists()
 
 
+@pytest.mark.parametrize(
+    ("field", "changed"),
+    [("footprint_lib_id", "LibB:Power"), ("pad_count", 3), ("has_tht", True)],
+)
+def test_a_copy_changed_after_capture_is_refused_before_files_open(
+    runtime: SimpleNamespace, field: str, changed: Any
+) -> None:
+    """A panel copy that stops matching its twin mid-generation writes nothing."""
+    for part in runtime.parts:
+        part.update(
+            reference="R1",
+            value="10k",
+            footprint_lib_id="LibA:Power",
+            pad_count=2,
+            has_tht=False,
+        )
+    runtime.footprints[:] = [
+        make_footprint("R1", 0, 0, Point(10, 20)),
+        make_footprint("R1", 0, 0, Point(30, 40)),
+    ]
+    exporter = runtime.exporter
+    exporter.begin_ordinary_generation(runtime.corrections)
+    placements = exporter.prepare_cpl()
+    previous = Path(exporter.get_bom_csv_path())
+    previous.write_text("previous BOM\n")
+
+    runtime.parts[1][field] = changed
+
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+        exporter.generate_bom()
+    assert previous.read_text() == "previous BOM\n"
+    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+        exporter.write_cpl(placements)
+    assert not Path(exporter.get_cpl_csv_path()).exists()
+    exporter.end_ordinary_generation()
+
+
 def test_generation_end_discards_mapping_and_refreshes_correction_choice(
     runtime: SimpleNamespace,
 ) -> None:

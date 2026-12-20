@@ -180,11 +180,17 @@ class Fabrication:
         geometry = self._physical_geometry_snapshot()
 
         def validate_source() -> None:
-            """Reject changed board mappings or physical placement before output."""
+            """Reject changed board mappings or physical placement before output.
+
+            The mapping leaves out what only the copy check compares, such as
+            a footprint's library, so the fresh read is checked for copies too.
+            """
             self._validate_ordinary_board()
+            fresh = self.parent.store.read_all()
+            require_matching_copies(fresh)
             if (
                 self.board.GetFileName() != filename
-                or self._ordinary_mapping(self.parent.store.read_all()) != source
+                or self._ordinary_mapping(fresh) != source
                 or self._physical_geometry_snapshot() != geometry
             ):
                 raise RuntimeError(
