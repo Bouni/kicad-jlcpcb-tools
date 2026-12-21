@@ -181,7 +181,7 @@ markers = [
     "kicad_standalone_drc: runs KiCad's DRC outside KiCad; skipped on KiCad 10, where that crashes",
     "kicad_golden: compares outputs with tests/golden; skipped on a KiCad with none recorded",
     "kikit_panel: panelizes a board with KiKit; skipped on a KiCad that numbers layers as KiCad 7 and 8 do",
-    "os_input: real mouse/keyboard input; requires an isolated desktop",
+    "os_input: mouse, keyboard and window activation tests on an isolated desktop with a window manager",
 ]
 
 [tool.ruff.lint.flake8-pytest-style]
