@@ -819,8 +819,10 @@ The feature is isolated in `impedance/`:
   `wx.svg`. `board_copy.py` takes an independently owned native snapshot of
   current in-memory items and fill caches. Plotting operates on that copy, not
   the live board or canvas. Copper layers share a non-mirrored top-view orientation.
-- `net_metadata.py` reads native class membership, constraints, and pair identity
-  without changing assignments. `board_copy.py` also scopes temporary native
+- `kicad_backend/swig/net_classes.py` reads native class membership, constraints,
+  and pair identity into records without changing assignments. `net_metadata.py`
+  checks that they cover every routed net and digests the classes, so an approval
+  notices a changed class. `board_copy.py` also scopes temporary native
   board lifetimes without promoting borrowed SWIG wrappers to Python ownership.
   `text_context.py` preserves resolved live text on independent copies, and
   `palette.py` shares theme lookup and color decoding while keeping capture

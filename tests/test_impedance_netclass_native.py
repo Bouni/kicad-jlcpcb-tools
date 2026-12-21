@@ -162,8 +162,8 @@ class OpaqueVectorClass(NativeClass):
 
     def ContainsNetclassWithName(self, name: str) -> bool:
         """Preserve exact native whole-string behavior for non-wildcard names."""
-        assert not any(character in name for character in "*?\x00")
         self.queries.append(name)
+        assert not any(character in name for character in "*?\x00")
         return name in {item.name for item in self.constituents}
 
 
@@ -188,10 +188,11 @@ class NativeBoard(FakeBoard):
 
 
 def context(board: Any, routed_nets: tuple[str, ...] = ()) -> Any:
-    """Use the production adapter without requiring native KiCad in myenv."""
+    """Read the board and digest it as the production adapter does."""
     from impedance.net_metadata import netclass_context
+    from kicad_backend.swig.net_classes import read_net_classes
 
-    return netclass_context(board, routed_nets)
+    return netclass_context(read_net_classes(board), routed_nets)
 
 
 def test_snapshot_includes_native_classes_and_exact_constituents() -> None:
@@ -420,6 +421,7 @@ def test_unavailable_or_partial_metadata_fails_closed(corruption: str) -> None:
         del board.settings.effective["USB_D+"]
     result = context(board, routed)
     assert result.error
+    assert ("routed net" in result.error) is (corruption == "missing_routed_net")
     assert result.classes == ()
     assert result.memberships == ()
     assert result.digest == ""

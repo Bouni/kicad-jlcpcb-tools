@@ -11,7 +11,13 @@ from threading import Lock
 from typing import Any, Optional
 
 from .board_copy import BoardCopyError, _record_tokens, empty_board
-from .board_items import collection_items, generator_items, has_collection
+from .board_items import (
+    collection_items,
+    generator_items,
+    has_collection,
+    read_coupled_nets,
+    read_net_classes,
+)
 from .model import BoardSnapshot, Bounds, CopperFeature, CopperPolygon, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
@@ -958,10 +964,12 @@ def snapshot_board(
             )
         )
     net_classes = netclass_context(
-        board if netclass_source is None else netclass_source,
+        read_net_classes(board if netclass_source is None else netclass_source),
         (trace.net for trace in traces),
     )
-    differential_pairs = pairing_context(board, (trace.net for trace in traces))
+    differential_pairs = pairing_context(
+        read_coupled_nets(board), (trace.net for trace in traces)
+    )
     return BoardSnapshot(
         tuple(layers),
         tuple(sorted(traces, key=lambda trace: trace.trace_id)),

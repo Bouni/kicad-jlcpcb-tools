@@ -12,6 +12,7 @@ if "." in __package__:
         generator_items,
         has_collection,
     )
+    from ..kicad_backend.swig.net_classes import read_coupled_nets, read_net_classes
     from ..kicad_backend.swig.read import board_identity
     from ..kicad_backend.swig.settings import settings_dir
 else:
@@ -22,6 +23,7 @@ else:
         generator_items,
         has_collection,
     )
+    from kicad_backend.swig.net_classes import read_coupled_nets, read_net_classes
     from kicad_backend.swig.read import board_identity
     from kicad_backend.swig.settings import settings_dir
 
@@ -31,5 +33,7 @@ __all__ = [
     "container_items",
     "generator_items",
     "has_collection",
+    "read_coupled_nets",
+    "read_net_classes",
     "settings_dir",
 ]

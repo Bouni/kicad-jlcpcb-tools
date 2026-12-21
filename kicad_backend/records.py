@@ -46,6 +46,45 @@ class Capabilities:
 
 
 @dataclass(frozen=True)
+class NetClassSettings:
+    """What a net class sets, or what a net gets from all its classes."""
+
+    priority: int
+    # KiCad's name for each setting, in nanometres; None where it is not set
+    constraints: tuple[tuple[str, Optional[int]], ...]
+    tuning_profile: Optional[str]  # None on a KiCad whose classes have none
+
+
+@dataclass(frozen=True)
+class NetClassMembership:
+    """The net classes KiCad resolved for one net."""
+
+    net: str
+    classes: tuple[str, ...]  # by name, sorted
+    settings: NetClassSettings  # what the net gets from them together
+
+
+@dataclass(frozen=True)
+class NetClassFacts:
+    """The board's net classes and every named net's, or why they can't be read."""
+
+    # each class whose own settings KiCad gave, Default first; a class a net has
+    # but that is missing here is known by name only
+    definitions: tuple[tuple[str, NetClassSettings], ...] = ()
+    memberships: tuple[NetClassMembership, ...] = ()
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class CoupledNets:
+    """The nets KiCad pairs as differential, or why it can't say."""
+
+    nets: tuple[str, ...] = ()  # every named net of the board
+    pairs: tuple[tuple[str, str], ...] = ()  # each pair and its names sorted
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class FieldRecord:
     """One footprint field."""
 

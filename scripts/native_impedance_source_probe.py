@@ -70,6 +70,8 @@ def profile_acquisition_components(
         (adapter, "_board_settings_records", "board_settings"),
         (source, "text_context_records", "resolved_text"),
         (source, "project_context_records", "project_files"),
+        (source, "read_net_classes", "net_class_read"),
+        (source, "read_coupled_nets", "coupled_net_read"),
         (source, "netclass_context", "net_classes"),
         (source, "pairing_context", "differential_pairs"),
     )
