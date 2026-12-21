@@ -36,6 +36,7 @@ from impedance.render import (
     board_outline_bounds,
     section_viewport,
 )
+from kicad_backend.fake import FakeBackend
 from tests.test_impedance_controls import harness as _capture_harness
 from tests.test_impedance_text_context import Footprint, NativeText
 
@@ -719,6 +720,7 @@ def test_hidden_field_edits_preserve_saved_approval_and_cached_captures(
         _selected_output_variant=lambda: None,
         _snapshot=lambda: metadata_snapshot(board),
         parent=SimpleNamespace(pcbnew=SimpleNamespace(GetBoard=lambda: board)),
+        backend=FakeBackend(),
     )
     captures = capture_harness.integration.CaptureSession(controls, tmp_path)
     try:

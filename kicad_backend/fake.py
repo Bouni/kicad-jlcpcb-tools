@@ -32,6 +32,7 @@ from .edits import (
 from .records import (
     BoardInfo,
     BoardSnapshot,
+    Capabilities,
     ComponentEdit,
     ComponentRecord,
     ComponentState,
@@ -187,6 +188,9 @@ class FakeBackend:
     ``records`` holds each footprint's record for a variant by (key,
     variant); ``components`` hold the footprints' own Default states.
     ``current_variant`` is the editor's current variant.
+
+    ``capabilities`` are KiCad 10's, and ``settings_folder`` is what
+    ``settings_dir`` returns; a test sets either to stand for another KiCad.
     """
 
     def __init__(
@@ -209,6 +213,12 @@ class FakeBackend:
         self.fail_restores: set[str] = set()
         self.applied: list[str] = []
         self.lock = lock if lock is not None else BoardLock()
+        self.capabilities = Capabilities("10.0", layer_plots=True)
+        self.settings_folder = ""
+
+    def settings_dir(self) -> str:
+        """Return the settings folder the test gave, or ""."""
+        return self.settings_folder
 
     def info(self) -> BoardInfo:
         """Describe the board; raise BoardChanged once it is closed."""

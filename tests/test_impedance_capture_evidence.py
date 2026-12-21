@@ -33,6 +33,7 @@ def _session(harness: SimpleNamespace, directory: Path) -> tuple[Any, Any, Any]:
 
     controls = SimpleNamespace(
         parent=harness.parent,
+        backend=harness.backend,
         _selected_output_variant=lambda: state.variant,
         _snapshot=snapshot,
     )

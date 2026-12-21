@@ -18,6 +18,7 @@ import pytest
 from copper_zones import EmptyCopperZone
 
 from .fabrication_test_support import Point, modules as fabrication_modules
+from .impedance_backend_support import WindowBackend
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
     _make_window,
@@ -132,9 +133,7 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
         begin_generation=begin, end_generation=end, session=session, output_name="A"
     )
     window.project_path = str(tmp_path)
-    window.pcbnew = SimpleNamespace(
-        GetBoard=lambda: board, GetMajorMinorVersion=lambda: "10.0"
-    )
+    window.pcbnew = SimpleNamespace(GetBoard=lambda: board)
     window._variant_mode = True
     window._legacy_board = window_module.JLCPCBTools._legacy_board.__get__(window)
     window.build_generate_hook_env = (
@@ -628,10 +627,12 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     for widget in ("CheckBox", "Button", "StaticText"):
         monkeypatch.setattr(integration.wx, widget, Widget, raising=False)
     monkeypatch.setattr(
-        integration, "read_theme_context", lambda _pcbnew: "current-theme"
+        integration, "read_theme_context", lambda _settings_dir: "current-theme"
     )
     controls = generation.module.ImpedanceControls(
-        generation.window, SimpleNamespace(AddControl=lambda _control: None)
+        generation.window,
+        SimpleNamespace(AddControl=lambda _control: None),
+        WindowBackend(generation.window.pcbnew),
     )
     controls.preflight = MagicMock(return_value=plan)
     controls.verify_current = MagicMock()

@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 
 from . import capture_geometry
 from .board_copy import BoardCopyError, copy_for_render
+from .board_items import settings_dir
 from .capture_geometry import capture_viewport
 from .model import Bounds, Section, Trace
 from .palette import PaletteError, ThemeContext, read_theme_context
@@ -1842,7 +1843,7 @@ def _check_plot_transform(controller: Any) -> None:
 def _configured_color_theme(pcbnew_module: Any) -> str:
     """Read the selected native theme, with an actionable settings failure."""
     try:
-        return read_theme_context(pcbnew_module).name
+        return read_theme_context(settings_dir(pcbnew_module)).name
     except PaletteError as error:
         raise RenderError(str(error)) from error
 
@@ -1947,7 +1948,7 @@ class SectionRenderer:
         """Use one selected theme and background consistently throughout a capture."""
         if self._theme is None:
             try:
-                self._theme = read_theme_context(self.pcbnew)
+                self._theme = read_theme_context(settings_dir(self.pcbnew))
             except PaletteError as error:
                 raise RenderError(str(error)) from error
         return self._theme
@@ -1975,7 +1976,7 @@ class SectionRenderer:
         """Reject native layer pixels from a different persisted appearance."""
         expected = self._theme_context()
         try:
-            current = read_theme_context(self.pcbnew)
+            current = read_theme_context(settings_dir(self.pcbnew))
         except PaletteError as error:
             raise RenderError(str(error)) from error
         if current != expected:

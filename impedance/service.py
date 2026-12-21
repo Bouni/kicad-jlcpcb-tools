@@ -571,6 +571,7 @@ def export_reports(
     source_context: Optional[Callable[[], BoardSnapshot]] = None,
 ) -> ExportArtifacts:
     """Render once and create both reports before the caller publishes the ZIP."""
+    from .board_items import settings_dir
     from .html_report import OUTPUT_FILENAME as HTML_FILENAME, write_html_report
     from .palette import read_theme_context
     from .render import SectionRenderer
@@ -604,7 +605,7 @@ def export_reports(
     if not scratch_dir.is_dir():
         raise ValidationError("The impedance export scratch directory does not exist.")
     if appearance_context is None and renderer_factory is None:
-        appearance_context = lambda: read_theme_context(pcbnew_module)
+        appearance_context = lambda: read_theme_context(settings_dir(pcbnew_module))
     appearance = appearance_context() if appearance_context is not None else None
     if capture_cache is not None and (
         capture_identity is None

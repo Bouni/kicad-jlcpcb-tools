@@ -1,4 +1,4 @@
-"""Reach the board-collection readers in kicad_backend.swig.board_items.
+"""Reach the readers in kicad_backend.swig that still take a live board or pcbnew.
 
 The plugin loads impedance as a subpackage, and the standalone impedance
 tools load it on its own, so where kicad_backend is found depends on how
@@ -12,6 +12,8 @@ if "." in __package__:
         generator_items,
         has_collection,
     )
+    from ..kicad_backend.swig.read import board_identity
+    from ..kicad_backend.swig.settings import settings_dir
 else:
     # Standalone impedance tools import without the plugin package bootstrap.
     from kicad_backend.swig.board_items import (
@@ -20,5 +22,14 @@ else:
         generator_items,
         has_collection,
     )
+    from kicad_backend.swig.read import board_identity
+    from kicad_backend.swig.settings import settings_dir
 
-__all__ = ["collection_items", "container_items", "generator_items", "has_collection"]
+__all__ = [
+    "board_identity",
+    "collection_items",
+    "container_items",
+    "generator_items",
+    "has_collection",
+    "settings_dir",
+]

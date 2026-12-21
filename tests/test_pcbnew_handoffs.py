@@ -41,9 +41,8 @@ _LIVE_ACCESSORS = (
 )
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
-    # Impedance slice 1: net classes and the theme folder.
+    # Impedance slice 1: net classes.
     "impedance/net_metadata.py",
-    "impedance/palette.py",
     # Impedance slice 2: copper, freshness and context reads.
     "impedance/pcbnew_adapter.py",
     "impedance/render_context.py",

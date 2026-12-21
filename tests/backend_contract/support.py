@@ -123,8 +123,9 @@ class Board:
     has, in order, whether a footprint has a DNP flag, whether it keeps two
     fields with one name, whether a field other than Reference and Value
     can be shown, whether the fields after the built-in ones are sorted by
-    name, and whether an edit may set Reference. The SWIG builder takes them
-    from its KiCad's dialect; the defaults, KiCad 9's and 10's, are the fake's.
+    name, whether an edit may set Reference, and whether the layers of a board
+    copy can be plotted. The SWIG builder takes them from its KiCad's dialect;
+    the defaults, KiCad 10's, are the fake's.
     """
 
     backend: Any
@@ -139,6 +140,7 @@ class Board:
     shows_fields: bool = True
     sorts_fields: bool = False
     edits_reference: bool = True
+    layer_plots: bool = True
 
 
 def fake_board(

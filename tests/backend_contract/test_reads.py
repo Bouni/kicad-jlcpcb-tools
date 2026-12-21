@@ -1,6 +1,7 @@
 """What every backend reports about the open board and its footprints."""
 
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -235,6 +236,23 @@ def test_a_closed_board_raises_board_changed(
         made.backend.info()
     with pytest.raises(backend_modules.api.BoardChanged):
         made.backend.snapshot()
+
+
+def test_the_kicad_answers_without_an_open_board(board: MakeBoard) -> None:
+    """What the KiCad can do, and its settings folder, don't depend on a board.
+
+    The folder is KiCad's own, or "" when it gives none.
+    """
+    made = board([Part("R1")])
+    capabilities, folder = made.backend.capabilities, made.backend.settings_dir()
+
+    assert capabilities.kicad_version.split(".")[0].isdigit()
+    assert capabilities.layer_plots == made.layer_plots
+    assert folder == "" or Path(folder).is_absolute()
+
+    made.close()
+    assert made.backend.capabilities == capabilities
+    assert made.backend.settings_dir() == folder
 
 
 def _held(state: object) -> list[tuple[str, str, bool]]:

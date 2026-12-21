@@ -34,6 +34,10 @@ class Dialect:
       layer, so that its size and shape are read on a named layer.
     - ``holds_variants``: whether a board has design variants, each giving a
       footprint fields and assembly flags of its own.
+    - ``layer_plots``: whether a copy of the board can be made to plot its
+      layers. KiCad 7 to 9 have no ``BOARD.SetDesignSettings`` or
+      ``FormatBoardToFormatter`` to copy its settings with, and they format
+      each item's net as a number, which means nothing in the copy.
     """
 
     major: int
@@ -46,6 +50,7 @@ class Dialect:
     footprint_shape_class: str
     padstacks: bool
     holds_variants: bool
+    layer_plots: bool
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read every field of a footprint in KiCad's order, with its visibility.

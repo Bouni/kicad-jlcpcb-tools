@@ -59,7 +59,9 @@ def reader_api(
     harness.parent._legacy_board = guarded_board
     monkeypatch.setattr(evidence, "acquire_source_evidence", acquire)
     monkeypatch.setattr(adapter, "snapshot_board", build)
-    controls = harness.integration.ImpedanceControls(harness.parent, harness.toolbar)
+    controls = harness.integration.ImpedanceControls(
+        harness.parent, harness.toolbar, harness.backend
+    )
     return SimpleNamespace(
         controls=controls, state=state, native=harness, adapter=adapter
     )
@@ -178,7 +180,41 @@ def test_live_owner_key_distinguishes_replacement_but_not_native_proxy_aliases(
     assert len(api.state.builds) == 2
 
 
-@pytest.mark.parametrize("change", ["close", "replacement", "invalid_variant"])
+def _replace_during(
+    api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, step: str, board: Any
+) -> None:
+    """Let another board take ``board``'s place just before ``step`` returns."""
+    package = api.native.integration.__package__
+    owner = importlib.import_module(f"{package}.source_evidence")
+    if step == "snapshot_board":
+        owner = api.adapter
+    original = getattr(owner, step)
+
+    def replaced(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        board.this = 404
+        return result
+
+    monkeypatch.setattr(owner, step, replaced)
+
+
+@pytest.mark.parametrize("step", ["acquire_source_evidence", "snapshot_board"])
+def test_a_board_replaced_during_a_live_read_is_refused(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Evidence and geometry from two boards never make one snapshot."""
+    api = reader_api
+    _replace_during(api, monkeypatch, step, api.native.board)
+    with pytest.raises(
+        api.native.model.ValidationError, match="source board changed during reading"
+    ):
+        api.controls._live_snapshot()
+    assert api.controls._live_source_reader._snapshot is None
+
+
+@pytest.mark.parametrize(
+    "change", ["close", "replacement", "refused_by_window", "invalid_variant"]
+)
 def test_renderer_constructor_cannot_outlive_real_source_controls(
     reader_api: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -194,6 +230,8 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     render = importlib.import_module(f"{native.integration.__package__}.render")
     original = render.SectionRenderer
     after_close: list[int] = []
+    # The window says what to do about it, so its refusal is the one shown.
+    refusal = "The PCB was replaced. Reopen JLCPCB Tools."
 
     def construct(*args: Any, **kwargs: Any) -> Any:
         """Change the actual source owner without invalidating the capture session."""
@@ -204,6 +242,9 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
         elif change == "replacement":
             native.board = SimpleNamespace(**vars(native.board))
             native.board.this = 202
+        elif change == "refused_by_window":
+            native.board.this = 202
+            api.state.guard_error = native.model.ValidationError(refusal)
         else:
             native.parent._variant_controller = SimpleNamespace(
                 session=SimpleNamespace(output_variant=123)
@@ -214,7 +255,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     try:
         with pytest.raises(
             (native.model.ValidationError, api.adapter.BoardSnapshotError),
-            match="changed|closed|Select",
+            match=refusal if change == "refused_by_window" else "changed|closed|Select",
         ):
             captures.preview(section)
         assert captures.renderer is None
@@ -225,6 +266,83 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
             assert len(api.state.guards) == after_close[0]
     finally:
         captures.close()
+
+
+def test_controls_closed_while_the_board_is_identified_read_no_further(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad may have freed the board by the time it has said which one it is."""
+    api = reader_api
+    evidence = importlib.import_module(
+        api.native.integration.__package__ + ".source_evidence"
+    )
+    original = api.native.backend.info
+    calls = 0
+
+    def info() -> Any:
+        """Close on the second answer, the last one before the evidence is read."""
+        nonlocal calls
+        calls += 1
+        answer = original()
+        if calls == 2:
+            api.controls.close()
+        return answer
+
+    monkeypatch.setattr(api.native.backend, "info", info)
+    with pytest.raises(evidence.SourceSnapshotChanged):
+        api.controls._live_snapshot()
+    assert api.state.proofs == []
+
+
+def test_a_board_replaced_at_any_identity_read_is_not_previewed(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A preview refuses, or shows the board that is open when it returns."""
+    native = reader_api.native
+    original = native.backend.info
+    calls = 0
+    replace_at = 0
+    refused: list[int] = []
+
+    def info() -> Any:
+        """Open another board just before the chosen answer."""
+        nonlocal calls
+        calls += 1
+        if calls == replace_at:
+            native.board = SimpleNamespace(**vars(native.board))
+            native.board.this += 1
+        return original()
+
+    def preview() -> None:
+        """Preview with a new session, whose renderer must hold the open board."""
+        nonlocal calls
+        captures = native.integration.CaptureSession(reader_api.controls, tmp_path)
+        try:
+            snapshot = captures.snapshot()
+            section = native.matching.analyze(
+                _configuration(native), snapshot
+            ).sections[0]
+            calls = 0
+            try:
+                captures.preview(section)
+            except (
+                native.model.ValidationError,
+                reader_api.adapter.BoardSnapshotError,
+            ):
+                refused.append(replace_at)
+            else:
+                assert captures.renderer.board is native.board
+        finally:
+            captures.close()
+
+    monkeypatch.setattr(native.backend, "info", info)
+    preview()
+    reads = calls
+    assert not refused and reads > 1
+    while replace_at < reads:
+        replace_at += 1
+        preview()
+    assert refused
 
 
 def _output(api: SimpleNamespace, name: str = "A") -> Any:
@@ -257,6 +375,28 @@ def test_output_reader_reuses_final_variant_snapshot_and_checks_live_metadata(
     api.native.parent._variant_controller.session.output_variant = "B"
     with pytest.raises(ValueError, match="output variant changed"):
         api.controls.snapshot_output_board(board)
+
+
+@pytest.mark.parametrize("step", ["acquire_source_evidence", "snapshot_board"])
+@pytest.mark.parametrize("replaced", ["output", "live"])
+def test_a_board_replaced_during_an_output_read_is_refused(
+    reader_api: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced: str,
+    step: str,
+) -> None:
+    """The output copy and the open board that gives its classes both stay the same."""
+    api = reader_api
+    board = _output(api)
+    _replace_during(
+        api, monkeypatch, step, board if replaced == "output" else api.native.board
+    )
+    with pytest.raises(
+        api.native.model.ValidationError,
+        match="output source board changed during reading",
+    ):
+        api.controls.snapshot_output_board(board)
+    assert api.controls._output_source_reader._snapshot is None
 
 
 def test_output_selection_changed_during_build_cannot_publish_old_snapshot(

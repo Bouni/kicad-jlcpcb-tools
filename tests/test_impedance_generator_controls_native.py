@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from impedance.board_copy import NativeBoardOwner
+from kicad_backend.swig import SwigBackend
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native, pump, run_native
 
@@ -149,7 +150,7 @@ def _controls(api: SimpleNamespace, frame: Any, provider: Any, dbfile: Path) -> 
 
     frame.prepare_copper_zones = prepare_copper_zones
     toolbar = frame.CreateToolBar()
-    controls = api.integration.ImpedanceControls(frame, toolbar)
+    controls = api.integration.ImpedanceControls(frame, toolbar, SwigBackend(provider))
     controls.attach_store(SimpleNamespace(dbfile=dbfile))
     toolbar.Realize()
     assert controls.checkbox.IsEnabled()

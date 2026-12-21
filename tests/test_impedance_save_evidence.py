@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Optional
 
 import pytest
 
+from kicad_backend.fake import FakeBackend
 from tests.test_impedance_dialog import constructor_api as _constructor_api
 from tests.test_impedance_draft_dialog import draft_api as _draft_api
 from tests.test_impedance_netclass_dialog import apply_layer, view_all_rows
@@ -151,6 +152,7 @@ def save_api(
         _snapshot=snapshot,
         _source_revision=source_revision,
         snapshot_output_board=lambda _board: state.snapshot,
+        backend=FakeBackend(),
         parent=SimpleNamespace(
             pcbnew=SimpleNamespace(GetBoard=lambda: object()),
             fabrication=SimpleNamespace(copy_variant_board=Owner),

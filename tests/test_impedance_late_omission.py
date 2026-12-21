@@ -435,7 +435,7 @@ def test_late_omission_preserves_reports_for_the_next_generation(
     generation.failure_stage = "none"
     if reopen:
         controls = harness.integration.ImpedanceControls(
-            generation.window, harness.toolbar
+            generation.window, harness.toolbar, harness.backend
         )
         controls.attach_store(harness.store)
         generation.window._impedance = controls

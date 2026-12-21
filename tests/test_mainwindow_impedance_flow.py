@@ -13,6 +13,7 @@ import pytest
 from copper_zones import EmptyCopperZone
 from impedance.service import ExportArtifacts
 
+from .impedance_backend_support import WindowBackend
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import _make_window
 from .wx_harness import load_mainwindow, module, wx_stubs
@@ -623,6 +624,7 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         "ImpedanceDatabase",
         MagicMock(side_effect=sqlite3.OperationalError("Feature storage unavailable")),
     )
+    provider = SimpleNamespace(GetBoard=lambda: board)
     window = SimpleNamespace(
         _variant_mode=False,
         assembly_lookup=SimpleNamespace(invalidate=MagicMock()),
@@ -631,17 +633,19 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=runtime.BoardLock(),
+            check_board=MagicMock(),
+            backend=WindowBackend(provider),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
-        pcbnew=SimpleNamespace(
-            GetBoard=lambda: board, GetMajorMinorVersion=lambda: "10.0"
-        ),
+        pcbnew=provider,
         _legacy_board=lambda: board,
     )
-    window._impedance = runtime.ImpedanceControls(window, MagicMock())
+    window._impedance = runtime.ImpedanceControls(
+        window, MagicMock(), window.session.backend
+    )
     runtime.JLCPCBTools.init_store(window)
 
     assert window.store is store

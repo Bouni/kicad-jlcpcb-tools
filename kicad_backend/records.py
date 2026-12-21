@@ -38,6 +38,14 @@ class BoardInfo:
 
 
 @dataclass(frozen=True)
+class Capabilities:
+    """What the running KiCad can do for the plugin, whichever board is open."""
+
+    kicad_version: str  # as KiCad gives it: "10.0"
+    layer_plots: bool  # whether a copy of the board can be made to plot its layers
+
+
+@dataclass(frozen=True)
 class FieldRecord:
     """One footprint field."""
 

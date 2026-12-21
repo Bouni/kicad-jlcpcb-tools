@@ -18,6 +18,7 @@ class KiCad10(Dialect):
     footprint_shape_class = "PCB_SHAPE"
     padstacks = True
     holds_variants = True
+    layer_plots = True
 
     def group_board_item(self, pcbnew: Any, group: Any) -> Any:
         """Reach the BOARD_ITEM behind the EDA_GROUP that GetParentGroup() gives.

@@ -9,9 +9,10 @@ import logging
 from typing import Any, Optional
 
 from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread
-from ..records import BoardInfo, BoardSnapshot, ComponentEdit
+from ..records import BoardInfo, BoardSnapshot, Capabilities, ComponentEdit
 from .dialects import select
 from .read import board_identity, read_info, read_snapshot
+from .settings import settings_dir
 from .write import apply_edits, edits_needed
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +46,9 @@ class SwigBackend:
         self._dialect = select(pcbnew)
         self._commit = commit
         self.lock = lock if lock is not None else BoardLock()
+        self.capabilities = Capabilities(
+            str(pcbnew.GetMajorMinorVersion()), self._dialect.layer_plots
+        )
 
     def _board(self) -> Any:
         """Return the editor's board, or raise BoardChanged when it has none."""
@@ -52,6 +56,10 @@ class SwigBackend:
         if board is None:
             raise BoardChanged("The PCB editor no longer has an open board")
         return board
+
+    def settings_dir(self) -> str:
+        """Return KiCad's user settings folder, or "" when KiCad gives none."""
+        return settings_dir(self._pcbnew)
 
     def info(self) -> BoardInfo:
         """Identify the open board without reading its footprints."""

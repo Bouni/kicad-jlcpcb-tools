@@ -17,6 +17,7 @@ from typing import Optional, Protocol
 from .records import (
     BoardInfo,
     BoardSnapshot,
+    Capabilities,
     ComponentEdit,
     ComponentRecord,
     ComponentState,
@@ -182,9 +183,19 @@ class BoardBackend(Protocol):
     ``lock`` is the board's lock. The backend trips it as ``apply`` says,
     and the plugin's session uses this same lock, so the two always refuse
     the board together.
+
+    ``capabilities`` says what the running KiCad can do for the plugin.
     """
 
     lock: BoardLock
+    capabilities: Capabilities
+
+    def settings_dir(self) -> str:
+        """Return KiCad's user settings folder, or "" when KiCad gives none.
+
+        It holds KiCad's preferences and color themes, and needs no open board.
+        """
+        ...
 
     def info(self) -> BoardInfo:
         """Identify the open board without reading its footprints.
@@ -253,6 +264,7 @@ __all__ = [
     "BoardLock",
     "BoardSnapshot",
     "BoardUnread",
+    "Capabilities",
     "ComponentEdit",
     "ComponentRecord",
     "ComponentState",
