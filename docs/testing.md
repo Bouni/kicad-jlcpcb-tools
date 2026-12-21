@@ -51,10 +51,11 @@ python -m pytest -rs --require-native=kicad --kicad-major=10 -m native_kicad
 ```
 
 Use Python libraries matching the installed KiCad or wx packages. Set
-`--kicad-major` to the installed major (7, 8, 9, or 10). Mouse/keyboard tests
-require an isolated desktop with a window manager; Linux native tests can use
-Xvfb. These direct commands do not install the native libraries or provide that
-desktop.
+`--kicad-major` to the installed major (7, 8, 9, or 10). Mouse, keyboard and
+window activation tests require an isolated desktop with a window manager.
+The Linux workflow runs `os_input` under Xvfb with Openbox so it can minimize
+and restore real windows. These direct commands do not install the native
+libraries or provide that desktop.
 
 Required native modes reject missing libraries, empty native selections, and
 skipped native tests. The KiCad mode permits three skip categories: design

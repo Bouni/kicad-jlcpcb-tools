@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from .native_window_support import focus, modal_handler, plugin_action_host, window_ui
-from .native_wx_support import run_native
+from .native_wx_support import run_native, wait_until
 
 __all__ = ["window_ui"]
 pytestmark = pytest.mark.native_wx
@@ -58,6 +58,12 @@ def test_plugin_reports_startup_error_without_showing_partial_window(
     assert window_ui.messages == [str(error)]
 
 
+def _assert_only_plugin_frame(ui: Any) -> None:
+    frames = ui.wx.GetTopLevelWindows()
+    assert [w for w in frames if isinstance(w, type(ui.dialog))] == [ui.dialog]
+    assert not ui.messages
+
+
 def test_repeat_launch_brings_back_the_same_native_frame(window_ui: Any) -> None:
     """Exercise repeat launches and a close/reopen through the real action."""
 
@@ -72,12 +78,44 @@ def test_repeat_launch_brings_back_the_same_native_frame(window_ui: Any) -> None
         assert frame.IsShown()
         raised.assert_called_once_with()
         focused.assert_called_once_with()
-        assert [
-            w for w in ui.wx.GetTopLevelWindows() if isinstance(w, type(frame))
-        ] == [frame]
-        assert not ui.messages
+        _assert_only_plugin_frame(ui)
 
     window_ui.run(check, check)
+
+
+@pytest.mark.os_input
+@pytest.mark.parametrize("state", ["covered", "minimized", "hidden"])
+def test_repeat_launch_activates_existing_frame(window_ui: Any, state: str) -> None:
+    """A second launch restores the original window and takes focus from the editor."""
+
+    def check(ui: Any) -> None:
+        wx = ui.wx
+        frame = ui.dialog
+        editor = wx.GetApp().GetTopWindow()
+        wait_until(wx, frame.IsActive)
+        editor.Raise()
+        editor.SetFocus()
+        wait_until(wx, lambda: editor.IsActive() and not frame.IsActive())
+
+        if state == "minimized":
+            frame.Iconize()
+            wait_until(wx, frame.IsIconized)
+        elif state == "hidden":
+            frame.Hide()
+            assert not frame.IsShown()
+        else:
+            assert frame.IsShown() and not frame.IsIconized()
+
+        ui.invoke_plugin()
+
+        wait_until(
+            wx,
+            lambda: frame.IsShown() and not frame.IsIconized() and frame.IsActive(),
+            reason=f"Repeat launch did not restore and activate the {state} frame",
+        )
+        _assert_only_plugin_frame(ui)
+
+    window_ui.run(check)
 
 
 @pytest.mark.parametrize("variants", [False, True])
