@@ -1,0 +1,456 @@
+{
+  "layers": [
+    "F.Cu",
+    "In1.Cu",
+    "In2.Cu",
+    "In3.Cu",
+    "In4.Cu",
+    "B.Cu"
+  ],
+  "board_bounds": [
+    19925000,
+    19925000,
+    250075000,
+    350075000
+  ],
+  "traces": {
+    "count": 760,
+    "sha256": "5b214411f288f3d0de5305f00c6fda52bb956039a9c78e1a183ca16a6d37df18"
+  },
+  "copper_features": {
+    "count": 10600,
+    "sha256": "58d7bd4beddf8979659f96943c7e95fd6cd9a4c50410293dd3097e50c3f0ec4a"
+  },
+  "net_classes": [
+    "Default",
+    "USB 90 ohm CPWG",
+    "USB 90 ohm noncoplanar"
+  ],
+  "net_class_memberships": {
+    "GND": [
+      "Default"
+    ],
+    "JUSB01A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB01A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB01B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB01B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB02A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB02A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB02B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB02B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB03A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB03A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB03B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB03B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB04A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB04A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB04B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB04B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB05A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB05A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB05B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB05B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB06A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB06A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB06B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB06B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB07A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB07A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB07B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB07B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB08A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB08A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB08B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB08B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB09A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB09A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB09B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB09B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB10A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB10A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB10B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB10B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB11A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB11A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB11B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB11B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB12A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB12A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB12B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB12B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB13A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB13A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB13B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB13B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB14A_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB14A_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "JUSB14B_UNUSED_VBUS_1": [
+      "Default"
+    ],
+    "JUSB14B_UNUSED_VBUS_2": [
+      "Default"
+    ],
+    "USB01_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB01_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB02_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB02_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB03_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB03_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB04_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB04_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB05_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB05_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB06_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB06_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB07_D+": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB07_D-": [
+      "Default",
+      "USB 90 ohm noncoplanar"
+    ],
+    "USB08_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB08_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB09_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB09_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB10_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB10_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB11_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB11_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB12_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB12_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB13_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB13_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB14_D+": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ],
+    "USB14_D-": [
+      "Default",
+      "USB 90 ohm CPWG"
+    ]
+  },
+  "net_class_error": "",
+  "net_class_context_digest": "c382002d8efd5db42f70189efc328c1af6c25013211d115ede2f6cba46e81826",
+  "differential_pairs": [
+    [
+      "USB01_D+",
+      "USB01_D-"
+    ],
+    [
+      "USB02_D+",
+      "USB02_D-"
+    ],
+    [
+      "USB03_D+",
+      "USB03_D-"
+    ],
+    [
+      "USB04_D+",
+      "USB04_D-"
+    ],
+    [
+      "USB05_D+",
+      "USB05_D-"
+    ],
+    [
+      "USB06_D+",
+      "USB06_D-"
+    ],
+    [
+      "USB07_D+",
+      "USB07_D-"
+    ],
+    [
+      "USB08_D+",
+      "USB08_D-"
+    ],
+    [
+      "USB09_D+",
+      "USB09_D-"
+    ],
+    [
+      "USB10_D+",
+      "USB10_D-"
+    ],
+    [
+      "USB11_D+",
+      "USB11_D-"
+    ],
+    [
+      "USB12_D+",
+      "USB12_D-"
+    ],
+    [
+      "USB13_D+",
+      "USB13_D-"
+    ],
+    [
+      "USB14_D+",
+      "USB14_D-"
+    ]
+  ],
+  "differential_pair_error": "",
+  "context_digest": "2512d818168d8c6a3572aeca72195758bb51d3bf1cc3f7c3e69b0c47427dac35",
+  "source_fingerprint": "1a669a39775bc627e721114a77116329ba903ea8d98a375f4098de7e044ae1ec",
+  "reviewed_digest": "1ca9bc864fbd5a49a6c002beb9430419c305ff0fe632e46fb24c489d07b8a293",
+  "warnings": [
+    "Covered stubs (\u2298) are fully under same-net pad or via copper; review them in the list \u2014 they are not exported.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB08_D+; review its complete extent.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB09_D+; review its complete extent.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB10_D+; review its complete extent.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB11_D+; review its complete extent.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB12_D+; review its complete extent.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB13_D+; review its complete extent.",
+    "USB 90 ohm CPWG: branched route on F.Cu, net USB14_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB01_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB02_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB03_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB04_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB05_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB06_D+; review its complete extent.",
+    "USB 90 ohm noncoplanar: branched route on F.Cu, net USB07_D+; review its complete extent.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on B.Cu, nets USB13_D+, USB13_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on B.Cu, nets USB14_D+, USB14_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on F.Cu, nets USB09_D+, USB09_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on F.Cu, nets USB11_D+, USB11_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on F.Cu, nets USB13_D+, USB13_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on F.Cu, nets USB14_D+, USB14_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on In2.Cu, nets USB10_D+, USB10_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on In2.Cu, nets USB11_D+, USB11_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm CPWG: region on In2.Cu, nets USB14_D+, USB14_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on B.Cu, nets USB06_D+, USB06_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on F.Cu, nets USB02_D+, USB02_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on F.Cu, nets USB04_D+, USB04_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on F.Cu, nets USB06_D+, USB06_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on F.Cu, nets USB07_D+, USB07_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on In2.Cu, nets USB03_D+, USB03_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on In2.Cu, nets USB04_D+, USB04_D- falls below the capture readability target; all source tracks are retained for review.",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar: region on In2.Cu, nets USB07_D+, USB07_D- falls below the capture readability target; all source tracks are retained for review."
+  ],
+  "sections": [
+    "94caa3e3cfca662783d01491e6ace185c609a236f62c9580eb23578c93073ce9",
+    "cfc67b535e847eb906fceaa9f9cb1772e893c8414af29ae87c846596aa1f601e",
+    "c4647c428f0ee9d189f74bc051f948fa2a43f2824c13f141c80eec8bac75aa69",
+    "94d5515728d44e363f07dd1934093067bb61cf3a9a2c65eeb61933f673c2f0a1",
+    "ac59fadbe9f8b69d133c4b517f6966a1aef474e97c35aa4ccceb5c2621d39be9",
+    "8e8c305d01110c00550f0445ca8b437af007fed8166933b9dc5b6555bcd428e9",
+    "f58152228a790126c9d248315357a9242311e5a42393ab4861c5078f8b341a79",
+    "427cb2337e544e8ca756033c6b36f726ca8682a470c355f75b6e16d84d7bff12",
+    "9d2090a7f3f7e5cdfc889c39281abb055ee4c09ad97d24f232c854ec63bb5c41",
+    "b496ba34a6ba717b285a62f1c6326de006d53206c732efaeb4368aeffcb9f7f4",
+    "28c72d8f49002d2b3d008ea6ec7837d4ea789cf2e41c1d0684cd2e49035a8838",
+    "7b41df52de3a55f4281a65b6a1e68f9530d550b92539400a9501010abab9df09",
+    "1819a1e954c20dfb5300cfa9c27eab9e7318cad997a4cd7a06a1ed98b139054f",
+    "d1fdbf46fb0efe0b5a267ab5f278cd2b3bf7c95f4ba7a500ed19eccc635ffaf9",
+    "22d66e8534e124a647d51721227d641c95478232362c958b8ebdc96baeb25cd6",
+    "7344f9f853d70e09f4d323673dc7d0ef2b41c8b1cb4a45c686794074fc37b3fb",
+    "edd04d2e2b305b5017c8e35db39579e704c411f1e4674c1deb4dafa9ffcbbadd",
+    "77f2fb1158cd7ba497d27ec090307e253a2ec83591b773d75ad78b3baa20334f",
+    "1d24f53e655a808d5a8575cd4933fe9718078d7011c940dddfa227a83bf91415",
+    "2700f9f36ce38e4f828efbeadec4ac3d7c0980be64907ab05142fdea32bc9b0d",
+    "6f6ad1c1d7c14ba5f0b3d671220d8dcb38311a247657cbb2839017fe2a06c67f",
+    "4a7f3100a7d939065f63fd1d283fe19707ad233b1788be909e315a1174984057",
+    "64766679e8c1fd2bad0548147a831af323c03eb3ead2ef131dc71515ebbd9c12",
+    "b93ab1f515f5e7646809ec09286c9b955a66ff56cb61a6d8da361915aeaca2b0",
+    "f48f0b6fe3888b5824cf50d7867261bc8a797ffcceea4e7d171cf79f9688488f",
+    "f7a51d7c80330fc3ffe5d051c5b3f5505012ee7749134affc0dc762659975746",
+    "01d6e8d6277707ad59946c54f89ca27ef6ec09712f24ebbf708f2be50ecb7ccf",
+    "81e10ef7b3c5985bacd2110970bd685b4745ad67896c2a889a7d4892ad266194",
+    "c32ae775823c49f1dc03b4be2cb75f715f360554476953f43a6acf01e7a8cfa2",
+    "a4bcd9179bc8c24efc5fe96908bd5a5f3a395670bde34846e4e38902bebd3231",
+    "86e234c47624bd4437975d4daf7c748b23c88bd43d605d8eda4b56822307038d",
+    "10fdf2eb62ff3dde53b62b9c877a48a63ce95ba2541b07daf9172e32826936c7",
+    "ea2f228f532bf686b76cf17477738d415838f49e4def664de66ff6dc02daf3e2",
+    "c8a3b0146bd55e7bfdb4d3706f9ef825aa2abefb8bacd38253afce474654455e"
+  ],
+  "layer_approvals": {
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar B.Cu": "dda1ed855ebb25c72ae91dd899810ca3e7b848bbcd98db99ce461c6ef883c49e",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar F.Cu": "911785574d6d0f6d874429b673a9eb975be8b5028ab32864fd47ab78833440fb",
+    "usb-differential-90-ohm/USB 90 ohm noncoplanar In2.Cu": "348577bcb2dd7c119c4677e81d0e53e9e7f1cb117cf42a7c08c21e0b7b9c4b05",
+    "usb-differential-90-ohm/USB 90 ohm CPWG B.Cu": "acc57d56f1ec7db491f5a3235516a43799cdd4cd2bfe9685f1ecb3d1930c29fc",
+    "usb-differential-90-ohm/USB 90 ohm CPWG F.Cu": "dbf7526954582f21e806a0d8a5ac8a90ab72d1459e6141d97d04836556dde8e9",
+    "usb-differential-90-ohm/USB 90 ohm CPWG In2.Cu": "be16029af2259f17da771fca73a0bf8038e931096b32d88ba44dc5470ea5df46"
+  }
+}

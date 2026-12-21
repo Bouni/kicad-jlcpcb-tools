@@ -1,0 +1,48 @@
+{
+  "layers": [
+    "F.Cu",
+    "B.Cu"
+  ],
+  "board_bounds": [
+    89950000,
+    89950000,
+    140050000,
+    120050000
+  ],
+  "traces": {
+    "count": 4,
+    "sha256": "3a5d86db30329304ed0f0037e9ebad147966688d9c05a07bdc42f7218a58f63a"
+  },
+  "copper_features": {
+    "count": 0,
+    "sha256": "2e38e77b22c314a449e91fafed92a43826ac6aa403ae6a8acb6cf58239fbaf5d"
+  },
+  "net_classes": [
+    "Default"
+  ],
+  "net_class_memberships": {
+    "GROUPED": [
+      "Default"
+    ],
+    "TUNED": [
+      "Default"
+    ]
+  },
+  "net_class_error": "",
+  "net_class_context_digest": "7c8154fa3a6ba524830b28af9352689bc33618be43028a52428bcf220ffe0a24",
+  "differential_pairs": [],
+  "differential_pair_error": "",
+  "context_digest": "b2fb8b05f99dd5cf3042117640bb3f861b422e4aac66ae54f4bfe4a51727370a",
+  "source_fingerprint": "1848ec5e5682e7684533f6f34ceccbc8015e93230a257a8ba49f7ddf0132a4e7",
+  "reviewed_digest": "f2e4ca3e5e64126beb49802c2989b8b709508fe42f7c66aff5fdbad124ec9dc3",
+  "warnings": [],
+  "sections": [
+    "888f610af1b307623019188fe16db1511bdbe98ca6372aa83a01323f38d38dc0",
+    "16492115939849b42ff98aa981b6d3f5f7b67a2c7f6fa8a2c256072c33a7f6da",
+    "2ca94cfe45de5e878da9d36420a902066ef2114f5290895fe731b28d8f17aeaa"
+  ],
+  "layer_approvals": {
+    "golden B.Cu": "5045e99084969ed6341c789267a64dff2b66a3b61f9cbf0851e83d1087b35a33",
+    "golden F.Cu": "6fd6be4383a7f0da4d7f584b1a17b0ff7dd8b25eb60acf537299a525bc51c066"
+  }
+}
