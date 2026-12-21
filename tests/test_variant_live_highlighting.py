@@ -65,7 +65,9 @@ def test_edit_routes_publish_and_clear_both_highlights_synchronously(
             else:
                 ui.controller._on_edit(target, value)
             assert ui.controller.model is not previous
-            _assert_differences(ui, {"A": {field}} if changed else {})
+            # A DNP row adds nothing to the variant's BOM cost, so its price differs.
+            fields = {field, "price"} if field == "pop" else {field}
+            _assert_differences(ui, {"A": fields} if changed else {})
 
     window_ui.run(check)
 
@@ -177,7 +179,17 @@ def _publish_standard(
 ) -> None:
     """Wait for provider facts to reach the native grid through production callbacks."""
     ui.supplier.fetch_iter.return_value = iter(
-        [(lcsc, {"assembly_process": "SMT", "component_product_type": classification})]
+        [
+            (
+                lcsc,
+                {
+                    "assembly_process": "SMT",
+                    "component_product_type": classification,
+                    "least_number": 5,
+                    "loss_number": 0,
+                },
+            )
+        ]
     )
     ui.run_worker()
     wait_until(
@@ -237,7 +249,7 @@ def test_population_restores_only_eligible_standard_difference_cues(
                 )
             fields = {"lcsc"} if different else set()
             if not populated:
-                fields.add("pop")
+                fields.update({"pop", "price"})
             elif different:
                 fields.add("standard")
             _assert_differences(ui, {"A": fields} if fields else {})

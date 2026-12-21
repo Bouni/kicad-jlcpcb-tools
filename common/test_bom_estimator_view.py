@@ -349,6 +349,22 @@ def test_build_affected_part_rows_sorts_and_combines_relationships():
     ]
 
 
+def test_a_panel_reference_on_both_sides_gets_a_row_for_each():
+    """Copies of one reference on both sides show on both, as the reason counts."""
+    decision = _decision(
+        top_refs=frozenset({"R1"}),
+        bottom_refs=frozenset({"R1"}),
+        smt_populated_side_count=2,
+    )
+
+    rows = build_affected_part_rows(decision, [{"reference": "R1", "lcsc": "C1"}])
+
+    assert [(row["reference"], row["side"]) for row in rows] == [
+        ("R1", "TOP"),
+        ("R1", "BOT"),
+    ]
+
+
 def test_calculate_part_bom_cost_uses_raw_component_price_only():
     """Per-part cost helper returns only direct component contribution."""
     part = {"lcsc": "C123", "exclude_from_bom": 0}
@@ -396,3 +412,42 @@ def test_build_bom_estimate_view_model_returns_summary_and_highlights():
     assert view_model["mode"] == "Standard"
     assert view_model["reason_text"] == "standard part"
     assert view_model["highlight_refs"] == {"R1"}
+
+
+def test_summary_names_the_quantity_overhead_only_when_present():
+    """The direct cost line mentions JLC minimums/attrition only above $0.00."""
+    with_overhead = format_bom_estimate_summary(
+        _summary(component_cost=1.23, quantity_overhead_cost=0.18), 1, "Economic"
+    )[1]
+    assert "Direct BOM Cost: $1.23 (incl. $0.18 JLC minimums/attrition) |" in (
+        with_overhead
+    )
+    without = format_bom_estimate_summary(
+        _summary(component_cost=1.23, quantity_overhead_cost=0.0), 1, "Economic"
+    )[1]
+    assert "incl." not in without
+
+
+@pytest.mark.parametrize(
+    ("overhead", "shown"), [(0.004, False), (0.005, True), (0.0, False), (-0.2, False)]
+)
+def test_summary_overhead_text_follows_rounding(overhead, shown):
+    """The overhead appears only when it rounds above $0.00."""
+    line = format_bom_estimate_summary(
+        _summary(quantity_overhead_cost=overhead), 1, "Economic"
+    )[1]
+    assert ("incl." in line) is shown
+
+
+def test_summary_overhead_text_in_the_mode_unavailable_line():
+    """The conflict/unknown-mode details line also names the overhead."""
+    decision = _decision(
+        standard_only_refs=frozenset({"R1"}), economic_only_refs=frozenset({"R1"})
+    )
+    line = format_bom_estimate_summary(
+        _summary(component_cost=1.23, quantity_overhead_cost=0.18), 1, decision
+    )[1]
+    assert "Mode-dependent" in line
+    assert line.startswith(
+        "Direct BOM Cost: $1.23 (incl. $0.18 JLC minimums/attrition) |"
+    )

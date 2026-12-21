@@ -936,6 +936,7 @@ class JLCPCBTools(wx.Frame):
             get_board=self._held_board,
             is_force_standard_enabled=lambda: self.bom_estimator_force_standard,
             set_price_label=self.partlist_data_model.set_bom_price,
+            set_order_note=self.partlist_data_model.set_order_note,
             set_standard_only_refs=self._set_standard_only_refs,
             set_summary_text=self.bom_widget.set_summary_text,
             set_details_button_label=self.bom_widget.set_details_button_label,
@@ -2389,7 +2390,13 @@ class JLCPCBTools(wx.Frame):
             return
         assembly_process = metadata.get("assembly_process", "")
         component_product_type = metadata.get("component_product_type")
-        self.store.cache_lcsc_metadata(lcsc, assembly_process, component_product_type)
+        self.store.cache_lcsc_metadata(
+            lcsc,
+            assembly_process,
+            component_product_type,
+            least_number=metadata.get("least_number"),
+            loss_number=metadata.get("loss_number"),
+        )
         for part in self.store.read_all():
             if part["lcsc"] == lcsc:
                 self.partlist_data_model.set_assembly_metadata(part["reference"], part)

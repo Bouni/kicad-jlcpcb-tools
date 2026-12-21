@@ -43,7 +43,7 @@ def test_assembly_rows_preserve_capture_flags_facts_and_natural_reference_order(
         for ref in ("R10", "R2", "R1")
     )
     snapshot = _snapshot(store, parts, variants=("", "A"))
-    store.set_assembly_metadata("C200", "SMT", 0)
+    store.set_assembly_metadata("C200", "SMT", 0, least_number=5, loss_number=0)
     captured = store.assembly_rows(snapshot, "A")
     assert [p["reference"] for p in captured] == ["R1", "R2", "R10"]
     assert all(p["lcsc"] == "C200" and p["exclude_from_pos"] for p in captured)
@@ -51,10 +51,15 @@ def test_assembly_rows_preserve_capture_flags_facts_and_natural_reference_order(
     assert [p["is_dnp"] for p in captured] == [False, False, True]
     assert all(p["assembly_process"] == "SMT" for p in captured)
     assert all(p["component_product_type"] == 0 for p in captured)
+    assert all(p["least_number"] == 5 and p["loss_number"] == 0 for p in captured)
     changed = replace(
         snapshot, components=tuple(replace(p, lcsc="C300") for p in parts)
     )
     assert store.assembly_rows(changed, "A")[0]["lcsc"] == "C300"
+    assert all(
+        p["least_number"] is None and p["loss_number"] is None
+        for p in store.assembly_rows(changed, "A")
+    )
     store.set_assembly_metadata("C200", "THT", 2)
     assert captured[0]["lcsc"] == "C200" and captured[0]["assembly_process"] == "SMT"
     assert store.assembly_rows(snapshot, "A")[0]["assembly_process"] == "THT"
@@ -81,8 +86,8 @@ def test_saved_supplier_facts_reach_a_reopened_store(tmp_path: Path) -> None:
         "C100",
         "C200",
     }
-    first.set_assembly_metadata("C100", "SMT", 2)
-    first.set_assembly_metadata("C200", "SMT", None)
+    first.set_assembly_metadata("C100", "SMT", 2, least_number=5, loss_number=0)
+    first.set_assembly_metadata("C200", "SMT", None, least_number=5, loss_number=0)
     second = reopen()
     snapshot = _snapshot(second, parts, ("", "A"))
     assert second.get_missing_metadata(snapshot) == {"C200"}
@@ -103,7 +108,7 @@ def test_a_replaced_cache_serves_the_rows(tmp_path: Path) -> None:
     parts = (_component("", "C100"),)
     store.set_assembly_metadata("C100", "SMT", 2)
     replacement = store_module.AssemblyMetadataCache(str(tmp_path / "global.db"))
-    replacement.merge("C100", "THT", 0)
+    replacement.merge("C100", "THT", 0, least_number=5, loss_number=0)
     store.assembly_metadata = replacement
     assert store.assembly_metadata is replacement
     row = store.assembly_rows(_snapshot(store, parts, ("",)), "")[0]

@@ -47,8 +47,18 @@ def test_overlapping_lookups_classify_current_assignments(
     second.SetField("LCSC", "")
     ui.board.parts.append(second)
     metadata = {
-        "C1": {"assembly_process": "THT", "component_product_type": 1},
-        "C2": {"assembly_process": "SMT", "component_product_type": 2},
+        "C1": {
+            "assembly_process": "THT",
+            "component_product_type": 1,
+            "least_number": 5,
+            "loss_number": 0,
+        },
+        "C2": {
+            "assembly_process": "SMT",
+            "component_product_type": 2,
+            "least_number": 5,
+            "loss_number": 0,
+        },
     }
     ui.supplier.fetch_iter.side_effect = lambda codes: iter(
         (code, metadata[code]) for code in codes
@@ -123,7 +133,17 @@ def test_cached_assignment_immediately_restores_assembly_feedback(
     second.SetField("LCSC", "")
     ui.board.parts.append(second)
     ui.supplier.fetch_iter.return_value = iter(
-        [("C1", {"assembly_process": "SMT", "component_product_type": 2})]
+        [
+            (
+                "C1",
+                {
+                    "assembly_process": "SMT",
+                    "component_product_type": 2,
+                    "least_number": 5,
+                    "loss_number": 0,
+                },
+            )
+        ]
     )
 
     def check(ui: Any) -> None:
@@ -178,7 +198,12 @@ def test_assignment_preserves_partial_cached_metadata_while_retrying(
     ui = window_ui
     ui.board.names.clear()
     ui.board.current = ""
-    metadata = {"assembly_process": "THT", "component_product_type": 2}
+    metadata = {
+        "assembly_process": "THT",
+        "component_product_type": 2,
+        "least_number": 5,
+        "loss_number": 0,
+    }
     ui.supplier.fetch_iter.side_effect = [
         iter([("C1", {known: metadata[known]})]),
         iter([("C1", metadata)]),
@@ -220,7 +245,15 @@ def test_completion_storage_failure_disables_stale_rows_and_refreshes_summary(
 
     def partial_result(codes: tuple[str, ...]) -> Iterator[tuple[str, dict[str, Any]]]:
         assert set(codes) == {"C1", "C2"}
-        yield "C1", {"assembly_process": "SMT", "component_product_type": 2}
+        yield (
+            "C1",
+            {
+                "assembly_process": "SMT",
+                "component_product_type": 2,
+                "least_number": 5,
+                "loss_number": 0,
+            },
+        )
         raise OSError("supplier disconnected")
 
     ui.supplier.fetch_iter.side_effect = partial_result
@@ -267,8 +300,32 @@ def test_storage_recovery_restarts_lookup_and_rejects_old_delivery(
     ui.board.names.clear()
     ui.board.current = ""
     ui.supplier.fetch_iter.side_effect = [
-        iter([("C1", {"assembly_process": "THT", "component_product_type": 1})]),
-        iter([("C1", {"assembly_process": "SMT", "component_product_type": 2})]),
+        iter(
+            [
+                (
+                    "C1",
+                    {
+                        "assembly_process": "THT",
+                        "component_product_type": 1,
+                        "least_number": 5,
+                        "loss_number": 0,
+                    },
+                )
+            ]
+        ),
+        iter(
+            [
+                (
+                    "C1",
+                    {
+                        "assembly_process": "SMT",
+                        "component_product_type": 2,
+                        "least_number": 5,
+                        "loss_number": 0,
+                    },
+                )
+            ]
+        ),
     ]
 
     def recover(ui: Any) -> None:
@@ -308,7 +365,15 @@ def test_thread_start_failure_clears_pending_feedback_and_allows_retry(
     ui.board.names.clear()
     ui.board.current = ""
     ui.supplier.fetch_iter.side_effect = lambda codes: iter(
-        (code, {"assembly_process": "SMT", "component_product_type": 2})
+        (
+            code,
+            {
+                "assembly_process": "SMT",
+                "component_product_type": 2,
+                "least_number": 5,
+                "loss_number": 0,
+            },
+        )
         for code in codes
     )
 
@@ -362,9 +427,25 @@ def test_estimate_follows_a_result_while_the_next_code_is_pending(
 
     def fetch(codes: Any) -> Iterator[tuple[str, dict[str, Any]]]:
         assert sorted(codes) == ["C1", "C2"]
-        yield "C1", {"assembly_process": "SMT", "component_product_type": 2}
+        yield (
+            "C1",
+            {
+                "assembly_process": "SMT",
+                "component_product_type": 2,
+                "least_number": 5,
+                "loss_number": 0,
+            },
+        )
         assert release.wait(5), "the test never released the second result"
-        yield "C2", {"assembly_process": "SMT", "component_product_type": 0}
+        yield (
+            "C2",
+            {
+                "assembly_process": "SMT",
+                "component_product_type": 0,
+                "least_number": 5,
+                "loss_number": 0,
+            },
+        )
 
     ui.supplier.fetch_iter.side_effect = fetch
 

@@ -174,12 +174,14 @@ class BomEstimatorController:
         set_standard_only_refs: Callable[[set[str]], None],
         set_summary_text: Callable[[str], None],
         set_details_button_label: Callable[[object], None],
+        set_order_note: Callable[[str, str, str], None],
     ) -> None:
         self._read_parts = read_parts
         self._get_part_details = get_part_details
         self._get_board = get_board
         self._is_force_standard_enabled = is_force_standard_enabled
         self._set_price_label = set_price_label
+        self._set_order_note = set_order_note
         self._set_standard_only_refs = set_standard_only_refs
         self._set_summary_text = set_summary_text
         self._set_details_button_label = set_details_button_label
@@ -205,6 +207,14 @@ class BomEstimatorController:
         )
         for reference, label in result.price_labels.items():
             self._set_price_label(reference, label)
+        for part in parts:
+            reference = str(part.get("reference") or "")
+            if reference:
+                self._set_order_note(
+                    reference,
+                    str(part.get("lcsc") or ""),
+                    result.order_notes.get(reference, ""),
+                )
         self._set_standard_only_refs(set(result.decision.standard_only_refs))
         self._set_details_button_label(result.details_button_label)
         self._set_summary_text(result.summary_text)

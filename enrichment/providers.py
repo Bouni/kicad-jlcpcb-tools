@@ -68,6 +68,8 @@ class LCSCAssemblyMetadataProvider:
         """Fetch and normalize a single part code's metadata."""
         assembly_process = ""
         component_product_type = None
+        least_number = None
+        loss_number = None
         try:
             part_data = self._api.get_part_data(code)
             if part_data.get("success"):
@@ -76,9 +78,13 @@ class LCSCAssemblyMetadataProvider:
                 component_product_type = classify_component_product_type(
                     payload.get("componentProductType")
                 )
+                least_number = payload.get("leastNumber")
+                loss_number = payload.get("lossNumber")
         except Exception:  # pylint: disable=broad-exception-caught
             assembly_process = ""
             component_product_type = None
+            least_number = None
+            loss_number = None
 
         is_standard = component_product_type == ComponentProductType.STANDARD_ONLY
 
@@ -86,6 +92,8 @@ class LCSCAssemblyMetadataProvider:
             "assembly_process": assembly_process,
             "component_product_type": component_product_type,
             "is_standard_assembly": is_standard,
+            "least_number": least_number,
+            "loss_number": loss_number,
         }
 
     def fetch_iter(

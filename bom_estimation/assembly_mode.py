@@ -10,6 +10,24 @@ from typing import Optional
 MIN_ASSEMBLY_BOARDS = 2
 MAX_ASSEMBLY_BOARDS = 10000
 
+SQLITE_MAX_INT = 2**63 - 1
+
+
+def quantity_rule(value: object) -> Optional[int]:
+    """Return a JLC minimum or attrition count, or None when it is not one.
+
+    Zero is a real count (ICs lose none), so only an absent value is unknown. A
+    bool is an int to Python but never a count, and SQLite cannot store an
+    integer wider than 64 bits.
+    """
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= SQLITE_MAX_INT
+    ):
+        return value
+    return None
+
 
 def normalize_board_count(count: int) -> int:
     """Round up to two boards or a multiple of five within the estimator range."""

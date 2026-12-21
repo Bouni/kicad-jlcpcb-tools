@@ -94,11 +94,16 @@ class Store:
         assembly_process, component_product_type = self._assembly_metadata.get(
             facts["lcsc"]
         )
+        least_number, loss_number = self._assembly_metadata.quantity_rules(
+            facts["lcsc"]
+        )
         return {
             **facts,
             "stock": None,
             "assembly_process": assembly_process,
             "component_product_type": component_product_type,
+            "least_number": least_number,
+            "loss_number": loss_number,
         }
 
     def rows(self, snapshot: BoardSnapshot) -> list[dict[str, Any]]:
@@ -202,9 +207,18 @@ class Store:
         lcsc: str,
         assembly_process: Optional[str],
         component_product_type: object,
+        *,
+        least_number: object = None,
+        loss_number: object = None,
     ) -> None:
         """Merge supplier facts independently of any current footprint assignment."""
-        self._assembly_metadata.merge(lcsc, assembly_process, component_product_type)
+        self._assembly_metadata.merge(
+            lcsc,
+            assembly_process,
+            component_product_type,
+            least_number=least_number,
+            loss_number=loss_number,
+        )
 
     def set_assembly_metadata(
         self,

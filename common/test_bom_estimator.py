@@ -352,7 +352,7 @@ def test_build_standard_mode_context_highlights_standard_parts_and_multiside_ref
 
 
 def test_prepare_bom_price_labels_groups_demand_and_preserves_row_mapping() -> None:
-    """Shared assignments use one tier lookup; excluded or unnamed rows add no cost."""
+    """Shared assignments use one tier lookup; excluded rows add no cost; unnamed rows count toward their code's order."""
     parts = [
         {"reference": "R1", "lcsc": "C1", "exclude_from_bom": 0},
         {"reference": "R2", "lcsc": "C1", "exclude_from_bom": 0},
@@ -365,6 +365,7 @@ def test_prepare_bom_price_labels_groups_demand_and_preserves_row_mapping() -> N
         side_effect={
             "C1": {"price": "1-9:1.00,10-:0.50"},
             "C2": {"price": "5-:0.20"},
+            "C4": {"price": "1-:1.00"},
         }.get
     )
     labels = prepare_bom_price_labels(
@@ -379,4 +380,66 @@ def test_prepare_bom_price_labels_groups_demand_and_preserves_row_mapping() -> N
         "R4": "",
         "R5": "",
     }
-    assert [call.args for call in get_details.call_args_list] == [("C1",), ("C2",)]
+    assert [call.args for call in get_details.call_args_list] == [
+        ("C1",),
+        ("C2",),
+        ("C4",),
+    ]
+
+
+def test_hover_note_is_built_once_per_code(monkeypatch) -> None:
+    """A code's order note is shared by its references, not rebuilt for each."""
+    from bom_estimation import view
+
+    calls = []
+    real = view._order_note
+
+    def counting(order):
+        calls.append(order.lcsc)
+        return real(order)
+
+    monkeypatch.setattr(view, "_order_note", counting)
+    parts = [
+        {
+            "reference": f"R{i}",
+            "lcsc": "C1",
+            "exclude_from_bom": 0,
+            "least_number": 20,
+            "loss_number": 10,
+        }
+        for i in range(1, 4)
+    ]
+    _values, _labels, notes = view._prepare_bom_prices(
+        parts, 5, lambda _lcsc: {"price": "1-:0.01"}
+    )
+    assert calls == ["C1"]
+    assert len(notes) == 3
+    assert len(set(notes.values())) == 1
+
+
+def test_repeated_reference_shares_its_codes_order_by_distinct_references() -> None:
+    """A reference repeated on one code (a panel) splits the order once per reference."""
+    from bom_estimation import view
+
+    parts = [
+        {
+            "reference": reference,
+            "lcsc": "C1",
+            "exclude_from_bom": 0,
+            "pad_count": 1,
+            "has_tht": 0,
+            "least_number": 20,
+            "loss_number": 0,
+        }
+        for reference in ("R1", "R1", "R2")
+    ]
+    values, _labels, _notes = view._prepare_bom_prices(
+        parts, 2, lambda _lcsc: {"price": "1-:0.001", "type": "Basic"}
+    )
+    summary = calculate_bom_estimate(
+        parts, 2, lambda _lcsc: {"price": "1-:0.001", "type": "Basic"}
+    )
+    assert summary.component_cost == pytest.approx(0.02)
+    assert sum(value for value in values.values() if value is not None) == (
+        pytest.approx(summary.component_cost)
+    )

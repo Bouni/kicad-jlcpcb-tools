@@ -6,7 +6,7 @@ reviewed and tested independently from enrichment transport and presentation.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
 import contextlib
 from dataclasses import dataclass, field
 import json
@@ -14,7 +14,11 @@ from math import isfinite
 import re
 from typing import Optional
 
-from .assembly_mode import ComponentProductType, classify_component_product_type
+from .assembly_mode import (
+    ComponentProductType,
+    classify_component_product_type,
+    quantity_rule,
+)
 
 
 @dataclass
@@ -80,6 +84,10 @@ class BomEstimateSummary:
     assembly_cost: float = 0.0
     total_cost: float = 0.0
     cost_per_board: float = 0.0
+    # What JLC's minimums and attrition add to component_cost: each code's
+    # order cost less the cost of only the pieces the boards need, each priced
+    # at its own break. Negative when the order lands in a cheaper break.
+    quantity_overhead_cost: float = 0.0
     missing_prices: int = 0
     bom_part_count: int = 0
     smt_joint_count: int = 0
@@ -293,33 +301,200 @@ def _collect_billable_bom_parts(
     return bom_parts
 
 
-def _build_lcsc_quantities(
-    bom_parts: Iterable[Mapping[str, object]], board_count: int
-) -> dict[str, int]:
-    """Aggregate quantity per LCSC code for component pricing lookup."""
-    lcsc_quantities: dict[str, int] = {}
+@dataclass(frozen=True)
+class LcscOrder:
+    """What one LCSC code is ordered and priced at.
+
+    ``order_qty`` is ``max(least_number, need + loss_number * sides)`` when both
+    JLC rules are known, otherwise just ``need``.
+    """
+
+    lcsc: str
+    references: tuple[str, ...]
+    need: int
+    sides: int
+    least_number: Optional[int]
+    loss_number: Optional[int]
+    order_qty: int
+    unit_price: float
+    need_unit_price: float
+
+    @property
+    def rules_known(self) -> bool:
+        """Return True when both JLC rules are known."""
+        return self.least_number is not None and self.loss_number is not None
+
+    @property
+    def cost(self) -> Optional[float]:
+        """Return the order cost, or None when the code has no price."""
+        if self.unit_price < 0:
+            return None
+        return self.unit_price * self.order_qty
+
+    @property
+    def overhead(self) -> float:
+        """Return what the JLC rules add to the cost of only the pieces needed.
+
+        This is the order cost less ``need`` pieces at ``need_unit_price``, so
+        it is negative when the extra pieces reach a cheaper price break. A
+        need that no price break covers is priced at the order's own break.
+        """
+        cost = self.cost
+        if cost is None:
+            return 0.0
+        need_price = (
+            self.need_unit_price if self.need_unit_price >= 0 else self.unit_price
+        )
+        return cost - self.need * need_price
+
+
+def _first_rule(rows: list[Mapping[str, object]], key: str) -> Optional[int]:
+    """Return the first usable value of a JLC rule, or None if no row has one.
+
+    Only what ``quantity_rule`` accepts counts; anything else means the rule is
+    not known.
+    """
+    for row in rows:
+        value = row.get(key)
+        rule = quantity_rule(value)
+        if rule is not None:
+            return rule
+    return None
+
+
+def _rows_by_code(
+    bom_parts: Iterable[Mapping[str, object]],
+) -> dict[str, list[Mapping[str, object]]]:
+    """Group billable rows by LCSC code, keeping their order."""
+    rows_by_code: dict[str, list[Mapping[str, object]]] = {}
     for part in bom_parts:
-        lcsc = str(part.get("lcsc") or "")
-        lcsc_quantities[lcsc] = lcsc_quantities.get(lcsc, 0) + board_count
-    return lcsc_quantities
+        rows_by_code.setdefault(str(part.get("lcsc") or ""), []).append(part)
+    return rows_by_code
 
 
-def _calculate_component_costs(
-    lcsc_quantities: Mapping[str, int],
-    *,
-    run_context: _PricingRunContext,
-) -> tuple[float, int]:
-    """Calculate direct component cost and missing-price count."""
-    component_cost = 0.0
-    missing_prices = 0
-    for lcsc, quantity in lcsc_quantities.items():
-        details = run_context.get_cached_part_details(lcsc)
-        unit_price = get_unit_price(quantity, str(details.get("price") or ""))
-        if unit_price < 0:
-            missing_prices += 1
+def _placed_sides(
+    rows: list[Mapping[str, object]],
+    sides: Optional[Mapping[str, AbstractSet[str]]],
+) -> dict[str, set[str]]:
+    """Map each side a code's placed rows occupy to the references placed there.
+
+    Without a ``sides`` map, every placed reference counts as on one side.
+    """
+    placed_sides: dict[str, set[str]] = {}
+    for row in rows:
+        if bool(get_assembly_flags(row).get("exclude_from_pos", False)):
             continue
-        component_cost += unit_price * quantity
-    return component_cost, missing_prices
+        reference = str(row.get("reference") or "")
+        for side in ("",) if sides is None else sides.get(reference, ()):
+            placed_sides.setdefault(side, set()).add(reference)
+    return placed_sides
+
+
+def _order_quantity(
+    need: int, side_count: int, least_number: Optional[int], loss_number: Optional[int]
+) -> int:
+    """Return what JLC orders for ``need`` pieces under its rules, when known."""
+    if least_number is None or loss_number is None:
+        return need
+    return max(least_number, need + loss_number * side_count)
+
+
+def build_lcsc_orders(
+    bom_parts: Iterable[Mapping[str, object]],
+    board_count: int,
+    get_part_details: Callable[[str], dict],
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
+) -> dict[str, LcscOrder]:
+    """Work out the order JLC would charge for each LCSC code.
+
+    ``bom_parts`` is the output of ``_collect_billable_bom_parts``. A row is
+    placed when its ``exclude_from_pos`` flag is false. With a ``sides`` map,
+    which gives the sides of each reference's footprints, attrition applies
+    once per distinct side the code's placed references occupy; without one, a
+    code with any placed row counts one side.
+    """
+    orders: dict[str, LcscOrder] = {}
+    for lcsc, rows in _rows_by_code(bom_parts).items():
+        side_count = len(_placed_sides(rows, sides))
+        need = board_count * len(rows)
+        least_number = _first_rule(rows, "least_number")
+        loss_number = _first_rule(rows, "loss_number")
+        order_qty = _order_quantity(need, side_count, least_number, loss_number)
+        details = get_part_details(lcsc)
+        price = str(details.get("price") or "")
+        orders[lcsc] = LcscOrder(
+            lcsc=lcsc,
+            references=tuple(
+                str(row["reference"]) for row in rows if row.get("reference")
+            ),
+            need=need,
+            sides=side_count,
+            least_number=least_number,
+            loss_number=loss_number,
+            order_qty=order_qty,
+            unit_price=get_unit_price(order_qty, price),
+            need_unit_price=get_unit_price(need, price),
+        )
+    return orders
+
+
+def order_costs_without_each_reference(
+    bom_parts: Iterable[Mapping[str, object]],
+    board_count: int,
+    get_part_details: Callable[[str], dict],
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
+) -> dict[tuple[str, str], Optional[float]]:
+    """Return what each code's order would cost without each of its references.
+
+    Keys are ``(lcsc, reference)``, and the cost is that of
+    ``build_lcsc_orders`` over the code's other rows: 0.0 when none remain,
+    None when the code has no price. The remaining rows' need, sides and
+    rules follow from counts kept for the whole code, so a code shared by
+    many references takes one pass, not one pass per reference.
+    """
+    costs: dict[tuple[str, str], Optional[float]] = {}
+    for lcsc, rows in _rows_by_code(bom_parts).items():
+        counts: dict[str, int] = {}
+        for row in rows:
+            reference = str(row.get("reference") or "")
+            counts[reference] = counts.get(reference, 0) + 1
+        placed_sides = _placed_sides(rows, sides)
+        rules = {
+            key: [
+                (str(row.get("reference") or ""), rule)
+                for row in rows
+                if (rule := quantity_rule(row.get(key))) is not None
+            ]
+            for key in ("least_number", "loss_number")
+        }
+        price = str(get_part_details(lcsc).get("price") or "")
+        unit_prices: dict[int, float] = {}
+        for reference, count in counts.items():
+            if count == len(rows):
+                costs[(lcsc, reference)] = 0.0
+                continue
+            side_count = sum(
+                1
+                for placed in placed_sides.values()
+                if len(placed) > 1 or reference not in placed
+            )
+            least_number, loss_number = (
+                next((rule for owner, rule in rules[key] if owner != reference), None)
+                for key in ("least_number", "loss_number")
+            )
+            order_qty = _order_quantity(
+                board_count * (len(rows) - count),
+                side_count,
+                least_number,
+                loss_number,
+            )
+            if order_qty not in unit_prices:
+                unit_prices[order_qty] = get_unit_price(order_qty, price)
+            unit_price = unit_prices[order_qty]
+            costs[(lcsc, reference)] = (
+                None if unit_price < 0 else unit_price * order_qty
+            )
+    return costs
 
 
 def _scan_assembly_state(
@@ -367,6 +542,7 @@ def calculate_bom_estimate(
     pricing: AssemblyPricing | None = None,
     board_standard: bool | None = None,
     smt_populated_sides: int = 0,
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
 ) -> BomEstimateSummary:
     """Calculate BOM and assembly estimate totals.
 
@@ -395,17 +571,21 @@ def calculate_bom_estimate(
     if not bom_parts:
         return summary
 
-    lcsc_quantities = _build_lcsc_quantities(bom_parts, board_count)
-
     run_context = _PricingRunContext(get_part_details=get_part_details)
 
-    # Phase 2: direct component cost from quantity-tier prices.
-    component_cost, missing_prices = _calculate_component_costs(
-        lcsc_quantities,
-        run_context=run_context,
-    )
-    summary.component_cost = component_cost
-    summary.missing_prices = missing_prices
+    # Phase 2: per-code order quantity (JLC minimum and attrition) and price.
+    for order in build_lcsc_orders(
+        bom_parts,
+        board_count,
+        run_context.get_cached_part_details,
+        sides=sides,
+    ).values():
+        cost = order.cost
+        if cost is None:
+            summary.missing_prices += 1
+            continue
+        summary.component_cost += cost
+        summary.quantity_overhead_cost += order.overhead
 
     # Phase 3: assembly mode signals, joints, and surcharge sets.
     scan = _scan_assembly_state(

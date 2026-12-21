@@ -6,8 +6,8 @@ transport concerns.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
+from dataclasses import dataclass, field
 from functools import cache
 from math import isfinite
 import re
@@ -20,12 +20,15 @@ from .assembly_mode import (
 )
 from .pricing import (
     BomEstimateSummary,
-    _build_lcsc_quantities,
+    LcscOrder,
+    _collect_billable_bom_parts,
     _safe_int,
+    build_lcsc_orders,
     calculate_bom_estimate,
     calculate_part_bom_cost,
     get_assembly_flags,
     get_unit_price,
+    order_costs_without_each_reference,
 )
 
 ASSEMBLY_CAPABILITIES_SOURCE = (
@@ -107,6 +110,12 @@ def format_bom_estimate_summary(
         f"Missing prices {summary.missing_prices}"
     )
 
+    overhead_text = ""
+    if round(summary.quantity_overhead_cost, 2) > 0:
+        overhead_text = (
+            f" (incl. ${summary.quantity_overhead_cost:.2f} JLC minimums/attrition)"
+        )
+
     if board_standard is None or (
         isinstance(mode, AssemblyModeDecision) and mode.economic_only_conflict_refs
     ):
@@ -117,7 +126,8 @@ def format_bom_estimate_summary(
         )
         return (
             overview_line,
-            f"Direct BOM Cost: ${summary.component_cost:.2f} | {availability}",
+            f"Direct BOM Cost: ${summary.component_cost:.2f}{overhead_text} | "
+            f"{availability}",
         )
 
     overview_line = (
@@ -143,7 +153,7 @@ def format_bom_estimate_summary(
     )
 
     details_line = (
-        f"Direct BOM Cost: ${summary.component_cost:.2f} | "
+        f"Direct BOM Cost: ${summary.component_cost:.2f}{overhead_text} | "
         f"Fixed ${displayed_fixed_cost:.2f} "
         f"({surcharge_breakdown}, setup: ${displayed_setup_cost:.2f}, "
         f"stencil: ${summary.stencil_cost:.2f}, tht: ${summary.tht_setup_cost:.2f}) | "
@@ -260,7 +270,7 @@ def build_assembly_mode_reasons(
 def _natural_reference_key(reference: str):
     """Return a key that sorts R2 before R10 without type comparisons."""
     return tuple(
-        (0, int(token)) if token.isdigit() else (1, token.casefold())
+        (0, int(token)) if token.isdecimal() else (1, token.casefold())
         for token in re.split(r"(\d+)", reference)
     )
 
@@ -297,23 +307,37 @@ def build_affected_part_rows(
             relationships.append("Classification missing")
 
         part = parts_by_ref.get(reference, {})
-        side = "TOP" if reference in decision.top_refs else "BOT"
-        rows.append(
-            {
-                "relationship": "; ".join(relationships),
-                "reference": reference,
-                "value": str(part.get("value") or ""),
-                "lcsc": str(part.get("lcsc") or ""),
-                "side": side,
-            }
-        )
+        # A panel can place copies of one reference on both sides; each side
+        # gets its own row, as the reason's per-side counts do.
+        placed = [
+            side
+            for side, refs in (
+                ("TOP", decision.top_refs),
+                ("BOT", decision.bottom_refs),
+            )
+            if reference in refs
+        ]
+        for side in placed:
+            rows.append(
+                {
+                    "relationship": "; ".join(relationships),
+                    "reference": reference,
+                    "value": str(part.get("value") or ""),
+                    "lcsc": str(part.get("lcsc") or ""),
+                    "side": side,
+                }
+            )
     return rows
 
 
 def format_part_bom_price_label(
     part: Mapping[str, object], details: Mapping[str, object], board_count: int
 ) -> str:
-    """Build per-part BOM contribution label for UI display."""
+    """Build per-part BOM contribution label for UI display.
+
+    This prices the row alone at the ``board_count`` tier, without JLC's
+    minimum order or attrition.
+    """
     if part.get("exclude_from_bom"):
         return ""
 
@@ -430,7 +454,13 @@ def build_standard_mode_context(
 
 @dataclass(frozen=True)
 class BomEstimateResult:
-    """One calculation shared by the ordinary dialog and variant comparison."""
+    """One calculation shared by the ordinary dialog and variant comparison.
+
+    ``order_notes`` maps each billable reference whose JLC rules are known to
+    its hover line describing the code's order quantity. ``added_costs`` maps
+    each row to what it adds to its variant's component cost; the variant
+    matrix ranks by it.
+    """
 
     decision: AssemblyModeDecision
     prices: dict[str, Optional[float]]
@@ -438,6 +468,8 @@ class BomEstimateResult:
     summary: Optional[BomEstimateSummary]
     summary_text: str
     details_button_label: Optional[str]
+    order_notes: dict[str, str] = field(default_factory=dict)
+    added_costs: dict[str, Optional[float]] = field(default_factory=dict)
 
 
 def selected_assembly_parts(
@@ -458,7 +490,7 @@ def selected_assembly_parts(
 def _assembly_decision(
     parts: Iterable[Mapping[str, object]],
     board_count: int,
-    sides: Mapping[str, str],
+    sides: Mapping[str, AbstractSet[str]],
     force_standard: bool,
 ) -> AssemblyModeDecision:
     """Classify selected placements from supplied physical and supplier facts."""
@@ -469,12 +501,13 @@ def _assembly_decision(
     smt_sides: set[str] = set()
     for part in selected_assembly_parts(parts):
         reference = str(part["reference"])
-        side = sides.get(reference)
-        if side not in refs_by_side:
+        placed = [side for side in sides.get(reference, ()) if side in refs_by_side]
+        if not placed:
             continue
-        refs_by_side[side].add(reference)
-        if not _safe_int(part.get("has_tht")):
-            smt_sides.add(side)
+        for side in placed:
+            refs_by_side[side].add(reference)
+            if not _safe_int(part.get("has_tht")):
+                smt_sides.add(side)
         product_type = classify_component_product_type(
             part.get("component_product_type")
         )
@@ -492,36 +525,92 @@ def _assembly_decision(
     )
 
 
+def _order_note(order: LcscOrder) -> str:
+    """Describe the JLC order behind a code's cost, for hover text."""
+    attrition = ""
+    if order.loss_number and order.loss_number > 0 and order.sides > 0:
+        noun = "side" if order.sides == 1 else "sides"
+        attrition = f" + {order.loss_number} attrition × {order.sides} {noun}"
+    minimum = ""
+    if order.least_number is not None and order.least_number > 1:
+        minimum = f"; minimum {order.least_number}"
+    if not attrition and not minimum:
+        minimum = "; no minimum or attrition"
+    shared = ""
+    if len(set(order.references)) > 1:
+        ordered = sorted(set(order.references), key=_natural_reference_key)
+        shared = ", shared by " + ", ".join(ordered[:6])
+        if len(ordered) > 6:
+            shared += f", and {len(ordered) - 6} more"
+    return (
+        f"JLC order for {order.lcsc}: {order.order_qty} pcs "
+        f"({order.need} needed{attrition}{minimum}){shared}"
+    )
+
+
 def _prepare_bom_prices(
     parts: Iterable[Mapping[str, object]],
     board_count: int,
     get_part_details: Callable[[str], dict],
-) -> tuple[dict[str, Optional[float]], dict[str, str]]:
-    """Calculate each assigned part's unrounded cost and its display label.
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
+) -> tuple[dict[str, Optional[float]], dict[str, str], dict[str, str]]:
+    """Calculate each assigned part's unrounded cost, display label and note.
 
-    Price-column tiers include assigned DNP parts, preserving ordinary mode's
-    assignment-pricing policy. BOM totals separately omit unpopulated parts.
+    A billable referenced row carries its code's JLC order cost divided by the
+    code's billable references, so a code's labels add up to what the summary
+    charges. DNP rows do not count toward any code's price tier: a DNP row is
+    shown at its code's order unit price, or, when the code has no billable
+    row, at the tier for its own DNP rows. BOM-excluded and unassigned rows are
+    blank. The third result maps references to hover text for rows whose code
+    has known JLC rules.
     """
+    parts = list(parts)
     rows = [part for part in parts if part.get("reference")]
-    quantities = _build_lcsc_quantities(
-        [
-            part
-            for part in rows
-            if not part.get("exclude_from_bom") and part.get("lcsc")
-        ],
-        board_count,
+    orders = build_lcsc_orders(
+        _collect_billable_bom_parts(parts), board_count, get_part_details, sides
     )
-    unit_prices = {
-        lcsc: get_unit_price(quantity, str(get_part_details(lcsc).get("price") or ""))
-        for lcsc, quantity in quantities.items()
+    dnp_counts: dict[str, int] = {}
+    for part in parts:
+        lcsc = str(part.get("lcsc") or "")
+        if (
+            lcsc
+            and not part.get("exclude_from_bom")
+            and lcsc not in orders
+            and get_assembly_flags(part).get("is_dnp")
+        ):
+            dnp_counts[lcsc] = dnp_counts.get(lcsc, 0) + 1
+    dnp_unit_prices = {
+        lcsc: get_unit_price(
+            board_count * count, str(get_part_details(lcsc).get("price") or "")
+        )
+        for lcsc, count in dnp_counts.items()
     }
     values: dict[str, Optional[float]] = {}
     labels: dict[str, str] = {}
+    notes: dict[str, str] = {}
+    code_notes = {
+        lcsc: _order_note(order) for lcsc, order in orders.items() if order.rules_known
+    }
+    sharers = {lcsc: len(set(order.references)) for lcsc, order in orders.items()}
     for part in rows:
         reference = str(part["reference"])
         lcsc = str(part.get("lcsc") or "")
-        unit_price = None if part.get("exclude_from_bom") else unit_prices.get(lcsc)
-        cost = None if unit_price is None else unit_price * board_count
+        order = orders.get(lcsc)
+        unit_price: Optional[float] = None
+        cost: Optional[float] = None
+        if part.get("exclude_from_bom") or not lcsc:
+            pass
+        elif get_assembly_flags(part).get("is_dnp"):
+            unit_price = (
+                order.unit_price if order is not None else dnp_unit_prices[lcsc]
+            )
+            cost = unit_price * board_count
+        elif order is not None:
+            unit_price = order.unit_price
+            if order.cost is not None:
+                cost = order.cost / sharers[lcsc]
+            if order.rules_known:
+                notes[reference] = code_notes[lcsc]
         values[reference] = (
             cost
             if unit_price is not None
@@ -532,9 +621,55 @@ def _prepare_bom_prices(
             else None
         )
         labels[reference] = (
-            "" if unit_price is None else "N/A" if unit_price < 0 else f"${cost:.4f}"
+            ""
+            if unit_price is None
+            else "N/A"
+            if unit_price < 0 or cost is None
+            else f"${cost:.4f}"
         )
-    return values, labels
+    return values, labels, notes
+
+
+def _prepare_added_costs(
+    parts: Iterable[Mapping[str, object]],
+    board_count: int,
+    get_part_details: Callable[[str], dict],
+    sides: Optional[Mapping[str, AbstractSet[str]]] = None,
+) -> dict[str, Optional[float]]:
+    """Calculate what each row adds to its variant's component cost.
+
+    This is the drop in component cost if the row (every row with its
+    reference) were removed: its code's order cost, less the order cost of the
+    code's other billable rows. It is rounded to 9 places so equal costs
+    compare equal, and floored at zero: a row whose removal would move the
+    rest to a dearer price break adds nothing. A DNP row adds nothing, and
+    excluded, unassigned or unpriced rows are ``None``.
+    """
+    parts = list(parts)
+    billable = _collect_billable_bom_parts(parts)
+    orders = build_lcsc_orders(billable, board_count, get_part_details, sides)
+    rest_costs = order_costs_without_each_reference(
+        billable, board_count, get_part_details, sides
+    )
+    values: dict[str, Optional[float]] = {}
+    for part in parts:
+        reference = part.get("reference")
+        if not reference:
+            continue
+        reference = str(reference)
+        lcsc = str(part.get("lcsc") or "")
+        order = orders.get(lcsc)
+        added: Optional[float] = None
+        if part.get("exclude_from_bom") or not lcsc:
+            pass
+        elif get_assembly_flags(part).get("is_dnp"):
+            added = 0.0
+        elif order is not None and order.cost is not None:
+            rest_cost = rest_costs[(lcsc, reference)]
+            if rest_cost is not None:
+                added = max(0.0, round(order.cost - rest_cost, 9))
+        values[reference] = added
+    return values
 
 
 def prepare_bom_price_labels(
@@ -542,7 +677,11 @@ def prepare_bom_price_labels(
     board_count: int,
     get_part_details: Callable[[str], dict],
 ) -> dict[str, str]:
-    """Return display costs using aggregated quantity tiers for each LCSC."""
+    """Return display costs using aggregated quantity tiers for each LCSC.
+
+    The JLC minimum and attrition apply with ``sides=None``, so each code with
+    a placed row counts one side.
+    """
     return _prepare_bom_prices(parts, board_count, get_part_details)[1]
 
 
@@ -551,14 +690,18 @@ def evaluate_bom_estimate(
     board_count: int,
     get_part_details: Callable[[str], dict],
     *,
-    sides: Mapping[str, str],
+    sides: Mapping[str, AbstractSet[str]],
     force_standard: bool = False,
+    with_added_costs: bool = False,
 ) -> BomEstimateResult:
     """Prepare the complete estimate without reading a board or updating controls.
 
-    ``sides`` maps references to ``top`` or ``bottom``; absent footprints do not
-    participate in assembly mode selection. All prices in one evaluation use
-    the same catalog response for each LCSC number.
+    ``sides`` maps references to the sides, ``top`` or ``bottom``, of their
+    footprints: a panel can place copies of one reference on both. Absent
+    footprints do not participate in assembly mode selection. All prices in one
+    evaluation use the same catalog response for each LCSC number.
+    ``with_added_costs`` also fills ``added_costs``, which only the variant
+    matrix reads.
     """
     parts = list(parts)
     decision = _assembly_decision(parts, board_count, sides, force_standard)
@@ -580,8 +723,9 @@ def evaluate_bom_estimate(
         details,
         board_standard=decision.board_standard,
         smt_populated_sides=decision.smt_populated_side_count,
+        sides=sides,
     )
-    prices, labels = _prepare_bom_prices(parts, board_count, details)
+    prices, labels, notes = _prepare_bom_prices(parts, board_count, details, sides)
     return BomEstimateResult(
         decision,
         prices,
@@ -589,4 +733,8 @@ def evaluate_bom_estimate(
         summary,
         "\n".join(format_bom_estimate_summary(summary, board_count, decision)),
         assembly_mode_details_button_label(decision),
+        notes,
+        _prepare_added_costs(parts, board_count, details, sides)
+        if with_added_costs
+        else {},
     )

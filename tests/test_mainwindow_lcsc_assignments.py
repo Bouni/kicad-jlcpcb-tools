@@ -740,7 +740,9 @@ def test_opening_reads_saved_supplier_facts_from_global_db(
 ) -> None:
     """A board opened again starts with its saved classes and targets none."""
     path = tmp_path / "global.db"
-    mainwindow.AssemblyMetadataCache(str(path)).merge("C100", "SMT", 2)
+    mainwindow.AssemblyMetadataCache(str(path)).merge(
+        "C100", "SMT", 2, least_number=5, loss_number=0
+    )
     window = make_window(footprints=[Footprint(lcsc="C100")])
     assert window.store.get_part("R1")["component_product_type"] is None
     window.library.global_db_file = str(path)

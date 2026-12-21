@@ -23,6 +23,17 @@ from tests.variant_native_support import Board, assembly, backend_api
 __all__ = ["snapshot"]
 
 
+def different_parts(
+    source: assembly.BoardVariantSnapshot, component: str = "id10"
+) -> assembly.BoardVariantSnapshot:
+    """Give one component a different LCSC code in each variant."""
+    for number, variant in enumerate(("", "A", "B")):
+        source = evolve(
+            source, component=component, variants=(variant,), lcsc=f"C90{number}"
+        )
+    return source
+
+
 @pytest.mark.parametrize("raw,text,included", [(None, "None", True), (1, "1", False)])
 def test_native_boundary_normalizes_values_and_rejects_duplicate_edit_targets(
     raw: object, text: str, included: bool
@@ -122,6 +133,8 @@ def test_price_arrows_compare_known_unrounded_prices_with_the_cheapest(
     prices: tuple[Any, Any, Any],
     symbols: tuple[str, str, str],
 ) -> None:
+    if any(symbol in "↓↑" for symbol in symbols):
+        snapshot = different_parts(snapshot)
     facts = catalog(
         snapshot,
         {
@@ -176,6 +189,7 @@ def test_price_premiums_and_tooltips_keep_exact_values_and_missing_peer_count(
     expected: tuple[str, ...],
 ) -> None:
     """Premiums, including a free minimum, retain distinct shades and exact amounts."""
+    snapshot = different_parts(snapshot)
     metadata = catalog(
         snapshot,
         {
@@ -764,3 +778,64 @@ def test_stock_reserve_uses_full_demand_and_strict_threshold(
         )
         if not populated:
             assert "No populated BOM demand" in model.cell_details(*cell)
+
+
+def _price_row(
+    snapshot: assembly.BoardVariantSnapshot, prices: tuple[Any, Any, Any]
+) -> tuple[Any, int]:
+    facts = catalog(
+        snapshot,
+        {
+            v: {"price": p, "price_label": "$0.0001"}
+            for v, p in zip(("", "A", "B"), prices)
+        },
+    )
+    model = m.MatrixModel(snapshot, facts)
+    return model, model.row_for_component("id10")
+
+
+def test_same_part_ranks_same_when_its_order_share_differs(
+    snapshot: assembly.BoardVariantSnapshot,
+) -> None:
+    """A DNP sibling moves a part's share of one JLC order, not what is bought."""
+    model, row = _price_row(snapshot, ("0.0067", "0.02", "0.02"))
+    for variant in ("", "A", "B"):
+        comparison = model.price_comparison(row, model.column_for(variant, "price"))
+        assert comparison.direction == "same"
+        assert comparison.premium_ratio == 0
+        assert comparison.intensity_ratio == 0
+        assert "Same part in every variant, so its prices are not ranked" in (
+            model.cell_details(row, model.column_for(variant, "price"))
+        )
+
+
+def test_same_part_with_equal_prices_keeps_the_equal_price_sentence(
+    snapshot: assembly.BoardVariantSnapshot,
+) -> None:
+    model, row = _price_row(snapshot, ("0.02", "0.02", "0.02"))
+    details = model.cell_details(row, model.column_for("A", "price"))
+    assert "All known variant prices are equal" in details
+    assert "Same part in every variant" not in details
+
+
+def test_different_part_in_one_variant_still_ranks_prices(
+    snapshot: assembly.BoardVariantSnapshot,
+) -> None:
+    snapshot = evolve(snapshot, component="id10", variants=("B",), lcsc="C999")
+    model, row = _price_row(snapshot, ("0.0067", "0.02", "0.0067"))
+    directions = [
+        model.price_comparison(row, model.column_for(v, "price")).direction
+        for v in ("", "A", "B")
+    ]
+    assert directions == ["cheapest", "higher", "cheapest"]
+
+
+def test_same_part_keeps_an_unavailable_price_unknown(
+    snapshot: assembly.BoardVariantSnapshot,
+) -> None:
+    model, row = _price_row(snapshot, (None, "0.0067", "0.02"))
+    directions = [
+        model.price_comparison(row, model.column_for(v, "price")).direction
+        for v in ("", "A", "B")
+    ]
+    assert directions == ["unknown", "same", "same"]

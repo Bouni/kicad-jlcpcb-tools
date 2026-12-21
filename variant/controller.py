@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import re
 from typing import TYPE_CHECKING, Any, Optional
@@ -23,12 +23,27 @@ from ..derive_params import params_for_part
 from ..enrichment.worker import AssemblyMetadataLookup
 from ..partselector import PartSelectorDialog
 from ..search_prefill import field_prefills, prefill_search, shared_prefills
-from .assembly import BoardVariantSnapshot, VariantEdit
+from .assembly import BoardVariantSnapshot, ComponentVariantState, VariantEdit
 from .matrix_model import EDITABLE_FIELDS, CatalogMetadata, CorrectionState, MatrixModel
 from .matrix_view import MatrixTarget, VariantMatrixView, coordinates_for
 
 if TYPE_CHECKING:
     from ..schematicexport import ExportOutcome
+
+
+def _footprint_sides(
+    parts: Iterable[ComponentVariantState],
+) -> dict[str, frozenset[str]]:
+    """Return the sides of each reference's footprints; a panel can use both.
+
+    Variant parts say ``TOP`` or ``BOT``, as the position file does; the
+    estimate names the sides ``top`` and ``bottom``.
+    """
+    sides: dict[str, set[str]] = {}
+    for part in parts:
+        side = "bottom" if part.side == "BOT" else "top"
+        sides.setdefault(part.reference, set()).add(side)
+    return {reference: frozenset(found) for reference, found in sides.items()}
 
 
 @dataclass(frozen=True)
@@ -352,8 +367,9 @@ class VariantMainController:
                 rows,
                 self.dialog.bom_estimator_board_count,
                 self._details,
-                sides={part.reference: part.side.lower() for part in parts},
+                sides=_footprint_sides(parts),
                 force_standard=self.dialog.bom_estimator_force_standard,
+                with_added_costs=True,
             )
             estimates[variant.name] = result
             by_reference = {row["reference"]: row for row in rows}
@@ -371,7 +387,7 @@ class VariantMainController:
                     if classification_known
                     else None,
                     stock=catalog.get("stock"),
-                    price=result.prices.get(part.reference),
+                    price=result.added_costs.get(part.reference),
                     price_label=result.price_labels.get(part.reference, ""),
                     # A known class stays visible while a refresh runs or after
                     # one fails, as the ordinary window's Std column does.
@@ -675,6 +691,8 @@ class VariantMainController:
                 lcsc,
                 metadata.get("assembly_process", ""),
                 metadata.get("component_product_type"),
+                least_number=metadata.get("least_number"),
+                loss_number=metadata.get("loss_number"),
             )
             self._queue_render()
         except Exception as error:

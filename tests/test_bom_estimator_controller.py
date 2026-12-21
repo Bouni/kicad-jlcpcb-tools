@@ -60,6 +60,7 @@ def _make_controller(*, parts, board=None, details=None, force_standard=False):
         "button": [],
         "prices": [],
         "standard_refs": [],
+        "notes": [],
     }
     controller = BomEstimatorController(
         read_parts=lambda: parts,
@@ -67,6 +68,7 @@ def _make_controller(*, parts, board=None, details=None, force_standard=False):
         get_board=lambda: board or _board(),
         is_force_standard_enabled=lambda: force_standard,
         set_price_label=lambda *args: captured["prices"].append(args),
+        set_order_note=lambda *args: captured["notes"].append(args),
         set_standard_only_refs=lambda refs: captured["standard_refs"].append(set(refs)),
         set_summary_text=captured["summary"].append,
         set_details_button_label=captured["button"].append,
@@ -75,18 +77,22 @@ def _make_controller(*, parts, board=None, details=None, force_standard=False):
 
 
 @pytest.mark.parametrize(
-    ("parts", "board_count", "expected"),
+    ("parts", "board_count", "expected", "notes"),
     [
-        ([], 10, "BOM Estimate (10 boards): no parts"),
+        ([], 10, "BOM Estimate (10 boards): no parts", []),
         (
             [_part(exclude_from_bom=1)],
             5,
             "BOM Estimate (5 boards): no assigned BOM parts",
+            [("R1", "C1", "")],
         ),
     ],
 )
 def test_recompute_empty_states_clear_outputs(
-    parts: list[dict[str, Any]], board_count: int, expected: str
+    parts: list[dict[str, Any]],
+    board_count: int,
+    expected: str,
+    notes: list[tuple[str, str, str]],
 ) -> None:
     """Initial and later empty BOMs clear every output, including Standard refs."""
     controller, captured = _make_controller(parts=parts, board=_board(U1="top"))
@@ -97,6 +103,7 @@ def test_recompute_empty_states_clear_outputs(
         "button": [None],
         "prices": [],
         "standard_refs": [set()],
+        "notes": notes,
     }
     assert captured == empty_outputs
     previous_parts = parts[:]
@@ -203,3 +210,62 @@ def test_board_context_uses_direct_pos_and_filters_dnp_and_absent_footprints() -
 
     assert decision.standard_only_refs == frozenset({"U2"})
     assert decision.top_refs == frozenset({"R1", "U2"})
+
+
+def test_recompute_publishes_order_notes() -> None:
+    """Each priced row gets the JLC order line, or an empty note to clear it."""
+    controller, captured = _make_controller(
+        parts=[_part(least_number=20, loss_number=10), _part("R2", lcsc="C2")],
+        board=_board(R1="top", R2="top"),
+        details=_details(C1="0.10", C2="0.10"),
+    )
+
+    controller.recompute(2)
+
+    assert (
+        "R1",
+        "C1",
+        "JLC order for C1: 20 pcs (2 needed + 10 attrition \u00d7 1 side; minimum 20)",
+    ) in captured["notes"]
+    assert ("R2", "C2", "") in captured["notes"]
+    assert {reference for reference, _, _ in captured["notes"]} == {"R1", "R2"}
+
+
+@pytest.mark.parametrize(
+    ("copies", "pieces", "side_count"),
+    [
+        ((("R1", "top"), ("R1", "bottom")), 24, "2 sides"),
+        ((("R1", "top"), ("R2", "bottom")), 24, "2 sides"),
+        ((("R1", "top"), ("R1", "top")), 20, "1 side"),
+    ],
+    ids=("panel-both-sides", "two-references", "panel-one-side"),
+)
+def test_attrition_counts_each_copy_side_of_a_repeated_reference(
+    copies: tuple[tuple[str, str], ...], pieces: int, side_count: str
+) -> None:
+    """A panel copy on the other side loses parts there, as a second reference does.
+
+    A panel repeats each reference once per board, so one reference can be
+    placed on both sides. Its bottom copy adds attrition just as a part with
+    its own reference on the bottom does.
+    """
+    board = fake.FakeBackend(
+        fake.component(reference, uuid=f"u{index}", side=side)
+        for index, (reference, side) in enumerate(copies)
+    ).snapshot()
+    parts = [
+        _part(reference, lcsc="C25804", least_number=20, loss_number=10)
+        for reference, _ in copies
+    ]
+    controller, captured = _make_controller(
+        parts=parts, board=board, details=_details(C25804="0.10")
+    )
+
+    decision = controller.recompute(2)
+
+    note = next(note for _, lcsc, note in captured["notes"] if lcsc == "C25804")
+    assert note.startswith(
+        f"JLC order for C25804: {pieces} pcs (4 needed + 10 attrition \u00d7 {side_count}"
+    )
+    sides = {side for _, side in copies}
+    assert decision.smt_populated_side_count == len(sides)

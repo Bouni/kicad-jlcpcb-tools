@@ -722,6 +722,13 @@ def test_informational_artwork_is_compact_readable_and_preserves_selection(
         modules[1],
         rows=2,
         variants=variants,
+        changes={
+            (row, variant): {"lcsc": f"C9{index}"}
+            for row in range(2)
+            for index, variant in enumerate(variants)
+        }
+        if field == "price" and expected[0] != "-"
+        else None,
         catalog={
             (row, variant): {
                 field: value,

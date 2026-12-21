@@ -11,7 +11,12 @@ from .native_wx_support import wait_until
 
 __all__ = ["window_ui"]
 pytestmark = pytest.mark.native_wx
-STANDARD_METADATA = {"assembly_process": "SMT", "component_product_type": 2}
+STANDARD_METADATA = {
+    "assembly_process": "SMT",
+    "component_product_type": 2,
+    "least_number": 5,
+    "loss_number": 0,
+}
 
 
 def _standard_cell(
@@ -111,6 +116,22 @@ def test_background_classification_updates_standard_and_real_estimate(
             _complete(ui, 0)
             _assert_classification(ui, False, "known")
             assert_catalog()
+
+    window_ui.run(check)
+
+
+def test_a_bottom_side_part_reaches_the_variant_assembly_decision(
+    window_ui: Any,
+) -> None:
+    """A flipped footprint counts on the bottom, as outside a variant session."""
+    window_ui.board.parts[0].IsFlipped = lambda: True
+
+    def check(ui: Any) -> None:
+        _complete(ui, 0)
+        decision = ui.dialog.bom_estimator_decision
+        assert decision.bottom_refs == {"R1"}
+        assert decision.top_refs == set()
+        assert decision.smt_populated_side_count == 1
 
     window_ui.run(check)
 

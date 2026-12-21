@@ -145,7 +145,11 @@ def test_listed_references_start_with_a_word_character_or_hyphen(
 def test_lookups_find_the_first_footprint_in_board_order(
     parts: SimpleNamespace,
 ) -> None:
-    """A repeated reference resolves as KiCad's own lookup does; sides follow it."""
+    """A repeated reference resolves as KiCad's own lookup does.
+
+    Its sides are those of every copy, since a panel can place copies of one
+    reference on both sides.
+    """
     fake = parts.fake
     snapshot = fake.FakeBackend(
         [
@@ -158,8 +162,8 @@ def test_lookups_find_the_first_footprint_in_board_order(
     assert parts.board_parts.find_component(snapshot, "R1").uuid == "b"
     assert parts.board_parts.find_component(snapshot, "R9") is None
     assert parts.board_parts.placement_sides(snapshot, ["R1", "C1", "R9"]) == {
-        "R1": "bottom",
-        "C1": "top",
+        "R1": {"bottom", "top"},
+        "C1": {"top"},
     }
 
 

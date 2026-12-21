@@ -245,7 +245,7 @@ def test_saved_facts_reach_a_store_opened_later(tmp_path: Path) -> None:
         tmp_path, (footprint,), store_module.AssemblyMetadataCache(path)
     )
     assert first.get_assembly_enrichment_targets() == {"C1": ["R1"]}
-    first.cache_lcsc_metadata("c1", "SMT", 2)
+    first.cache_lcsc_metadata("c1", "SMT", 2, least_number=5, loss_number=0)
     reopened = _saved_store(
         tmp_path, (footprint,), store_module.AssemblyMetadataCache(path)
     )
@@ -256,7 +256,9 @@ def test_saved_facts_reach_a_store_opened_later(tmp_path: Path) -> None:
 def test_aged_facts_are_fetched_again_but_stay_in_use(tmp_path: Path) -> None:
     """A month-old class is refreshed in the background, never blanked."""
     path = tmp_path / "global.db"
-    store_module.AssemblyMetadataCache(str(path)).merge("C1", "SMT", 2)
+    store_module.AssemblyMetadataCache(str(path)).merge(
+        "C1", "SMT", 2, least_number=1, loss_number=0
+    )
     with closing(sqlite3.connect(path)) as con, con:
         con.execute("UPDATE lcsc_assembly_metadata SET fetched_at = 0")
     store = _saved_store(
@@ -285,8 +287,14 @@ def test_get_assembly_enrichment_targets_uses_or_logic(tmp_path: Path) -> None:
         for index in range(1, len(metadata) + 1)
     )
     s = _saved_store(tmp_path, footprints)
-    for footprint, (process, product_type) in zip(footprints, metadata):
-        assert s.set_assembly_metadata(footprint.GetReference(), process, product_type)
+    for index, (process, product_type) in enumerate(metadata, start=1):
+        s.cache_lcsc_metadata(
+            f"C{index}",
+            process,
+            product_type,
+            least_number=1,
+            loss_number=0,
+        )
 
     targets = s.get_assembly_enrichment_targets()
 

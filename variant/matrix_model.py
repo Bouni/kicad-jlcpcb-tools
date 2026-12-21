@@ -122,6 +122,7 @@ class PriceComparison:
     variant_count: int
     premium_ratio: float = 0.0
     intensity_ratio: float = 0.0
+    same_part: bool = False
 
 
 @dataclass(frozen=True)
@@ -605,13 +606,22 @@ class MatrixModel:
             positive = [amount for amount in known if amount > 0]
             minimum_positive = min(positive) if positive else None
             all_equal = len(known) >= 2 and minimum == max(known)
+            codes = set()
+            for name in self.variants:
+                state = self.snapshot.get(component_id, name)
+                unknown = state.assignment.status in _UNKNOWN_ASSIGNMENTS
+                codes.add(None if unknown else normalize_lcsc(state.lcsc))
+            # A row on the same part in every variant is not ranked: what it
+            # adds then changes only through other rows or its own population,
+            # which other columns show.
+            same_part = len(codes) == 1 and bool(next(iter(codes)))
             comparisons = {}
             for name, amount in amounts.items():
                 premium = 0.0
                 intensity = 0.0
                 if amount is None or len(known) < 2:
                     direction = "unknown"
-                elif all_equal:
+                elif all_equal or same_part:
                     direction = "same"
                 elif amount == minimum:
                     direction = "cheapest"
@@ -631,6 +641,7 @@ class MatrixModel:
                     len(self.variants),
                     premium,
                     intensity,
+                    same_part and not all_equal,
                 )
             self._price_comparisons[component_id] = comparisons
         return self._price_comparisons[component_id][self.columns[column].variant]
@@ -782,13 +793,13 @@ class MatrixModel:
             comparison = self.price_comparison(row, column)
             details = [
                 details[0],
-                f"BOM price (USD, current board count): ${comparison.amount:f}"
+                f"Adds to this variant's BOM cost (USD, current board count): ${comparison.amount:f}"
                 if comparison.amount is not None
                 else "BOM price unavailable",
             ]
             metadata = self._metadata_for(physical.component_id, spec.variant)
             if metadata.price_label:
-                details.append(f"Estimator label: {metadata.price_label}")
+                details.append(f"Parts list price: {metadata.price_label}")
             if comparison.direction == "higher":
                 premium = (
                     f"{comparison.premium_ratio * 100:.2f}% above the cheapest known price"
@@ -801,7 +812,11 @@ class MatrixModel:
             elif comparison.direction == "cheapest":
                 details.append("Cheapest known variant price (including ties)")
             elif comparison.direction == "same":
-                details.append("All known variant prices are equal")
+                details.append(
+                    "Same part in every variant, so its prices are not ranked"
+                    if comparison.same_part
+                    else "All known variant prices are equal"
+                )
             elif comparison.amount is not None:
                 details.append("No other known variant price to compare")
             if comparison.minimum is not None:

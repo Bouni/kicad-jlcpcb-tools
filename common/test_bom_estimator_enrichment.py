@@ -11,6 +11,8 @@ _EMPTY_METADATA = {
     "assembly_process": "",
     "component_product_type": None,
     "is_standard_assembly": False,
+    "least_number": None,
+    "loss_number": None,
 }
 
 
@@ -26,6 +28,8 @@ class _FakeApi:
                     "data": {
                         "assemblyProcess": "SMT",
                         "componentProductType": self.product_type,
+                        "leastNumber": 20,
+                        "lossNumber": 0,
                     }
                 },
             }
@@ -42,6 +46,8 @@ def test_fetch_assembly_processes_uses_provider_contract():
             "assembly_process": "SMT",
             "component_product_type": 2,
             "is_standard_assembly": True,
+            "least_number": 20,
+            "loss_number": 0,
         },
         "C2": _EMPTY_METADATA,
     }
