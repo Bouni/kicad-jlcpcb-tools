@@ -522,6 +522,75 @@ def test_main_refuses_to_package_a_listed_version_again(monkeypatch, capsys):
     assert captured.err.startswith("::error::2026.1216 is in the plugin manager")
 
 
+def _keep_list_feed(tmp_path, *packages):
+    """Write a feed file with these packages; return its path."""
+    path = tmp_path / "packages.json"
+    path.write_text(json.dumps({"packages": list(packages)}), encoding="utf-8")
+    return str(path)
+
+
+def test_keep_list_reads_the_unfilled_template():
+    """The template is not JSON until the archive script fills in its numbers."""
+    template = (
+        '{"keep_on_update": ["plugins/[^/]+/a\\\\.json$", "b"],'
+        ' "versions": [{"version": "VERSION_HERE", "download_size": SIZE_HERE}]}'
+    )
+    assert rv.keep_list(template) == [r"plugins/[^/]+/a\.json$", "b"]
+    with pytest.raises(rv.ReleaseError, match="has no keep_on_update"):
+        rv.keep_list('{"versions": []}')
+
+
+def test_check_keep_list_accepts_the_template_list(tmp_path, capsys):
+    """The feed's list matches in any order; another plugin's list is not read."""
+    wanted = rv.keep_list(Path(rv.TEMPLATE).read_text(encoding="utf-8"))
+    feed = _keep_list_feed(
+        tmp_path,
+        {"identifier": "other.plugin", "keep_on_update": ["x"]},
+        {"identifier": rv.PACKAGE, "keep_on_update": wanted[::-1]},
+    )
+    assert rv.main(["check-keep-list", feed]) == 0
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("listed", [None, [], ["plugins/[^/]+/jlcpcb/"], ["x"]])
+def test_check_keep_list_refuses_a_different_feed(tmp_path, capsys, listed):
+    """A feed without the whole list lets an update delete the user's files."""
+    package = {"identifier": rv.PACKAGE}
+    if listed is not None:
+        package["keep_on_update"] = listed
+    assert rv.main(["check-keep-list", _keep_list_feed(tmp_path, package)]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("::error::")
+    assert "KEEP_ON_UPDATE" in error
+
+
+def test_check_keep_list_needs_the_plugin_in_a_readable_feed(tmp_path, capsys):
+    """An empty or unreadable feed fails the check rather than passing it."""
+    assert rv.main(["check-keep-list", _keep_list_feed(tmp_path)]) == 1
+    assert rv.PACKAGE in capsys.readouterr().err
+    (tmp_path / "packages.json").write_text("not json", encoding="utf-8")
+    assert rv.main(["check-keep-list", str(tmp_path / "packages.json")]) == 1
+    assert "Cannot read" in capsys.readouterr().err
+    assert rv.main(["check-keep-list", str(tmp_path / "missing.json")]) == 1
+    assert "::error::Cannot read" in capsys.readouterr().err
+
+
+def test_nightly_workflow_checks_the_keep_list_after_publishing():
+    """The check follows the rebuild that writes the list, and runs without one too."""
+    job = (
+        Path(".github/workflows/nightly.yml")
+        .read_text(encoding="utf-8")
+        .split("\n  keep-list:\n", 1)[1]
+    )
+    assert "    needs: publish\n" in job
+    assert "!cancelled()" in job
+    assert "scripts.release_versions check-keep-list" in job
+    # Forks publish no feed, and the job must read the one users get.
+    assert "github.repository == 'Bouni/kicad-jlcpcb-tools'" in job
+    owner, repository, _branch, file = rv.FEED.split("/")[-4:]
+    assert f"gh api repos/{owner}/{repository}/contents/{file} " in job
+
+
 def test_check_unlisted_compares_versions_as_kicad_does():
     """2026.12.010 is 2026.12.10 to KiCad, so its users would not be offered it."""
     with pytest.raises(rv.ReleaseError, match="KiCad reads 2026.12.010 as 2026.12.10"):

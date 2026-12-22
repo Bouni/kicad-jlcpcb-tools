@@ -638,9 +638,15 @@ two-part versions belong to nightlies:
       secret: a fine-grained token for bouni-kicad-repository only, with read and write access to Actions.
 1. Automatically in the <b>bouni-kicad-repository</b>, the 'Rebuild repository' (rebuild.yml) workflow runs 'generate.py'
    1. generate.py adds the version with its status to packages.json, keeps the newest nightlies
-      (`DEVELOPMENT_KEEP` in generate.py) and any older one still needed for some KiCad version, and updates
-      repository.json
+      (`DEVELOPMENT_KEEP` in generate.py) and any older one still needed for some KiCad version, writes the list of
+      files an update must not delete (`KEEP_ON_UPDATE`), and updates repository.json
 1. The plugin should now be visible to users via the plugin manager.
+
+An update deletes the plugin's folder except for the files that list matches: settings.json and everything in jlcpcb/.
+(If KiCad fails to unpack the update, or the user cancels it, KiCad deletes those as well.)
+KiCad reads the list from packages.json for an update from the repository, and from the zip's metadata.json only for
+'Install from File...'. So a change to `keep_on_update` in PCM/metadata.template.json needs the same change to
+`KEEP_ON_UPDATE` in generate.py. The 'Nightly build' workflow fails while the two differ.
 
 If a step fails, for example because the token has expired, run 'KiCAD PCM packaging' again from the Actions tab with
 the tag once the cause is fixed. It reuses the zip an earlier run put on the release, and never replaces it: a new
