@@ -11,7 +11,7 @@ from typing import Any, Optional
 from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread
 from ..records import BoardInfo, BoardSnapshot, Capabilities, ComponentEdit
 from .dialects import select
-from .read import board_identity, read_info, read_snapshot
+from .read import board_identity, read_info, read_snapshot, unguarded
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
 
@@ -61,9 +61,14 @@ class SwigBackend:
         """Return KiCad's user settings folder, or "" when KiCad gives none."""
         return settings_dir(self._pcbnew)
 
-    def info(self) -> BoardInfo:
+    def info(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardInfo:
         """Identify the open board without reading its footprints."""
-        return read_info(self._board(), self._dialect)
+        guard = guard or unguarded
+        guard()
+        return read_info(self._board(), self._dialect, guard)
 
     def snapshot(self) -> BoardSnapshot:
         """Read every footprint of the open board in every design variant it has.

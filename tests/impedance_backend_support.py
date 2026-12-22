@@ -1,12 +1,13 @@
 """A board backend for impedance tests whose window has a pcbnew double."""
 
+from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 from kicad_backend.fake import FakeBackend, board_info
 from kicad_backend.records import BoardInfo, Capabilities
 from kicad_backend.swig.dialects import select
-from kicad_backend.swig.read import board_identity
+from kicad_backend.swig.read import board_identity, unguarded
 
 
 class WindowBackend(FakeBackend):
@@ -26,8 +27,15 @@ class WindowBackend(FakeBackend):
         dialect = select(SimpleNamespace(GetMajorMinorVersion=lambda: version))
         self.capabilities = Capabilities(version, layer_plots=dialect.layer_plots)
 
-    def info(self) -> BoardInfo:
+    def info(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardInfo:
         """Describe the open board; raise BoardChanged when there is none."""
+        guard = guard or unguarded
+        guard()
         board = self._pcbnew.GetBoard()
-        token = board_identity(board)
-        return board_info(str(board.GetFileName()), token=token)
+        token = board_identity(board, guard)
+        filename = str(board.GetFileName())
+        guard()
+        return board_info(filename, token=token)

@@ -201,8 +201,15 @@ class BoardBackend(Protocol):
         """
         ...
 
-    def info(self) -> BoardInfo:
+    def info(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardInfo:
         """Identify the open board without reading its footprints.
+
+        KiCad may run other code while it answers, and that code can release
+        the board. ``guard`` is called before anything else and after every
+        read, and raises when the caller may not read the board any more.
 
         Raise BoardChanged when no board is open.
         """

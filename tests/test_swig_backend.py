@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 
@@ -188,7 +188,9 @@ def test_kicad_10_names_differing_by_more_than_case_are_separate_variants(
 ) -> None:
     """KiCad lowers each character alone, so these four names are four variants."""
     names = ["Straße", "STRASSE", "ΟΔΟΣ", "οδος"]
-    backend = swig.backend(editor(Board([Footprint()], variants=["< Default >", *names])))
+    backend = swig.backend(
+        editor(Board([Footprint()], variants=["< Default >", *names]))
+    )
 
     assert [v.name for v in backend.snapshot().variants] == ["", *names]
 
@@ -262,6 +264,71 @@ def test_a_snapshot_names_its_board_and_file(swig: SimpleNamespace) -> None:
     assert info.board_token == swig.read.board_identity(board)
     board.filename = "/project/saved-as.kicad_pcb"
     assert swig.backend(editor(board)).snapshot().info.board_token != info.board_token
+
+
+class _Released(Exception):
+    """What a caller's guard raises once the board it reads is gone."""
+
+
+class _CountedBoard:
+    """A board that lists what KiCad is asked while it is opened and identified."""
+
+    def __init__(self) -> None:
+        self.reads: list[str] = []
+
+    def _answer(self, name: str, value: Any) -> Any:
+        self.reads.append(name)
+        return value
+
+    @property
+    def this(self) -> int:
+        return self._answer("this", 100)
+
+    @property
+    def m_Uuid(self) -> SimpleNamespace:
+        text = SimpleNamespace(AsString=lambda: self._answer("AsString", "uuid"))
+        return self._answer("m_Uuid", text)
+
+    def GetFileName(self) -> str:
+        return self._answer("GetFileName", "/project/board.kicad_pcb")
+
+    def GetVariantNamesForUI(self) -> list[str]:
+        return self._answer("GetVariantNamesForUI", ["< Default >"])
+
+    def editor(self) -> SimpleNamespace:
+        """Return a pcbnew module whose editor has this board open."""
+        pcbnew = editor(self)
+        pcbnew.GetBoard = lambda: self._answer("GetBoard", self)
+        return pcbnew
+
+
+def test_info_reads_no_more_of_a_board_that_one_of_its_reads_released(
+    swig: SimpleNamespace,
+) -> None:
+    """KiCad may run code that closes the board inside any getter."""
+    board = _CountedBoard()
+    swig.backend(board.editor()).info()
+    reads = list(board.reads)
+    assert set(reads) == {
+        "GetBoard",
+        "this",
+        "m_Uuid",
+        "AsString",
+        "GetFileName",
+        "GetVariantNamesForUI",
+    }
+
+    # After no read at all, the caller was refused before it asked.
+    for released_by in range(len(reads) + 1):
+        board = _CountedBoard()
+
+        def guard(board: Any = board, released_by: int = released_by) -> None:
+            if len(board.reads) >= released_by:
+                raise _Released
+
+        with pytest.raises(_Released):
+            swig.backend(board.editor()).info(guard)
+        assert board.reads == reads[:released_by]
 
 
 def test_two_fields_with_one_name_read_as_kicad_reopens_the_board(

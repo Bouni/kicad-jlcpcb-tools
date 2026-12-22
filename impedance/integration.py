@@ -57,18 +57,6 @@ CaptureRevision = tuple[BoardSnapshot, object, Optional[str], int]
 _SOURCE_READER_POLICY = 1
 
 
-def _output_board_token(board: Any, guard: Callable[[], None]) -> str:
-    """Identify the board reviewed for output, as the backend does the open one.
-
-    It can be the copy made for an output variant, which the backend does not
-    know.
-    """
-    guard()
-    token = board_identity(board)
-    guard()
-    return token
-
-
 def _needs_newer_kicad(capabilities: "Capabilities") -> Optional[str]:
     """Say why this KiCad cannot plot workbook images, or return None when it can."""
     if capabilities.layer_plots:
@@ -1142,10 +1130,7 @@ class ImpedanceControls:
 
     def _live_board_token(self, guard: Callable[[], None]) -> str:
         """Identify the open board, refusing a close or reentry while KiCad answers."""
-        guard()
-        token = self.backend.info().board_token
-        guard()
-        return token
+        return self.backend.info(guard).board_token
 
     def _invalidate_output_source(self) -> None:
         """Discard detached source state before its native allocation is released."""
@@ -1197,7 +1182,9 @@ class ImpedanceControls:
             self._guard_live_board(initial_guard)
             name = self._selected_output_variant()
             initial_guard()
-            identity = _output_board_token(board, initial_guard)
+            # The backend only knows the open board, and this can be the copy
+            # made for an output variant.
+            identity = board_identity(board, initial_guard)
             metadata_identity = self._live_board_token(initial_guard)
         except BaseException:
             initial_guard()
@@ -1218,7 +1205,7 @@ class ImpedanceControls:
                     "The fabrication output variant changed. Review its current output."
                 )
             if (
-                _output_board_token(board, guard) != identity
+                board_identity(board, guard) != identity
                 or self._live_board_token(guard) != metadata_identity
             ):
                 raise ValidationError("The output source board changed during reading.")

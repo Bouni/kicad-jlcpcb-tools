@@ -34,6 +34,46 @@ def test_a_snapshot_names_its_board(board: MakeBoard) -> None:
     assert backend.info() == info
 
 
+class _NoLongerMine(Exception):
+    """What a caller's guard raises once it may not read the board any more."""
+
+
+def test_a_guard_can_stop_info_at_every_read(board: MakeBoard) -> None:
+    """It is asked before the first read and after the last, and nothing hides its no."""
+    backend = board([Part("R1")]).backend
+    asked = 0
+    refuse_at = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked == refuse_at:
+            raise _NoLongerMine
+
+    assert backend.info(guard) == backend.info()
+    times = asked
+    assert times >= 2
+    for refusal in range(1, times + 1):
+        asked, refuse_at = 0, refusal
+        with pytest.raises(_NoLongerMine):
+            backend.info(guard)
+        assert asked == refusal
+
+
+def test_a_guard_refuses_info_before_a_missing_board_is_noticed(
+    board: MakeBoard,
+) -> None:
+    """The caller hears its own reason, whichever backend it asks."""
+    made = board([Part("R1")])
+    made.close()
+
+    def refuse() -> None:
+        raise _NoLongerMine
+
+    with pytest.raises(_NoLongerMine):
+        made.backend.info(refuse)
+
+
 def test_default_fields_and_flags_read_back(board: MakeBoard) -> None:
     """Fields keep KiCad's order and visibility; the three flags are independent.
 

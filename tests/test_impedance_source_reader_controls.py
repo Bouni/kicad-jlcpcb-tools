@@ -1,5 +1,6 @@
 """Fresh source proof surrounds owner-scoped toolbar snapshot materialization."""
 
+from collections.abc import Callable
 from dataclasses import replace
 import importlib
 from pathlib import Path
@@ -7,6 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from kicad_backend.swig import SwigBackend
 
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_schematic_autosave_close import CloseEvent, window
@@ -268,32 +271,6 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
         captures.close()
 
 
-def test_controls_closed_while_the_board_is_identified_read_no_further(
-    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """KiCad may have freed the board by the time it has said which one it is."""
-    api = reader_api
-    evidence = importlib.import_module(
-        api.native.integration.__package__ + ".source_evidence"
-    )
-    original = api.native.backend.info
-    calls = 0
-
-    def info() -> Any:
-        """Close on the second answer, the last one before the evidence is read."""
-        nonlocal calls
-        calls += 1
-        answer = original()
-        if calls == 2:
-            api.controls.close()
-        return answer
-
-    monkeypatch.setattr(api.native.backend, "info", info)
-    with pytest.raises(evidence.SourceSnapshotChanged):
-        api.controls._live_snapshot()
-    assert api.state.proofs == []
-
-
 def test_a_board_replaced_at_any_identity_read_is_not_previewed(
     reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -304,14 +281,14 @@ def test_a_board_replaced_at_any_identity_read_is_not_previewed(
     replace_at = 0
     refused: list[int] = []
 
-    def info() -> Any:
+    def info(guard: Any) -> Any:
         """Open another board just before the chosen answer."""
         nonlocal calls
         calls += 1
         if calls == replace_at:
             native.board = SimpleNamespace(**vars(native.board))
             native.board.this += 1
-        return original()
+        return original(guard)
 
     def preview() -> None:
         """Preview with a new session, whose renderer must hold the open board."""
@@ -516,45 +493,61 @@ def test_failed_output_preparation_clears_only_its_own_published_slot(
             nested[0].close()
 
 
+class _FreeableBoard:
+    """Model a borrowed native wrapper whose allocation can disappear reentrantly."""
+
+    def __init__(
+        self, name: str, address: int, path: str, dead_reads: list[str]
+    ) -> None:
+        self.closed, self.name, self.this = False, name, address
+        self.path, self.dead_reads = path, dead_reads
+        self.version = "output"
+        self.while_naming: Callable[[], None] = lambda: None
+        self.m_Uuid = SimpleNamespace(AsString=self._uuid)
+
+    def __getattribute__(self, name: str) -> Any:
+        """Expose use-after-free even before a getter is invoked."""
+        native_names = {
+            "this",
+            "m_Uuid",
+            "version",
+            "GetFileName",
+            "GetCurrentVariant",
+            "GetVariantNamesForUI",
+        }
+        if name in native_names and object.__getattribute__(self, "closed"):
+            object.__getattribute__(self, "dead_reads").append(name)
+            raise AssertionError("native getter after deletion")
+        return object.__getattribute__(self, name)
+
+    def _uuid(self) -> str:
+        self.while_naming()
+        return "board-uuid"
+
+    def GetFileName(self) -> str:
+        return self.path
+
+    def GetCurrentVariant(self) -> str:
+        return self.name
+
+    def GetVariantNamesForUI(self) -> list[str]:
+        return ["< Default >"]
+
+
 def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
     """Reject every simulated native access once the owning allocation is freed."""
     _output(api)
     dead_reads: list[str] = []
     allocations: list[int] = []
 
-    class Board:
-        """Model a borrowed native wrapper whose allocation can disappear reentrantly."""
-
-        def __init__(self, name: str, address: int) -> None:
-            self.closed, self.name, self.this = False, name, address
-            self.version = "output"
-
-        def __getattribute__(self, name: str) -> Any:
-            """Expose use-after-free even before a getter is invoked."""
-            native_names = {
-                "this",
-                "m_Uuid",
-                "version",
-                "GetFileName",
-                "GetCurrentVariant",
-            }
-            if name in native_names and object.__getattribute__(self, "closed"):
-                dead_reads.append(name)
-                raise AssertionError("native output getter after deletion")
-            return object.__getattribute__(self, name)
-
-        def GetFileName(self) -> str:
-            return api.native.board_path
-
-        def GetCurrentVariant(self) -> str:
-            return self.name
-
     class Owner:
         """Invalidate the allocation while leaving the borrowed Python wrapper alive."""
 
         def __init__(self, name: str) -> None:
             allocations.append(303 + len(allocations))
-            self.board = Board(name, allocations[-1])
+            self.board = _FreeableBoard(
+                name, allocations[-1], api.native.board_path, dead_reads
+            )
 
         def close(self) -> None:
             self.board.closed = True
@@ -563,6 +556,66 @@ def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
     output = api.native.integration.OutputBoardSession(api.controls, lambda: None)
     output.snapshot()
     return output, dead_reads
+
+
+def _on_call(number: int, action: Callable[[], None]) -> Callable[[], None]:
+    """Return a callback that runs ``action`` on its ``number``-th call only."""
+    calls = 0
+
+    def called() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == number:
+            action()
+
+    return called
+
+
+@pytest.mark.parametrize("identity_read", [1, 2])
+def test_output_closed_while_its_uuid_is_read_is_not_read_again(
+    reader_api: SimpleNamespace, identity_read: int
+) -> None:
+    """KiCad can release the copy inside one getter, before the next one."""
+    api = reader_api
+    output, dead_reads = _guarded_output_session(api)
+    board = output.board
+    board.while_naming = _on_call(identity_read, output.close)
+    evidence = importlib.import_module(
+        api.native.integration.__package__ + ".source_evidence"
+    )
+
+    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+        api.controls.snapshot_output_board(board)
+
+    assert board.closed
+    assert dead_reads == []
+
+
+@pytest.mark.parametrize("identity_read", [1, 2])
+def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
+    reader_api: SimpleNamespace, identity_read: int
+) -> None:
+    """The backend identifies the open board, and stops when the controls close."""
+    api = reader_api
+    dead_reads: list[str] = []
+    board = _FreeableBoard("", 101, api.native.board_path, dead_reads)
+    api.native.board = board
+    api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
+    api.controls.backend = SwigBackend(api.native.pcbnew)
+    evidence = importlib.import_module(
+        api.native.integration.__package__ + ".source_evidence"
+    )
+
+    def close() -> None:
+        api.controls.close()
+        board.closed = True
+
+    board.while_naming = _on_call(identity_read, close)
+    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+        api.controls._live_snapshot()
+
+    assert board.closed
+    assert dead_reads == [] and api.state.proofs == []
 
 
 @pytest.mark.parametrize("nested_revision", [False, True])

@@ -220,11 +220,19 @@ class FakeBackend:
         """Return the settings folder the test gave, or ""."""
         return self.settings_folder
 
-    def info(self) -> BoardInfo:
+    def info(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardInfo:
         """Describe the board; raise BoardChanged once it is closed."""
+        if guard is not None:
+            guard()
         if self.board is None:
             raise BoardChanged("The PCB editor no longer has an open board")
-        return replace(self.board, has_variants=True) if self.variants else self.board
+        info = replace(self.board, has_variants=True) if self.variants else self.board
+        if guard is not None:
+            guard()
+        return info
 
     def _in_variants(self, component: ComponentRecord) -> ComponentRecord:
         """Give a footprint its state in each design variant, from its records."""
