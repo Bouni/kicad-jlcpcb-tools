@@ -127,7 +127,13 @@ from .impedance.integration import (
 )
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
-from .kicad_backend import BOARD_REPLACED_REASON, BoardChanged, BoardLock, BoardSnapshot
+from .kicad_backend import (
+    BOARD_REPLACED_REASON,
+    BoardChanged,
+    BoardInfo,
+    BoardLock,
+    BoardSnapshot,
+)
 from .kicad_backend.swig import SwigBackend
 from .kicad_backend.swig.board_items import collection_items
 from .kicad_backend.swig.read import board_identity, footprints_by_key
@@ -321,7 +327,7 @@ class JLCPCBTools(wx.Frame):
             ),
             self,
             _WindowCatalog(self),
-            guard=self._check_variants,
+            check=self._check_variants,
         )
         self.store: Optional[Store] = None
         self._refreshing_board = False
@@ -1035,15 +1041,12 @@ class JLCPCBTools(wx.Frame):
         self.session.check_board()
         return self.pcbnew.GetBoard()
 
-    def _check_variants(self) -> None:
+    def _check_variants(self, info: BoardInfo) -> None:
         """Refuse a board that gained design variants since the window opened without them.
 
-        The session's guard.
+        The session calls it with what the backend just read.
         """
-        if (
-            not getattr(self, "_variant_mode", False)
-            and self.session.backend.info().has_variants
-        ):
+        if not getattr(self, "_variant_mode", False) and info.has_variants:
             raise BoardChanged(
                 "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
             )

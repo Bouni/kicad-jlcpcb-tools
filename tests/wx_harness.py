@@ -407,7 +407,7 @@ def attach_session(window: Any, backend: Any = None) -> Any:
         backend,
         window,
         mainwindow["_WindowCatalog"](window),
-        guard=window._check_variants,
+        check=window._check_variants,
     )
     return window
 
