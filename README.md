@@ -354,6 +354,16 @@ native board fields. Save the PCB to keep those assignments.
 
 Clearing an LCSC assignment keeps its part preference, so an eligible blank assignment may fill again on the next opening. Exclude the part or disable automatic filling to keep it blank. The right-click actions **Save part preferences** and **Apply part preferences** remain available even when automation is disabled. Use **Part preferences** to delete, import, or export preferences. Deleting a preference does not remove assignments from your boards.
 
+### Moving between plugin versions
+
+Going back to an older version, or using two versions side by side, is not something the plugin is designed for:
+
+- **Part assignments** are stored on the board, so save the PCB before you switch. An older version keeps its own list as well and can show a part number you have since changed or cleared.
+- **Global corrections and part preferences** are kept in `global.db` in the data folder since version 2026.12.10, and in `corrections.db` and `mappings.db` before that. A newer version imports an older version's files once, and only into lists that are still empty in `global.db`. The default corrections, downloaded at the first start, already fill the list of corrections. After that, neither version sees what you add in the other.
+- **To restore an older `corrections.db` or `mappings.db`** from a backup, close KiCad, move `global.db` out of the data folder, put the old files in and start the plugin again. This replaces both lists, so export them first if you want to keep anything.
+- **To carry entries over**, export them as CSV in one version and import that file in the other. Corrections are exported from and imported into the list that is active, so do this on a board without its own corrections. Imported entries replace those for the same footprint pattern, or the same footprint and value. An export from an older version includes the default corrections it downloaded. Corrections for a single LCSC part number are not in the CSV, and older versions do not have them.
+- **Fabrication files** made with an older version do not use the global corrections you entered in a newer one. Check part numbers and rotations before you order.
+
 ### Generate fabrication data
 
 Generate all necessary assembly files for your board with a simple click.

@@ -6,9 +6,11 @@ from collections.abc import Iterator
 from contextlib import closing
 import logging
 from pathlib import Path
+import shutil
 import sqlite3
 import types
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,9 +18,12 @@ from tests.wx_harness import load_correction_modules
 
 
 @pytest.fixture
-def library_modules() -> Iterator[Any]:
-    """Import production library code with GUI dependencies stubbed."""
+def library_modules(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """Import production library code with GUI and network access stubbed."""
     with load_correction_modules(names=("global_db",)) as loaded:
+        monkeypatch.setattr(
+            loaded.library.Library, "_start_initial_remote_corrections", MagicMock()
+        )
         yield loaded
 
 
@@ -40,6 +45,13 @@ def _seed_corrections(path: Path, rows: list[tuple[Any, ...]]) -> None:
             "INSERT INTO correction VALUES (?, ?, ?, ?)",
             rows,
         )
+
+
+def _seed_rollback_corrections(path: Path) -> None:
+    """Create the one-table corrections.db that 2026.04.03 writes."""
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("CREATE TABLE correction (regex, rotation, offset_x, offset_y)")
+        con.execute("INSERT INTO correction VALUES ('^SOT-23', '-90', 0, 0)")
 
 
 def _seed_mappings(path: Path, rows: list[tuple[Any, ...]]) -> None:
@@ -212,6 +224,191 @@ def test_reappearing_legacy_file_does_not_overwrite_global_db(
     assert ("^old", 0, 0, 0) not in _table_rows(global_db, "correction")
 
 
+def test_files_from_a_rollback_do_not_replace_rules_kept_only_in_global_db(
+    library_modules: Any, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keep rules that were never in a legacy file when an older version adds one.
+
+    A user who starts on a version with global.db has no legacy files. Opening
+    an older version on the same folder creates them, and the next start of this
+    version finds files that no import has recorded.
+    """
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    library = library_modules.library.Library(parent)
+    library.insert_correction_data("^MY-RULE", 90, (0.1, 0.2))
+    library.insert_lcsc_correction_data("C25804", 180, (0, 0))
+    library.save_part_preferences([("R_0603", "10k", "C1")])
+
+    _seed_rollback_corrections(data_path / "corrections.db")
+    _seed_mappings(
+        data_path / "mappings.db", [("R_0603", "10k", "C999"), ("L_0805", "1u", "C9")]
+    )
+
+    library = library_modules.library.Library(parent)
+
+    global_db = data_path / "global.db"
+    assert _imported_filenames(global_db) == {"corrections.db", "mappings.db"}
+    assert caplog.text.count("Not importing legacy database") == 2
+    assert library.globalcorrectionsdb_file == str(global_db)
+    assert library.part_preferences_db_file == str(global_db)
+    assert _table_rows(global_db, "correction") == [("^MY-RULE", 90, 0.1, 0.2)]
+    assert _table_rows(global_db, "lcsc_correction") == [("C25804", 180, 0, 0)]
+    assert _table_rows(global_db, "mapping") == [("R_0603", "10k", "C1")]
+
+
+@pytest.mark.parametrize("legacy_name", ["corrections.db", "mappings.db"])
+def test_copy_of_global_db_under_a_legacy_name_replaces_nothing(
+    library_modules: Any, tmp_path: Path, legacy_name: str
+) -> None:
+    """Keep corrections and their bookkeeping whichever legacy name the copy has.
+
+    The copy's unfinished transfer would block the corrections that are kept.
+    """
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    global_db = data_path / "global.db"
+    library = library_modules.library.Library(parent)
+    library.insert_correction_data("^BEFORE", 90, (0, 0))
+    with closing(sqlite3.connect(global_db)) as con, con:
+        con.execute("DELETE FROM correction_migration_state")
+    shutil.copy(global_db, data_path / legacy_name)
+    with closing(sqlite3.connect(data_path / legacy_name)) as con, con:
+        con.execute(
+            "INSERT INTO correction_migration_state "
+            "SELECT migration_key, source, 'pending', '' FROM correction_migrations"
+        )
+    library.insert_correction_data("^AFTER", 180, (0, 0))
+
+    library = library_modules.library.Library(parent)
+
+    assert _table_rows(global_db, "correction_migration_state") == []
+    corrections = library.get_all_correction_data()
+    assert {item.pattern for item in corrections} == {"^BEFORE", "^AFTER"}
+
+
+def test_part_number_rules_alone_keep_a_legacy_file_out(
+    library_modules: Any, tmp_path: Path
+) -> None:
+    """Keep part-number rules when there is no pattern rule beside them."""
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    library_modules.library.Library(parent).insert_lcsc_correction_data(
+        "C25804", 180, (0, 0)
+    )
+    _seed_corrections(data_path / "corrections.db", [("^OLD", 90, 0, 0)])
+
+    library_modules.library.Library(parent)
+
+    global_db = data_path / "global.db"
+    assert _table_rows(global_db, "lcsc_correction") == [("C25804", 180, 0, 0)]
+    assert _table_rows(global_db, "correction") == []
+
+
+def test_unreadable_legacy_file_does_not_hide_rules_in_global_db(
+    library_modules: Any, tmp_path: Path
+) -> None:
+    """Serve global.db without opening a file whose rules it would leave out."""
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    library_modules.library.Library(parent).insert_correction_data(
+        "^MY-RULE", 90, (0, 0)
+    )
+    (data_path / "corrections.db").write_text("not a database", encoding="utf-8")
+
+    library = library_modules.library.Library(parent)
+
+    assert library.globalcorrectionsdb_file == str(data_path / "global.db")
+    assert [item.pattern for item in library.get_all_correction_data()] == ["^MY-RULE"]
+
+
+def test_renamed_global_db_supplies_only_the_rules_its_new_name_is_for(
+    library_modules: Any, tmp_path: Path
+) -> None:
+    """Import a global.db renamed to mappings.db next to an old corrections.db."""
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    global_db = data_path / "global.db"
+    _seed_rollback_corrections(data_path / "corrections.db")
+    _seed_mappings(data_path / "mappings.db", [("R_0603", "10k", "C1")])
+    library_modules.library.Library(parent)
+    global_db.replace(data_path / "mappings.db")
+
+    library = library_modules.library.Library(parent)
+
+    assert library.part_preferences_db_file == str(global_db)
+    assert library.get_part_preference("R_0603", "10k") == "C1"
+    assert _table_rows(global_db, "correction") == [("^SOT-23", "-90", 0, 0)]
+    assert _imported_filenames(global_db) == {"corrections.db", "mappings.db"}
+
+
+def test_legacy_files_fill_tables_an_earlier_start_left_empty(
+    library_modules: Any, tmp_path: Path
+) -> None:
+    """Import into the empty tables that every start creates.
+
+    The first start has written its bookkeeping rows, which are not rules. The
+    imported rules bring their own.
+    """
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    library_modules.library.Library(parent)
+    _seed_corrections(data_path / "corrections.db", [("^OLD", 90, 0, 0)])
+    with closing(sqlite3.connect(data_path / "corrections.db")) as con, con:
+        con.execute("INSERT INTO correction_migrations VALUES ('done', 'legacy')")
+        con.execute(
+            "INSERT INTO correction_migration_state "
+            "VALUES ('todo', 'legacy', 'deferred', '')"
+        )
+    _seed_mappings(data_path / "mappings.db", [("R_0603", "10k", "C999")])
+
+    library_modules.library.Library(parent)
+
+    global_db = data_path / "global.db"
+    assert _table_rows(global_db, "correction") == [("^OLD", 90, 0, 0)]
+    assert ("done", "legacy") in _table_rows(global_db, "correction_migrations")
+    state = _table_rows(global_db, "correction_migration_state")
+    assert "todo" in {row[0] for row in state}
+    assert _table_rows(global_db, "mapping") == [("R_0603", "10k", "C999")]
+
+
+def test_copy_that_fails_partway_is_undone_and_tried_again(
+    library_modules: Any, tmp_path: Path
+) -> None:
+    """Leave no copied rows behind that the next start would take for the user's."""
+    data_path = tmp_path / "data"
+    data_path.mkdir()
+    parent = _make_parent(tmp_path, data_path)
+    corrections = data_path / "corrections.db"
+    global_db = data_path / "global.db"
+    _seed_corrections(corrections, [("^keep", 90, 0, 0)])
+    # Tables are copied in name order, so the pattern rules are in before an
+    # index of the last table fails on a name that global.db already uses.
+    with closing(sqlite3.connect(corrections)) as con, con:
+        con.execute("CREATE INDEX taken ON lcsc_correction (lcsc)")
+    with closing(sqlite3.connect(global_db)) as con, con:
+        con.execute("CREATE TABLE taken (value)")
+
+    library = library_modules.library.Library(parent)
+
+    assert library.globalcorrectionsdb_file == str(corrections)
+    assert "correction" not in _table_names(global_db)
+
+    with closing(sqlite3.connect(corrections)) as con, con:
+        con.execute("DROP INDEX taken")
+    library = library_modules.library.Library(parent)
+
+    assert library.globalcorrectionsdb_file == str(global_db)
+    assert _table_rows(global_db, "correction") == [("^keep", 90, 0, 0)]
+    assert _imported_filenames(global_db) == {"corrections.db"}
+
+
 def test_mid_transaction_failure_leaves_legacy_and_rolls_back_destination(
     library_modules: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -225,7 +422,6 @@ def test_mid_transaction_failure_leaves_legacy_and_rolls_back_destination(
     global_db = data_path / "global.db"
     _seed_corrections(corrections, [("^keep", 90, 0, 0)])
     _seed_mappings(mappings, [("R_0603", "10k", "C200")])
-    _seed_mappings(global_db, [("R_0603", "10k", "C999")])
 
     original_copy = global_db_module._copy_legacy_database
 
