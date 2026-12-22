@@ -380,8 +380,13 @@ class _WindowBoard:
         self._board_identity = board_identity
         self.lock = lock
 
-    def info(self) -> SimpleNamespace:
+    def info(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> SimpleNamespace:
         """Name the open board, raising BoardChanged when there is none."""
+        if guard is not None:
+            guard()
         board = self._window.pcbnew.GetBoard()
         return SimpleNamespace(
             board_token=self._board_identity(board), file_name=board.GetFileName()

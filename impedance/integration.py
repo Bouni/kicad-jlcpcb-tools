@@ -1115,17 +1115,16 @@ class ImpedanceControls:
             ),
         )
 
-    def _guard_live_board(self, guard: Optional[Callable[[], None]] = None) -> Any:
+    def _guard_live_board(self, guard: Callable[[], None]) -> Any:
         """Apply the main window's board-lifetime guard for ordinary boards too."""
-        if guard is not None:
-            guard()
+        guard()
         self.check_board()
-        if guard is not None:
-            guard()
+        guard()
         get_board = getattr(self.parent, "_legacy_board", None)
-        board = get_board() if callable(get_board) else self.parent.pcbnew.GetBoard()
-        if guard is not None:
-            guard()
+        board = (
+            get_board(guard) if callable(get_board) else self.parent.pcbnew.GetBoard()
+        )
+        guard()
         return board
 
     def _live_board_token(self, guard: Callable[[], None]) -> str:

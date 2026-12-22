@@ -80,8 +80,8 @@ def test_the_windows_check_sees_the_board_the_lock_admitted(
     named: list[Any] = []
     checked: list[Any] = []
 
-    def name() -> Any:
-        named.append(info())
+    def name(guard: Any) -> Any:
+        named.append(info(guard))
         return named[-1]
 
     session.backend.info = name
@@ -96,6 +96,34 @@ def test_the_windows_check_sees_the_board_the_lock_admitted(
     assert len(checked) == 1
 
 
+@pytest.mark.parametrize("stop_at", [1, 2])
+def test_a_caller_that_stops_the_board_check_leaves_the_board_trusted(
+    app: SimpleNamespace, stop_at: int
+) -> None:
+    """The caller's guard says the caller is gone, which says nothing of the board.
+
+    The check ends with the guard's error before the window is asked, and
+    the board is still there for everyone else.
+    """
+    session = app.session(app.fake.component("R1"))
+    checked: list[Any] = []
+    session._check = checked.append
+    calls = 0
+
+    def guard() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == stop_at:
+            raise RuntimeError("the caller closed")
+
+    with pytest.raises(RuntimeError, match="the caller closed"):
+        session.check_board(guard)
+    assert calls == stop_at and checked == []
+    assert not session.lock.tripped
+    session.check_board()
+    assert len(checked) == 1
+
+
 def test_a_lock_tripped_elsewhere_stops_reads_and_edits(
     app: SimpleNamespace,
 ) -> None:
@@ -106,7 +134,7 @@ def test_a_lock_tripped_elsewhere_stops_reads_and_edits(
     session = app.session(app.fake.component("R1"))
     (r1,) = session.read_board().components
     session.lock.trip(app.api.EDIT_RECOVERY_FAILED)
-    session.backend.info = lambda: pytest.fail("the board was looked at")
+    session.backend.info = lambda _guard: pytest.fail("the board was looked at")
 
     with pytest.raises(app.api.BoardChanged) as raised:
         session.read_board()

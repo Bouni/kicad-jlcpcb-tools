@@ -2,9 +2,10 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 import importlib
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,9 +13,10 @@ import pytest
 from kicad_backend.swig import SwigBackend
 
 from .test_impedance_controls import _configuration, _snapshot, harness
+from .test_mainwindow_impedance_flow import runtime
 from .test_schematic_autosave_close import CloseEvent, window
 
-__all__ = ["harness", "window"]
+__all__ = ["harness", "runtime", "window"]
 
 
 @pytest.fixture
@@ -31,7 +33,7 @@ def reader_api(
     harness.board.version = "initial"
     harness.board.this = 101
 
-    def guarded_board() -> Any:
+    def guarded_board(_guard: Callable[[], None]) -> Any:
         """Represent the parent's allocation and unreliable-board checks."""
         state.guards.append(harness.board)
         if state.guard_error is not None:
@@ -503,6 +505,7 @@ class _FreeableBoard:
         self.path, self.dead_reads = path, dead_reads
         self.version = "output"
         self.while_naming: Callable[[], None] = lambda: None
+        self.while_reading: Callable[[], None] = lambda: None
         self.m_Uuid = SimpleNamespace(AsString=self._uuid)
 
     def __getattribute__(self, name: str) -> Any:
@@ -525,12 +528,14 @@ class _FreeableBoard:
         return "board-uuid"
 
     def GetFileName(self) -> str:
+        self.while_reading()
         return self.path
 
     def GetCurrentVariant(self) -> str:
         return self.name
 
     def GetVariantNamesForUI(self) -> list[str]:
+        self.while_reading()
         return ["< Default >"]
 
 
@@ -618,6 +623,89 @@ def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
     assert dead_reads == [] and api.state.proofs == []
 
 
+def _through_the_window(api: SimpleNamespace, runtime: Any) -> Any:
+    """Have the window's own board check answer impedance; return its session."""
+    parent = api.native.parent
+    api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
+    parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
+    parent.session = runtime.PluginSession(
+        runtime.SwigBackend(api.native.pcbnew),
+        parent,
+        None,
+        check=MethodType(runtime.JLCPCBTools._check_variants, parent),
+    )
+    return parent.session
+
+
+@pytest.mark.parametrize("path", ["live", "output", "renderer"])
+def test_the_windows_board_check_stops_once_the_controls_close(
+    reader_api: SimpleNamespace, runtime: Any, tmp_path: Path, path: str
+) -> None:
+    """KiCad can release the board whenever the window's check or impedance reads it.
+
+    Neither reads it or asks KiCad for it after that. The check stops for the
+    controls' sake, not the board's, so the board is not refused to the rest
+    of the plugin.
+    """
+    api = reader_api
+    native = api.native
+    if path == "output":
+        output = _output(api)
+
+    def read_closing_at(stop: int) -> tuple[Any, int]:
+        """Close inside one read of the board; return the refusal and the count."""
+        dead_reads: list[str] = []
+        board = _FreeableBoard("", 101, native.board_path, dead_reads)
+        native.board = board
+
+        def get_board() -> Any:
+            if board.closed:
+                dead_reads.append("GetBoard")
+            return board
+
+        native.pcbnew.GetBoard = get_board
+        session = _through_the_window(api, runtime)
+        controls = native.integration.ImpedanceControls(
+            native.parent, native.toolbar, session.backend
+        )
+        captures = native.integration.CaptureSession(controls, tmp_path)
+        read: Callable[[], Any] = controls._live_snapshot
+        if path == "output":
+            read = partial(controls.snapshot_output_board, output)
+        elif path == "renderer":
+            snapshot = captures.snapshot()
+            section = native.matching.analyze(
+                _configuration(native), snapshot
+            ).sections[0]
+            read = partial(captures.preview, section)
+        reads = 0
+
+        def on_read() -> None:
+            nonlocal reads
+            reads += 1
+            if reads == stop:
+                controls.close()
+                board.closed = True
+
+        board.while_naming = board.while_reading = on_read
+        refusal = None
+        try:
+            read()
+        except (native.model.ValidationError, api.adapter.BoardSnapshotError) as error:
+            refusal = error
+        finally:
+            captures.close()
+        assert dead_reads == [], f"closed in read {stop}"
+        assert not session.lock.tripped
+        return refusal, reads
+
+    refusal, total = read_closing_at(0)
+    assert refusal is None and total > 1
+    for stop in range(1, total + 1):
+        refusal, reads = read_closing_at(stop)
+        assert refusal is not None and reads == stop
+
+
 @pytest.mark.parametrize("nested_revision", [False, True])
 @pytest.mark.parametrize(
     "boundary", ["warm", "cold", "postcheck", "unsupported", "metadata"]
@@ -668,10 +756,10 @@ def test_output_acquisition_close_rejects_before_any_deleted_native_access(
         get_live = api.native.parent._legacy_board
         guards = 0
 
-        def close_from_metadata_guard() -> Any:
+        def close_from_metadata_guard(guard: Callable[[], None]) -> Any:
             """Model invalidation inside the parent check before borrowed getters."""
             nonlocal guards
-            live = get_live()
+            live = get_live(guard)
             guards += 1
             if guards == 2:
                 close_or_replace()

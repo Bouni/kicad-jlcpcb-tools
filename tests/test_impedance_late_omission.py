@@ -61,7 +61,7 @@ def _generation(
     original_config = deepcopy(harness.database.record)
     window, steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda: state.live
+    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     controls.parent = window
     owner = harness.parent.fabrication.copy_variant_board

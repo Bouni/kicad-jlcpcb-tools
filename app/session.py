@@ -107,7 +107,10 @@ class PluginSession:
 
     # The board
 
-    def check_board(self) -> None:
+    def check_board(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> None:
         """Raise BoardChanged unless the board is still the one this session edits.
 
         The lock is asked first: once it is tripped, the board is refused
@@ -116,10 +119,15 @@ class PluginSession:
         ``check`` the session was given checks it further. A check that
         fails trips the lock, so the board is refused until the plugin is
         reopened.
+
+        ``guard`` goes to the backend's ``info``, for a caller that can be
+        closed while KiCad answers. It raises an error of its own rather than
+        BoardChanged: the caller is gone, not the board, so the lock is not
+        tripped.
         """
         with self.lock.watch():
             self.lock.check()
-            info = self.backend.info()
+            info = self.backend.info(guard)
             self.lock.admit(info.board_token)
             if self._check is not None:
                 self._check(info)

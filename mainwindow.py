@@ -1031,14 +1031,18 @@ class JLCPCBTools(wx.Frame):
 
         self.logger.debug("kicad version: %s", kicad_pcbnew.GetBuildVersion())
 
-    def _legacy_board(self) -> Any:
+    def _legacy_board(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> Any:
         """Return the live SWIG board, after the session checks it is still the one opened.
 
         Transitional: for code that still plots, saves, runs DRC, reads
         drawings and variants, or checks the board through SWIG. Reads of
-        footprints go through ``_read_board`` instead.
+        footprints go through ``_read_board`` instead. ``guard`` goes to the
+        session's check, for a caller that can be closed during it.
         """
-        self.session.check_board()
+        self.session.check_board(guard)
         return self.pcbnew.GetBoard()
 
     def _check_variants(self, info: BoardInfo) -> None:
