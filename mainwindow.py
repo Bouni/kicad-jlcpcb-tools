@@ -127,7 +127,13 @@ from .impedance.integration import (
 )
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
-from .kicad_backend import BOARD_REPLACED_REASON, BoardChanged, BoardLock, BoardSnapshot
+from .kicad_backend import (
+    BOARD_REPLACED_REASON,
+    BoardChanged,
+    BoardInfo,
+    BoardLock,
+    BoardSnapshot,
+)
 from .kicad_backend.swig import SwigBackend
 from .kicad_backend.swig.board_items import collection_items
 from .kicad_backend.swig.read import board_identity, footprints_by_key
@@ -321,7 +327,7 @@ class JLCPCBTools(wx.Frame):
             ),
             self,
             _WindowCatalog(self),
-            guard=self._check_variants,
+            check=self._check_variants,
         )
         self.store: Optional[Store] = None
         self._refreshing_board = False
@@ -1025,25 +1031,26 @@ class JLCPCBTools(wx.Frame):
 
         self.logger.debug("kicad version: %s", kicad_pcbnew.GetBuildVersion())
 
-    def _legacy_board(self) -> Any:
+    def _legacy_board(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> Any:
         """Return the live SWIG board, after the session checks it is still the one opened.
 
         Transitional: for code that still plots, saves, runs DRC, reads
         drawings and variants, or checks the board through SWIG. Reads of
-        footprints go through ``_read_board`` instead.
+        footprints go through ``_read_board`` instead. ``guard`` goes to the
+        session's check, for a caller that can be closed during it.
         """
-        self.session.check_board()
+        self.session.check_board(guard)
         return self.pcbnew.GetBoard()
 
-    def _check_variants(self) -> None:
+    def _check_variants(self, info: BoardInfo) -> None:
         """Refuse a board that gained design variants since the window opened without them.
 
-        The session's guard.
+        The session calls it with what the backend just read.
         """
-        if (
-            not getattr(self, "_variant_mode", False)
-            and self.session.backend.info().has_variants
-        ):
+        if not getattr(self, "_variant_mode", False) and info.has_variants:
             raise BoardChanged(
                 "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
             )

@@ -30,7 +30,7 @@ def _compose(
     window, _steps = _window(runtime)
     window.pcbnew = state.pcbnew
     window.fabrication.board = state.board
-    window._legacy_board = lambda: state.board
+    window._legacy_board = lambda _guard=None: state.board
     controls.parent = window
     window._impedance = controls
     monkeypatch.setattr(
@@ -749,7 +749,7 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     controls, state = _variant_controls(harness, monkeypatch)
     window, _steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda: state.live
+    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window.fabrication.board = state.live
     window.fabrication.copy_variant_board = (

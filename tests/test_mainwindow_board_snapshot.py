@@ -40,9 +40,9 @@ class CountingBackend:
         self.lock = backend.lock
         self.snapshots = 0
 
-    def info(self) -> Any:
+    def info(self, guard: Any = None) -> Any:
         """Name the board; this reads no footprints, so it is not counted."""
-        return self.backend.info()
+        return self.backend.info(guard)
 
     def snapshot(self) -> Any:
         """Read the whole board, counting the read."""

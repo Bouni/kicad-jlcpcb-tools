@@ -49,7 +49,7 @@ def _variant_controls(
     harness.pcbnew.GetBoard = lambda: live
     session = SimpleNamespace(output_variant="A")
     harness.parent._variant_controller = SimpleNamespace(session=session)
-    harness.parent._legacy_board = lambda: live
+    harness.parent._legacy_board = lambda _guard: live
     factory = module()
     adapter = importlib.import_module(
         f"{harness.integration.__package__}.pcbnew_adapter"
@@ -167,7 +167,7 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     lock = runtime.BoardLock(runtime.board_identity(state.live))
     parent.session = runtime.PluginSession(
         SimpleNamespace(
-            info=lambda: SimpleNamespace(
+            info=lambda _guard: SimpleNamespace(
                 board_token=runtime.board_identity(parent.pcbnew.GetBoard())
             ),
             lock=lock,
@@ -295,7 +295,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     window, _steps = _window(runtime)
     copy_board = harness.parent.fabrication.copy_variant_board
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda: state.live
+    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window.fabrication.copy_variant_board = copy_board
     window._variant_controller = harness.parent._variant_controller

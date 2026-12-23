@@ -93,7 +93,7 @@ def _make_window(
         _project_storage_unavailable=False,
         _catalog_get_part_details=MagicMock(return_value={}),
         _legacy_board=MagicMock(return_value=SimpleNamespace()),
-        session=SimpleNamespace(check_board=lambda: None, generating=False),
+        session=SimpleNamespace(check_board=lambda _guard=None: None, generating=False),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),
         settings=settings,
@@ -273,7 +273,9 @@ def test_review_fills_no_zones_on_a_board_the_plugin_refuses(
     window, steps = _review_window(mainwindow, [])
     lock = mainwindow.BoardLock()
     lock.trip("The PCB was saved under another name.")
-    window.session = SimpleNamespace(check_board=lock.check, generating=False)
+    window.session = SimpleNamespace(
+        check_board=lambda _guard: lock.check(), generating=False
+    )
 
     with pytest.raises(mainwindow.BoardChanged, match="saved under another name"):
         window.prepare_copper_zones()

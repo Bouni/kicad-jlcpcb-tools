@@ -1208,11 +1208,11 @@ def dialog_capture_session(
     provider = FixtureBoardProvider(pcbnew, board)
     identity = board_identity(board)
 
-    def live_board() -> Any:
+    def live_board(guard: Callable[[], None]) -> Any:
         """Apply the main window's native-allocation/UUID/path lifetime guard."""
         current = provider.GetBoard()
         require(
-            board_identity(current) == identity,
+            board_identity(current, guard) == identity,
             "The dialog fixture PCB was closed, replaced, or renamed",
         )
         return current

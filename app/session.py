@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from ..kicad_backend import (
     BoardBackend,
+    BoardInfo,
     BoardLock,
     BoardSnapshot,
     ComponentEdit,
@@ -70,9 +71,10 @@ class PluginSession:
     """The board, the project's assignments and the catalog, behind plain calls.
 
     ``store`` is the project's parts store, None while project storage is
-    unavailable; ``settings`` are the plugin's settings. ``guard``, if
-    given, checks the board further once the lock admits it: it raises
-    BoardChanged for a board the plugin refuses.
+    unavailable; ``settings`` are the plugin's settings. ``check``, if
+    given, checks the board further once the lock admits it: it is called
+    with what the backend just read, and raises BoardChanged for a board
+    the plugin refuses.
     """
 
     def __init__(
@@ -81,7 +83,7 @@ class PluginSession:
         notifier: Notifier,
         catalog: Catalog,
         *,
-        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+        check: Optional[Callable[[BoardInfo], None]] = None,  # noqa: UP045
     ) -> None:
         self.backend = backend
         self.notifier = notifier
@@ -90,7 +92,7 @@ class PluginSession:
         self.settings: dict[str, Any] = {}
         self.board: Optional[BoardSnapshot] = None  # noqa: UP045
         self.generating = False
-        self._guard = guard
+        self._check = check
         self.assignments = Assignments(self)
         self.preferences = Preferences(self)
 
@@ -105,20 +107,30 @@ class PluginSession:
 
     # The board
 
-    def check_board(self) -> None:
+    def check_board(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> None:
         """Raise BoardChanged unless the board is still the one this session edits.
 
         The lock is asked first: once it is tripped, the board is refused
         with the lock's reason before anything looks at it again. Then the
         backend names the open board, which must be the lock's, and the
-        ``guard`` checks it further. A check that fails trips the lock, so
-        the board is refused until the plugin is reopened.
+        ``check`` the session was given checks it further. A check that
+        fails trips the lock, so the board is refused until the plugin is
+        reopened.
+
+        ``guard`` goes to the backend's ``info``, for a caller that can be
+        closed while KiCad answers. It raises an error of its own rather than
+        BoardChanged: the caller is gone, not the board, so the lock is not
+        tripped.
         """
         with self.lock.watch():
             self.lock.check()
-            self.lock.admit(self.backend.info().board_token)
-            if self._guard is not None:
-                self._guard()
+            info = self.backend.info(guard)
+            self.lock.admit(info.board_token)
+            if self._check is not None:
+                self._check(info)
 
     def _hold(self, snapshot: BoardSnapshot) -> BoardSnapshot:
         """Hold a snapshot, refusing one of another board."""

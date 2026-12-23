@@ -582,7 +582,7 @@ def test_the_window_shares_its_lock_and_hands_its_backend_the_plugins_commit(
 
     That the wrapper is open while a footprint is written is checked by
     test_variant_controller's action-boundary test, on a board that can be
-    written. The window's guard refuses a board that gained variants, and
+    written. The window's check refuses a board that gained variants, and
     that reason stays, whatever the editor holds afterwards.
     """
 

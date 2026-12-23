@@ -68,24 +68,60 @@ def test_a_closed_board_is_refused_until_the_plugin_is_reopened(
     assert session.lock.reason == "The PCB editor no longer has an open board"
 
 
-def test_a_guard_checks_the_board_once_the_lock_admits_it(
+def test_the_windows_check_sees_the_board_the_lock_admitted(
     app: SimpleNamespace,
 ) -> None:
-    """The backend names the board, then the window's guard checks it further.
+    """The backend names the board once, for the lock and then the window's check.
 
-    Another board is refused without asking the guard, and a board the
-    guard refuses trips the lock in the guard's words.
+    Another board is refused without asking the window.
     """
     session = app.session(app.fake.component("R1"))
-    checks = []
-    session._guard = lambda: checks.append("checked")
+    info = session.backend.info
+    named: list[Any] = []
+    checked: list[Any] = []
+
+    def name(guard: Any) -> Any:
+        named.append(info(guard))
+        return named[-1]
+
+    session.backend.info = name
+    session._check = checked.append
 
     session.check_board()
-    assert checks == ["checked"]
+    assert len(named) == 1
+    assert checked == named
     session.backend.board = app.fake.board_info(token="another-board")
     with pytest.raises(app.api.BoardChanged, match="replaced"):
         session.check_board()
-    assert checks == ["checked"]
+    assert len(checked) == 1
+
+
+@pytest.mark.parametrize("stop_at", [1, 2])
+def test_a_caller_that_stops_the_board_check_leaves_the_board_trusted(
+    app: SimpleNamespace, stop_at: int
+) -> None:
+    """The caller's guard says the caller is gone, which says nothing of the board.
+
+    The check ends with the guard's error before the window is asked, and
+    the board is still there for everyone else.
+    """
+    session = app.session(app.fake.component("R1"))
+    checked: list[Any] = []
+    session._check = checked.append
+    calls = 0
+
+    def guard() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == stop_at:
+            raise RuntimeError("the caller closed")
+
+    with pytest.raises(RuntimeError, match="the caller closed"):
+        session.check_board(guard)
+    assert calls == stop_at and checked == []
+    assert not session.lock.tripped
+    session.check_board()
+    assert len(checked) == 1
 
 
 def test_a_lock_tripped_elsewhere_stops_reads_and_edits(
@@ -98,7 +134,7 @@ def test_a_lock_tripped_elsewhere_stops_reads_and_edits(
     session = app.session(app.fake.component("R1"))
     (r1,) = session.read_board().components
     session.lock.trip(app.api.EDIT_RECOVERY_FAILED)
-    session.backend.info = lambda: pytest.fail("the board was looked at")
+    session.backend.info = lambda _guard: pytest.fail("the board was looked at")
 
     with pytest.raises(app.api.BoardChanged) as raised:
         session.read_board()
@@ -305,23 +341,23 @@ def test_a_write_that_cannot_be_read_back_says_so_on_every_later_read(
 def test_an_edit_refused_before_writing_keeps_its_reason(
     app: SimpleNamespace,
 ) -> None:
-    """A board refused before the write stops editing with the guard's own words.
+    """A board refused before the write stops editing in the window's own words.
 
     Nothing was written, so a later check must not say that an edit could
-    not be restored, even once the guard would pass again.
+    not be restored, even once the window would accept the board again.
     """
     session = app.session(app.fake.component("R1"))
     (r1,) = session.read_board().components
     refusal = "The PCB now contains variants. Reopen JLCPCB Tools to edit them."
 
-    def guard() -> None:
+    def refuse(_info: Any) -> None:
         raise app.api.BoardChanged(refusal)
 
-    session._guard = guard
+    session._check = refuse
     assert not session.apply(
         "toggle", [_edit(app, r1, flags=(("exclude_from_bom", True),))]
     )
-    session._guard = lambda: None
+    session._check = lambda _info: None
 
     assert session.notices.texts == [refusal]
     assert session.backend.applied == []
