@@ -5,6 +5,7 @@ Run from the repository root, in a checkout with its tags:
     python3 -m scripts.release_versions info TAG
     python3 -m scripts.release_versions next-release NIGHTLY_TAG
     python3 -m scripts.release_versions next-nightly COMMIT
+    python3 -m scripts.release_versions check-keep-list FEED_FILE
 
 A nightly build is tagged ``nightly-YYYY-MM-DD`` and published as version
 ``YYYY.MMDD`` with status "development". A release is tagged with its own
@@ -18,11 +19,16 @@ does not, so a release must wait until that year's first nightly for its KiCad
 versions is in the plugin manager: ``info`` and ``next-release`` refuse it until
 then, and ``next-nightly`` makes one on a year's first night even when main has
 not changed.
+
+``check-keep-list`` compares the files an update must not delete, as the feed and
+the metadata template name them. KiCad reads the template's list, out of the zip,
+only for "Install from File"; for an update from the repository it reads the feed's.
 """
 
 import argparse
 from datetime import date, datetime, timezone
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -98,6 +104,35 @@ def kicad_range(template: str) -> KicadRange:
     if not minimum:
         raise ReleaseError(f"{TEMPLATE} names no kicad_version")
     return KicadRange(minimum, field("kicad_version_max") or None)
+
+
+def keep_list(template: str) -> list[str]:
+    """Read the files an update must not delete from the PCM metadata template's text.
+
+    The template is JSON except for the numbers the archive script fills in.
+    """
+    metadata = json.loads(re.sub(r":\s*[A-Z0-9_]+_HERE\b", ": 0", template))
+    if not metadata.get("keep_on_update"):
+        raise ReleaseError(f"{TEMPLATE} has no keep_on_update")
+    return metadata["keep_on_update"]
+
+
+def check_keep_list(wanted: list[str], feed: dict) -> None:
+    """Refuse a feed that names other files to keep than the template does.
+
+    An update from the repository deletes every file in the plugin's folder that
+    the feed's list does not match, the user's settings and databases included.
+    """
+    packages = [p for p in feed["packages"] if p["identifier"] == PACKAGE]
+    if not packages:
+        raise ReleaseError(f"The plugin manager's feed does not list {PACKAGE}")
+    listed = packages[0].get("keep_on_update", [])
+    if sorted(listed) != sorted(wanted):
+        raise ReleaseError(
+            f"The plugin manager's feed keeps {listed} on an update, but {TEMPLATE} "
+            f"keeps {wanted}. Set KEEP_ON_UPDATE in bouni-kicad-repository's "
+            "generate.py to the template's list; the next rebuild there publishes it."
+        )
 
 
 def pcm_version(tag: str) -> tuple[str, str]:
@@ -377,7 +412,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         "when tonight gets no nightly",
     )
     nightly_command.add_argument("commit")
+    keep_command = commands.add_parser(
+        "check-keep-list",
+        help="fail when a copy of the feed keeps other files on an update than "
+        "the metadata template",
+    )
+    keep_command.add_argument("feed")
     args = parser.parse_args(argv)
+
+    if args.command == "check-keep-list":
+        try:
+            template = Path(TEMPLATE).read_text(encoding="utf-8")
+            try:
+                feed = json.loads(Path(args.feed).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise ReleaseError(f"Cannot read {args.feed}: {error}") from error
+            check_keep_list(keep_list(template), feed)
+        except ReleaseError as error:
+            sys.stderr.write(f"::error::{error}\n")
+            return 1
+        return 0
 
     tags = git_tags()
     today = datetime.now(timezone.utc).date()

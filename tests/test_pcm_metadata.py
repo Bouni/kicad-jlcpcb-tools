@@ -12,15 +12,16 @@ from zipfile import ZipFile
 
 import pytest
 
+from core.settings_defaults import DEFAULTS_FILENAME, SETTINGS_FILENAME
+from dblib import LIBRARY_CONFIGS
+
 _ROOT = Path(__file__).resolve().parent.parent
 _PCM = _ROOT / "PCM"
 _WORKFLOW = _ROOT / ".github" / "workflows" / "kicad-pcm.yml"
 _RANGE_STEP = "Read the KiCad version range from the archive metadata"
 _PRESERVED_FILES = [
     r"plugins/[^/]+/settings\.json$",
-    r"plugins/[^/]+/jlcpcb/corrections\.db$",
-    r"plugins/[^/]+/jlcpcb/mappings\.db$",
-    r"plugins/[^/]+/jlcpcb/global\.db$",
+    r"plugins/[^/]+/jlcpcb/",
 ]
 
 
@@ -86,12 +87,60 @@ def _step_script(name: str) -> str:
     return "\n".join(body)
 
 
-def test_repository_metadata_requires_kicad7_and_preserves_user_files() -> None:
-    """The new release requires KiCad 7 while keeping persisted plugin data."""
-    metadata = _repository_metadata()
+def _kept(path: str) -> bool:
+    """Say whether KiCad spares a file in the plugin's folder when it updates it.
 
-    assert metadata["versions"][0]["kicad_version"] == "7.0"
-    assert metadata["keep_on_update"] == _PRESERVED_FILES
+    It searches for each expression, not anchored, in the file's path below the
+    3rd-party folder (deletePackageDirectories in kicad/pcm/pcm_task_manager.cpp).
+    That path starts with a slash in some KiCad versions and not in others.
+    """
+    installed = f"plugins/com_github_bouni_kicad-jlcpcb-tools/{path}"
+    keep_list = _repository_metadata()["keep_on_update"]
+    kept = {
+        any(re.search(expression, form) for expression in keep_list)
+        for form in (installed, f"/{installed}")
+    }
+    assert len(kept) == 1, f"{path} is kept by some KiCad versions only"
+    return kept.pop()
+
+
+def test_repository_metadata_requires_kicad7() -> None:
+    """The new release requires KiCad 7."""
+    assert _repository_metadata()["versions"][0]["kicad_version"] == "7.0"
+
+
+def test_template_declares_the_keep_list() -> None:
+    """The template's list is what "Install from File" reads, out of the zip.
+
+    An update from the repository reads the list in Bouni's feed instead, which
+    the nightly workflow compares with this one (check-keep-list).
+    """
+    assert _repository_metadata()["keep_on_update"] == _PRESERVED_FILES
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        SETTINGS_FILENAME,
+        "jlcpcb/global.db",
+        "jlcpcb/corrections.db",
+        "jlcpcb/mappings.db",
+        *(f"jlcpcb/{config.name}" for config in LIBRARY_CONFIGS.values()),
+        "jlcpcb/a-later-folder/file.json",
+    ],
+)
+def test_keep_list_spares_user_files(path: str) -> None:
+    """Settings, corrections, preferences and parts databases outlive an update."""
+    assert _kept(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [DEFAULTS_FILENAME, f"{SETTINGS_FILENAME}.damaged", "plugin.py", "lib/x.py"],
+)
+def test_keep_list_lets_other_files_go(path: str) -> None:
+    """The plugin's own files go, and so does a settings file it could not read."""
+    assert not _kept(path)
 
 
 def test_repository_metadata_stops_at_kicad10() -> None:
@@ -229,6 +278,21 @@ def test_nightly_archive_is_named_by_tag_and_listed_by_pcm_version(
         "https://github.com/Bouni/kicad-jlcpcb-tools/releases/download/"
         "nightly-2026-12-16/KiCAD-PCM-nightly-2026-12-16.zip"
     )
+
+
+def test_archive_ships_no_file_the_keep_list_spares(tmp_path: Path) -> None:
+    """KiCad unpacks the zip over the kept files, so a shipped one replaces the user's."""
+    _source_tree(tmp_path)
+    _archive(tmp_path)
+
+    with ZipFile(tmp_path / "PCM" / "KiCAD-PCM-nightly-2026-12-16.zip") as archive:
+        files = [
+            name.split("/", 1)[1]
+            for name in archive.namelist()
+            if name.startswith("plugins/") and not name.endswith("/")
+        ]
+    assert DEFAULTS_FILENAME in files
+    assert not [name for name in files if _kept(name)]
 
 
 def test_a_retry_reuses_the_zip_already_on_the_release(tmp_path: Path) -> None:

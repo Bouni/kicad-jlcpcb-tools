@@ -74,3 +74,23 @@ jobs:
     with:
       tag: ${{ needs.tag.outputs.tag }}
     secrets: inherit
+
+  # Runs on nights without a new build too. It follows the publish job because
+  # the rebuild there writes the feed's list, and it never holds a build back.
+  keep-list:
+    needs: publish
+    if: ${{ !cancelled() && github.repository == 'Bouni/kicad-jlcpcb-tools' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Through the API: raw.githubusercontent.com can serve a copy from before
+      # the rebuild for a few minutes.
+      - name: Check that updates keep the user's settings and databases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/Bouni/bouni-kicad-repository/contents/packages.json \
+            -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/packages.json"
+          python3 -m scripts.release_versions check-keep-list "$RUNNER_TEMP/packages.json"
