@@ -201,7 +201,10 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
         renderers=[],
         checked=[],
     )
-    board = SimpleNamespace(GetFileName=lambda: harness.board_path)
+    board = SimpleNamespace(
+        GetFileName=lambda: harness.board_path,
+        GetVariantNamesForUI=lambda: ["Default"],
+    )
     pcbnew = SimpleNamespace(
         GetBoard=lambda: object(), GetMajorMinorVersion=lambda: "10.0"
     )
@@ -214,7 +217,7 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
             raise RuntimeError("Fixture source is unavailable")
         return state.snapshot
 
-    def read_palette(_native: Any) -> str:
+    def read_palette(_settings_dir: str) -> str:
         """Make an unreadable live palette distinct from its last cached value."""
         if state.palette_error:
             raise OSError("Fixture palette is unavailable")
@@ -234,8 +237,8 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
     frames: list[Any] = []
     real_controls = harness.integration.ImpedanceControls
 
-    def make_controls(parent: Any, toolbar: Any) -> Any:
-        value = real_controls(parent, toolbar)
+    def make_controls(parent: Any, toolbar: Any, backend: Any) -> Any:
+        value = real_controls(parent, toolbar, backend)
         controls.append(value)
         return value
 

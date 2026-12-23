@@ -108,6 +108,8 @@ def test_component_profile_observes_extra_reads_and_restores_callbacks(
         _feature_evidence=features,
         text_context_records=lambda: "text",
         project_context_records=lambda: "project",
+        read_net_classes=lambda: "class records",
+        read_coupled_nets=lambda: "coupled records",
         netclass_context=lambda: "classes",
         pairing_context=lambda: "pairs",
     )
@@ -121,6 +123,8 @@ def test_component_profile_observes_extra_reads_and_restores_callbacks(
             (adapter, "_board_settings_records"),
             (source, "text_context_records"),
             (source, "project_context_records"),
+            (source, "read_net_classes"),
+            (source, "read_coupled_nets"),
             (source, "netclass_context"),
             (source, "pairing_context"),
         ):
@@ -142,7 +146,7 @@ def test_component_profile_observes_extra_reads_and_restores_callbacks(
         )
         assert result["acquisition"]["calls"] == 2
         assert result["copper_polygon_calls"] == 2
-        assert len(result["components"]) == 6
+        assert len(result["components"]) == 8
         assert all(value["calls"] == 2 for value in result["components"].values())
         assert calls == ["polygons", "verify"] * 2
         assert result["diagnostic_only"] is True

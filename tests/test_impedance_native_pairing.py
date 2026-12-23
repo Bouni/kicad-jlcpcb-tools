@@ -43,8 +43,9 @@ class PairBoard(NativeBoard):
 def context(board: Any, routed_nets: tuple[str, ...] = ()) -> Any:
     """Exercise only public production helper behavior in the repository myenv."""
     from impedance.net_metadata import pairing_context
+    from kicad_backend.swig.net_classes import read_coupled_nets
 
-    return pairing_context(board, routed_nets)
+    return pairing_context(read_coupled_nets(board), routed_nets)
 
 
 def test_snapshot_copies_canonical_native_pair_metadata() -> None:
@@ -185,6 +186,7 @@ def test_incomplete_or_inconsistent_native_pair_metadata_fails_closed(
         del board.partners["USB_D+"]
     result = context(board, routed)
     assert result.error
+    assert ("routed net" in result.error) is (corruption == "missing_routed_net")
     assert result.pairs == ()
 
 

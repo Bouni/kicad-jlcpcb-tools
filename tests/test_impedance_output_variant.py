@@ -90,7 +90,9 @@ def _variant_controls(
             self.close()
 
     harness.parent.fabrication = SimpleNamespace(copy_variant_board=Owner)
-    controls = harness.integration.ImpedanceControls(harness.parent, harness.toolbar)
+    controls = harness.integration.ImpedanceControls(
+        harness.parent, harness.toolbar, harness.backend
+    )
     harness.database = MemoryDatabase(_record(_configuration(harness, enabled=True)))
     harness.store = Store(Path(harness.board_path).parent / "jlcpcb" / "project.db")
     database_factory = MagicMock(return_value=harness.database)

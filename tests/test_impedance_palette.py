@@ -3,7 +3,6 @@
 from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -98,36 +97,25 @@ def test_missing_background_inherits_default_not_another_theme(
 def test_native_reader_rereads_selection_and_colors_without_mutating_settings(
     tmp_path: Path,
 ) -> None:
-    """A preview after theme A→B must read B, without Save/Load/native mkdir calls."""
-
-    def forbidden() -> None:
-        raise AssertionError("Palette inspection must not mutate native settings")
-
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(
-            GetUserSettingsPath=lambda: str(tmp_path),
-            GetColorSettingsPath=forbidden,
-        ),
-        GetSettingsManager=forbidden,
-    )
+    """A preview after theme A→B must read B, without writing any file."""
     _select(tmp_path, "light")
     _write(tmp_path / "colors/light.json", {"board": {"background": "#ffffff"}})
     _write(tmp_path / "colors/dark.json", {"board": {"background": "#123456"}})
-    assert read_theme_context(module).background == "#ffffff"
+    assert read_theme_context(str(tmp_path)).background == "#ffffff"
     _select(tmp_path, "dark")
     before = {
         path: (path.read_bytes(), path.stat().st_mtime_ns)
         for path in tmp_path.rglob("*")
         if path.is_file()
     }
-    _assert_theme(read_theme_context(module), "dark", "#123456")
+    _assert_theme(read_theme_context(str(tmp_path)), "dark", "#123456")
     assert {
         path: (path.read_bytes(), path.stat().st_mtime_ns)
         for path in tmp_path.rglob("*")
         if path.is_file()
     } == before
     _write(tmp_path / "colors/dark.json", {"board": {"background": "#234567"}})
-    assert read_theme_context(module).background == "#234567"
+    assert read_theme_context(str(tmp_path)).background == "#234567"
 
 
 def test_absolute_system_or_pcm_theme_is_read_at_its_registered_path(
@@ -300,36 +288,13 @@ def test_unreadable_selected_theme_is_actionable(
         read_theme_files(tmp_path)
 
 
-@pytest.mark.parametrize(
-    "module", [None, SimpleNamespace(), SimpleNamespace(SETTINGS_MANAGER=None)]
-)
-def test_native_path_api_missing_is_actionable(module: Any) -> None:
-    """An unsupported binding cannot discover the user's native settings path."""
-    with pytest.raises(PaletteError, match="settings"):
-        read_theme_context(module)
-
-
-@pytest.mark.parametrize("directory", [None, "", "relative/settings", 42])
-def test_invalid_native_settings_path_is_actionable(directory: Any) -> None:
-    """Do not read a guessed current-directory path when native lookup fails."""
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(GetUserSettingsPath=lambda: directory)
-    )
-    with pytest.raises(PaletteError, match="settings"):
-        read_theme_context(module)
-
-
-def test_native_settings_lookup_exception_is_actionable() -> None:
-    """Wrap platform errors at the native boundary with recovery instructions."""
-
-    def broken() -> str:
-        raise RuntimeError("native unavailable")
-
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(GetUserSettingsPath=broken)
-    )
-    with pytest.raises(PaletteError, match="native unavailable"):
-        read_theme_context(module)
+@pytest.mark.parametrize("directory", ["", " ", "relative/settings"])
+def test_a_settings_folder_kicad_did_not_give_is_actionable(directory: str) -> None:
+    """Do not read a guessed current-directory path when KiCad gives no folder."""
+    with pytest.raises(PaletteError, match="Cannot locate KiCad settings"):
+        read_theme_context(directory)
+    with pytest.raises(PaletteError, match="Cannot locate KiCad settings"):
+        read_stackup_copper_colors(directory)
 
 
 def test_theme_context_is_immutable() -> None:
@@ -373,9 +338,6 @@ def test_copper_colors_preserve_alpha_without_reading_capture_settings(
     tmp_path: Path, color: str, expected: tuple[int, int, int, int]
 ) -> None:
     """Valid copper remains usable with an invalid canvas or dimming preference."""
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(GetUserSettingsPath=lambda: str(tmp_path))
-    )
     _select(tmp_path, "custom")
     _write(
         tmp_path / "kicad_common.json",
@@ -385,35 +347,25 @@ def test_copper_colors_preserve_alpha_without_reading_capture_settings(
         tmp_path / "colors/custom.json",
         {"board": {"background": "invalid", "copper": {"f": color}}},
     )
-    colors = read_stackup_copper_colors(module)
+    colors = read_stackup_copper_colors(str(tmp_path))
     assert colors["F.Cu"] == expected
     assert colors["B.Cu"] == (77, 127, 196, 255)
     assert len(colors) == 32
     with pytest.raises(PaletteError, match="dimming"):
-        read_theme_context(module)
+        read_theme_context(str(tmp_path))
     _write(tmp_path / "kicad_common.json", {})
     with pytest.raises(PaletteError, match="background"):
-        read_theme_context(module)
+        read_theme_context(str(tmp_path))
 
 
 def test_copper_reader_observes_saved_switches_and_edits_without_writes(
     tmp_path: Path,
 ) -> None:
     """Builtins and partial custom themes follow the latest saved editor choice."""
-
-    def forbidden() -> None:
-        raise AssertionError("Copper inspection must not mutate native settings")
-
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(
-            GetUserSettingsPath=lambda: str(tmp_path), GetColorSettingsPath=forbidden
-        ),
-        GetSettingsManager=forbidden,
-    )
     _select(tmp_path, "_builtin_classic")
-    assert read_stackup_copper_colors(module)["F.Cu"] == (132, 0, 0, 255)
+    assert read_stackup_copper_colors(str(tmp_path))["F.Cu"] == (132, 0, 0, 255)
     _select(tmp_path, "_builtin_default")
-    assert read_stackup_copper_colors(module)["F.Cu"] == (200, 52, 52, 255)
+    assert read_stackup_copper_colors(str(tmp_path))["F.Cu"] == (200, 52, 52, 255)
     assert not (tmp_path / "colors").exists()
     theme = tmp_path / "installed themes" / "Custom.json"
     _select(tmp_path, str(theme))
@@ -423,14 +375,14 @@ def test_copper_reader_observes_saved_switches_and_edits_without_writes(
         for path in tmp_path.rglob("*")
         if path.is_file()
     }
-    assert read_stackup_copper_colors(module)["F.Cu"] == (18, 52, 86, 255)
+    assert read_stackup_copper_colors(str(tmp_path))["F.Cu"] == (18, 52, 86, 255)
     assert {
         path: (path.read_bytes(), path.stat().st_mtime_ns)
         for path in tmp_path.rglob("*")
         if path.is_file()
     } == before
     _write(theme, {"board": {"copper": {"f": "#abcdef"}}})
-    assert read_stackup_copper_colors(module)["F.Cu"] == (171, 205, 239, 255)
+    assert read_stackup_copper_colors(str(tmp_path))["F.Cu"] == (171, 205, 239, 255)
 
 
 @pytest.mark.parametrize(
@@ -440,20 +392,14 @@ def test_invalid_custom_copper_is_not_silently_replaced(
     tmp_path: Path, copper: Any
 ) -> None:
     """Only absent colors inherit defaults; malformed colors remain actionable."""
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(GetUserSettingsPath=lambda: str(tmp_path))
-    )
     _select(tmp_path, "custom")
     _write(tmp_path / "colors/custom.json", {"board": {"copper": copper}})
     with pytest.raises(PaletteError, match="color"):
-        read_stackup_copper_colors(module)
+        read_stackup_copper_colors(str(tmp_path))
 
 
 def test_missing_selected_copper_theme_does_not_fall_back(tmp_path: Path) -> None:
     """A deleted saved theme must not be mistaken for the builtin palette."""
-    module = SimpleNamespace(
-        SETTINGS_MANAGER=SimpleNamespace(GetUserSettingsPath=lambda: str(tmp_path))
-    )
     _select(tmp_path, "missing")
     with pytest.raises(PaletteError, match="theme"):
-        read_stackup_copper_colors(module)
+        read_stackup_copper_colors(str(tmp_path))

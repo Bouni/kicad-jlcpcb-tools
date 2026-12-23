@@ -1,0 +1,159 @@
+{
+  "layers": [
+    "F.Cu",
+    "In1.Cu",
+    "In2.Cu",
+    "In3.Cu",
+    "In4.Cu",
+    "B.Cu"
+  ],
+  "board_bounds": [
+    19925000,
+    19925000,
+    250075000,
+    350075000
+  ],
+  "traces": {
+    "count": 46,
+    "sha256": "ed9f6ebf601d2867daa9fe8ec7238a82df15be51eddfc58a0a1ef62b0697b54b"
+  },
+  "copper_features": {
+    "count": 11472,
+    "sha256": "9a95da22fb2c81ee8ddc0c13b637cb2bb42abce09d933b542ab804b2000f6442"
+  },
+  "net_classes": [
+    "Default",
+    "RF 50 ohm CPWG",
+    "RF 50 ohm noncoplanar"
+  ],
+  "net_class_memberships": {
+    "GND": [
+      "Default"
+    ],
+    "RF01": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF02": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF03": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF04": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF05": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF06": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF07": [
+      "Default",
+      "RF 50 ohm noncoplanar"
+    ],
+    "RF08": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ],
+    "RF09": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ],
+    "RF10": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ],
+    "RF11": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ],
+    "RF12": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ],
+    "RF13": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ],
+    "RF14": [
+      "Default",
+      "RF 50 ohm CPWG"
+    ]
+  },
+  "net_class_error": "",
+  "net_class_context_digest": "a5c5c4b1a1a376d29d45bd4f1c37b30214ee36920b7c3f9308c9669fec1abfca",
+  "differential_pairs": [],
+  "differential_pair_error": "",
+  "context_digest": "47b07f6ac290141ea2db606ce557670b5a83ec2167b88e0bd062949da0513b8a",
+  "source_fingerprint": "e179813e261bf85f4e0efb5570e6c6f30cdc66eddbfdd466382ea2c84ae990c1",
+  "reviewed_digest": "fee69d2644437d48fa9441efc77c74163e290ab75e1504863074e3a18b0d2858",
+  "warnings": [
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on B.Cu, nets RF13 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on F.Cu, nets RF09 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF10 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF10 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF10 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF11 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF11 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF11 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm CPWG: region on In2.Cu, nets RF14 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF03 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF03 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF03 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF04 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF04 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF04 falls below the capture readability target; all source tracks are retained for review.",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar: region on In2.Cu, nets RF07 falls below the capture readability target; all source tracks are retained for review."
+  ],
+  "sections": [
+    "b0bb32e447975a2adf498b0fb967829ac6e9b903b063bfddd4d28172ab0b4bde",
+    "746d04dbf7460c4bdc667c9451b1236b8a463d1fcfe59425ec62440129857ca6",
+    "9d61f3a78d43a0dc805ef5c345a45cbb3c3e1bb5a5ef29721124aea5a7d971e4",
+    "c5b7a3e322b7cb6c045dbba62f9eb8bb45e485b7d78b6590fbf371db95625eb7",
+    "69fb46a4780bbc82063d5d3c538c7d2f22de7a8dad5558fc8d1a8c29484d93e8",
+    "f3476d186d5239fed57a6e1e44d430a0929bde1331379481a368a75b9c21e9df",
+    "386eaf2f6ef4d963b6cd240dc3ce32e531bd8f8635e0948efddc99b41c05598a",
+    "86a462c15c5f481f0c3c3c3fbf467bd476d7b5cac0b7bb87d93cc43a9e9ea3a8",
+    "93f74f2e80274a958eaa9acbfb0a9e7a1861b0cddab63a31ceabba1610ea2dea",
+    "7a763e5687a2ad0604b5f13144e2ef0fc1bd57cd37562cdab9d2dfb086d22d3d",
+    "1f43c5e6d0efd4753e36bc1ee26ddebcf0842d946657918ebda6a8fb124922b4",
+    "2f407ecbfab79d35bdb8b1ef555fb70db11643881d53bef1372a10098e0f3941",
+    "faca7e182ce23f68886116b132293fc971e05c55438de0dcb7948a3be3464ba6",
+    "34d9edf9539e0ac9410b2b8925945598687a75885a3a61c6d92c64c08c1ee6a3",
+    "ccaa4603d27a48d38f0d6dda2e5b8d3eca6cb83fb2ca268aa5dfe09fde59c0aa",
+    "ca0f9ee5be09619f5ba3e1bf274ee1f84193f8efeeb445b127034fc66feb4686",
+    "7d6fab625c84b0f977f2b3e6ab6574442dbb45ba785a26458c8486a2c23210e9",
+    "3f75d3d7783d4ff69d25917a2a0bed439078c53c9a0a6ebb5e3ee1b1f5c787d1",
+    "999ed555b0f76cc1b33430d8ef84a5be155eb01f532235948c8afb8de37de521",
+    "0998a23eae6e9d0c5fd15f4da1e9b6749a101ca1b5d565af4e9a6e6b1e969751",
+    "c5f93c45695d6d60b57bd559b73687ba5e4e153c75211ec8540b5291d4a4f0c5",
+    "6287cf6c0f63ab5c05c882993d85b276a81a1a5c454bc58755a2bafcf73e7e55",
+    "bdf3adc5085bd1fc5015744d3fbdb7e22c7ef9b19fae6a9d2053d95a0b85aa35",
+    "29661f5c0bbf55624b618278c1ca068d066e2dd0cb76535f3f0c737fd337425a",
+    "b8637e6a31b4f71595e83d66bde9991d587816de7d418b72da39362963c59cae",
+    "259ac66178c0d59992a08851c96d232e59db772aa4d63c15232594c7fc71e530",
+    "83ce8b2eff2f779f86f6cb6da739f15e63d62db1782035a39bfbbdd3272f8f03",
+    "726317479b9603865dbbf1d7176361fd3513b9f45404c055141f982c004cba22",
+    "756d61a3f3f36d5fb0e6884dda5236978d11e99f519028079c0c849de53130fe",
+    "395f3f63e1b72681bf7eb91c6a7e423b40c855aad3e860ac1e1445c4b404e549",
+    "b7a5c5deafe12cd101688c2f2f8731b80c924047d1a53b25ea76e86601132a49",
+    "651b9de1090a3a826deb290813210bc508e1c520e94b29b750ca47f47734545e",
+    "89efde8b740451517be796b43f711e6585a563681c853a87876520d9b4bd4327",
+    "84c30ad0a92a23290a8bdc8fd70262e6eb33ec0ddb81e2ec22c84f78f75ce218"
+  ],
+  "layer_approvals": {
+    "single-ended-50-ohm/RF 50 ohm noncoplanar B.Cu": "f1d23ad247f4299005343291694729ce40e42f9039e01dea67580016602e0e65",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar F.Cu": "9d09f7503105a2c872054e2d2b84d5709b5ac42604cea46640067453d6e7085c",
+    "single-ended-50-ohm/RF 50 ohm noncoplanar In2.Cu": "b6cd7435a3a6a1aec12dc1a360a9d7b65de1c7f26ec99a324be073c3678399a1",
+    "single-ended-50-ohm/RF 50 ohm CPWG B.Cu": "caa557d42ae91ad8e8ea6ec24dc9c3b9799fe915fa07d5955048cd3cbc8073a7",
+    "single-ended-50-ohm/RF 50 ohm CPWG F.Cu": "e8c068e0c5d577855556cfd35284d7f473c33d8d9102fc3affaadd68217c37f1",
+    "single-ended-50-ohm/RF 50 ohm CPWG In2.Cu": "a9d0b746a9f89b62321ca3b8de6503672b7f65e81b09fea9957a015aa4c86fd8"
+  }
+}

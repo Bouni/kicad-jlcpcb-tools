@@ -29,7 +29,7 @@ commit the changes:
 
     KICAD_JLCPCB_GOLDEN_UPDATE=1 python -m pytest -p no:cacheprovider \
         --require-native=kicad --kicad-major=10 -m native_kicad \
-        tests/test_golden_outputs.py
+        tests/test_golden_outputs.py tests/test_impedance_golden_native.py
 
 On any other build that command refuses, so expected files never move away
 from the build CI installs by accident. When CI moves to a new build, set
@@ -101,10 +101,12 @@ def regenerate_command(major: str, build: str = "1") -> str:
 
     ``build`` is "1" on the recorded build, or the exact build to move them to.
     """
+    # Controlled impedance needs KiCad 10, so only that major has review files.
+    reviews = " tests/test_impedance_golden_native.py" if major == "10" else ""
     return (
         f"KICAD_JLCPCB_GOLDEN_UPDATE={shlex.quote(build)} python -m pytest "
         f"-p no:cacheprovider --require-native=kicad --kicad-major={major} "
-        "-m native_kicad tests/test_golden_outputs.py"
+        f"-m native_kicad tests/test_golden_outputs.py{reviews}"
     )
 
 

@@ -8,12 +8,7 @@ from typing import Any
 
 import pytest
 
-from impedance.board_copy import (
-    BoardCopyError,
-    copy_for_render,
-    empty_board,
-    needs_newer_kicad,
-)
+from impedance.board_copy import BoardCopyError, copy_for_render, empty_board
 
 from .native_kicad_support import native_bindings
 
@@ -588,35 +583,3 @@ def test_native_identity_failure_releases_snapshot_without_source_changes(
     assert all(
         not path.exists() and not path.parent.exists() for path in api.state.paths
     )
-
-
-@pytest.mark.parametrize("version", ["7.0", "8.0", "9.0"])
-def test_kicad_before_10_cannot_copy_the_board(version: str) -> None:
-    """KiCad 7-9 lack the settings copy and named nets the snapshot needs."""
-    pcbnew = SimpleNamespace(GetMajorMinorVersion=lambda: version)
-    assert needs_newer_kicad(pcbnew) == (
-        f"Controlled impedance needs KiCad 10 or newer. This is KiCad {version}."
-    )
-
-
-@pytest.mark.parametrize("version", ["10.0", "10.99", "11.0"])
-def test_kicad_10_and_later_can_copy_the_board(version: str) -> None:
-    """A KiCad 11 nightly reports 10.99 and keeps KiCad 10's bindings."""
-    pcbnew = SimpleNamespace(GetMajorMinorVersion=lambda: version)
-    assert needs_newer_kicad(pcbnew) is None
-
-
-@pytest.mark.native_kicad
-def test_the_running_kicad_needs_10_exactly_when_it_cannot_copy_the_board(
-    native_bindings: SimpleNamespace,
-) -> None:
-    """The real bindings' version agrees with the methods the copy needs."""
-    pcbnew = native_bindings.pcbnew
-    writer = getattr(pcbnew, "PCB_IO_KICAD_SEXPR", None)
-    can_copy = hasattr(pcbnew.BOARD, "SetDesignSettings") and hasattr(
-        writer, "FormatBoardToFormatter"
-    )
-    reason = needs_newer_kicad(pcbnew)
-    assert (reason is None) == can_copy
-    if reason is not None:
-        assert reason.endswith(f"This is KiCad {pcbnew.GetMajorMinorVersion()}.")

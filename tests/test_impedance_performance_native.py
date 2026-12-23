@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.impedance_backend_support import WindowBackend
 from tests.impedance_native_metrics import (
     NativeMetrics,
     annotate_budget_evidence,
@@ -366,9 +367,10 @@ def test_native_control_open_and_save_budgets(
         integration_api = importlib.import_module(f"{package_name}.integration")
         frame.pcbnew = SimpleNamespace(
             GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path)),
-            GetMajorMinorVersion=lambda: "10.0",
         )
-        host_controls = integration_api.ImpedanceControls(frame, frame.CreateToolBar())
+        host_controls = integration_api.ImpedanceControls(
+            frame, frame.CreateToolBar(), WindowBackend(frame.pcbnew)
+        )
         host_controls.attach_store(SimpleNamespace(dbfile=database.path))
         assert host_controls.configure_button.IsEnabled()
         toolbar_ready = _ready_toolbar_host(frame, wx)

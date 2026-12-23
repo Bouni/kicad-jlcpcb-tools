@@ -321,4 +321,5 @@ def swig_board(
         shows_fields=dialect.shows_fields,
         sorts_fields=dialect.sorts_fields,
         edits_reference=_edits_reference(modules, dialect),
+        layer_plots=dialect.layer_plots,
     )

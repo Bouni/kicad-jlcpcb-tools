@@ -14,7 +14,13 @@ import struct
 from typing import Any, Optional
 
 from . import pcbnew_adapter as adapter
-from .board_items import collection_items, generator_items, has_collection
+from .board_items import (
+    collection_items,
+    generator_items,
+    has_collection,
+    read_coupled_nets,
+    read_net_classes,
+)
 from .model import BoardSnapshot, CopperFeature, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
@@ -460,9 +466,10 @@ def acquire_source_evidence(
         ):
             routed_nets.add(str(item.GetNetname()))
     classes = netclass_context(
-        board if netclass_source is None else netclass_source, routed_nets
+        read_net_classes(board if netclass_source is None else netclass_source),
+        routed_nets,
     )
-    pairs = pairing_context(board, routed_nets)
+    pairs = pairing_context(read_coupled_nets(board), routed_nets)
     writer.add(
         (
             classes.classes,

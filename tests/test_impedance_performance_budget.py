@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Optional
 
 import pytest
 
+from tests.impedance_backend_support import WindowBackend
 from tests.impedance_performance_fixtures import (
     CLASS_COUNT,
     NETS_PER_CLASS,
@@ -476,14 +477,14 @@ def test_configure_entry_and_save_cleanup_maximum_250ms(
         return True
 
     parent = SimpleNamespace(
-        pcbnew=SimpleNamespace(
-            GetBoard=lambda: source, GetMajorMinorVersion=lambda: "10.0"
-        ),
+        pcbnew=SimpleNamespace(GetBoard=lambda: source),
         prepare_copper_zones=prepare_copper,
         settings={},
     )
     controls = integration.ImpedanceControls(
-        parent, SimpleNamespace(AddControl=lambda _control: None)
+        parent,
+        SimpleNamespace(AddControl=lambda _control: None),
+        WindowBackend(parent.pcbnew),
     )
     controls.attach_store(SimpleNamespace(dbfile=repository.database.path))
 

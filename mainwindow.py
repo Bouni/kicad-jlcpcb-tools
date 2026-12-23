@@ -466,7 +466,9 @@ class JLCPCBTools(wx.Frame):
         self.layer_selection.SetSelection(0)
 
         self.upper_toolbar.AddControl(self.layer_selection)
-        self._impedance = ImpedanceControls(self, self.upper_toolbar)
+        self._impedance = ImpedanceControls(
+            self, self.upper_toolbar, self.session.backend
+        )
 
         self.upper_toolbar.AddStretchableSpace()
 

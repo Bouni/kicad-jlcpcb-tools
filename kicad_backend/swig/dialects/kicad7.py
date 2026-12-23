@@ -26,6 +26,7 @@ class KiCad7(Dialect):
     footprint_shape_class = "MGRAPHIC"
     padstacks = False
     holds_variants = False
+    layer_plots = False
 
     def fields(self, footprint: Any) -> list[FieldRecord]:
         """Read Reference and Value, then the property map, which is never shown."""

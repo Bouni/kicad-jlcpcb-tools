@@ -1,5 +1,6 @@
 """Fresh source proof surrounds owner-scoped toolbar snapshot materialization."""
 
+from collections.abc import Callable
 from dataclasses import replace
 import importlib
 from pathlib import Path
@@ -7,6 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+
+from kicad_backend.swig import SwigBackend
 
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_schematic_autosave_close import CloseEvent, window
@@ -59,7 +62,9 @@ def reader_api(
     harness.parent._legacy_board = guarded_board
     monkeypatch.setattr(evidence, "acquire_source_evidence", acquire)
     monkeypatch.setattr(adapter, "snapshot_board", build)
-    controls = harness.integration.ImpedanceControls(harness.parent, harness.toolbar)
+    controls = harness.integration.ImpedanceControls(
+        harness.parent, harness.toolbar, harness.backend
+    )
     return SimpleNamespace(
         controls=controls, state=state, native=harness, adapter=adapter
     )
@@ -178,7 +183,41 @@ def test_live_owner_key_distinguishes_replacement_but_not_native_proxy_aliases(
     assert len(api.state.builds) == 2
 
 
-@pytest.mark.parametrize("change", ["close", "replacement", "invalid_variant"])
+def _replace_during(
+    api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, step: str, board: Any
+) -> None:
+    """Let another board take ``board``'s place just before ``step`` returns."""
+    package = api.native.integration.__package__
+    owner = importlib.import_module(f"{package}.source_evidence")
+    if step == "snapshot_board":
+        owner = api.adapter
+    original = getattr(owner, step)
+
+    def replaced(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        board.this = 404
+        return result
+
+    monkeypatch.setattr(owner, step, replaced)
+
+
+@pytest.mark.parametrize("step", ["acquire_source_evidence", "snapshot_board"])
+def test_a_board_replaced_during_a_live_read_is_refused(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Evidence and geometry from two boards never make one snapshot."""
+    api = reader_api
+    _replace_during(api, monkeypatch, step, api.native.board)
+    with pytest.raises(
+        api.native.model.ValidationError, match="source board changed during reading"
+    ):
+        api.controls._live_snapshot()
+    assert api.controls._live_source_reader._snapshot is None
+
+
+@pytest.mark.parametrize(
+    "change", ["close", "replacement", "refused_by_window", "invalid_variant"]
+)
 def test_renderer_constructor_cannot_outlive_real_source_controls(
     reader_api: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -194,6 +233,8 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     render = importlib.import_module(f"{native.integration.__package__}.render")
     original = render.SectionRenderer
     after_close: list[int] = []
+    # The window says what to do about it, so its refusal is the one shown.
+    refusal = "The PCB was replaced. Reopen JLCPCB Tools."
 
     def construct(*args: Any, **kwargs: Any) -> Any:
         """Change the actual source owner without invalidating the capture session."""
@@ -204,6 +245,9 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
         elif change == "replacement":
             native.board = SimpleNamespace(**vars(native.board))
             native.board.this = 202
+        elif change == "refused_by_window":
+            native.board.this = 202
+            api.state.guard_error = native.model.ValidationError(refusal)
         else:
             native.parent._variant_controller = SimpleNamespace(
                 session=SimpleNamespace(output_variant=123)
@@ -214,7 +258,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     try:
         with pytest.raises(
             (native.model.ValidationError, api.adapter.BoardSnapshotError),
-            match="changed|closed|Select",
+            match=refusal if change == "refused_by_window" else "changed|closed|Select",
         ):
             captures.preview(section)
         assert captures.renderer is None
@@ -225,6 +269,57 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
             assert len(api.state.guards) == after_close[0]
     finally:
         captures.close()
+
+
+def test_a_board_replaced_at_any_identity_read_is_not_previewed(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A preview refuses, or shows the board that is open when it returns."""
+    native = reader_api.native
+    original = native.backend.info
+    calls = 0
+    replace_at = 0
+    refused: list[int] = []
+
+    def info(guard: Any) -> Any:
+        """Open another board just before the chosen answer."""
+        nonlocal calls
+        calls += 1
+        if calls == replace_at:
+            native.board = SimpleNamespace(**vars(native.board))
+            native.board.this += 1
+        return original(guard)
+
+    def preview() -> None:
+        """Preview with a new session, whose renderer must hold the open board."""
+        nonlocal calls
+        captures = native.integration.CaptureSession(reader_api.controls, tmp_path)
+        try:
+            snapshot = captures.snapshot()
+            section = native.matching.analyze(
+                _configuration(native), snapshot
+            ).sections[0]
+            calls = 0
+            try:
+                captures.preview(section)
+            except (
+                native.model.ValidationError,
+                reader_api.adapter.BoardSnapshotError,
+            ):
+                refused.append(replace_at)
+            else:
+                assert captures.renderer.board is native.board
+        finally:
+            captures.close()
+
+    monkeypatch.setattr(native.backend, "info", info)
+    preview()
+    reads = calls
+    assert not refused and reads > 1
+    while replace_at < reads:
+        replace_at += 1
+        preview()
+    assert refused
 
 
 def _output(api: SimpleNamespace, name: str = "A") -> Any:
@@ -257,6 +352,28 @@ def test_output_reader_reuses_final_variant_snapshot_and_checks_live_metadata(
     api.native.parent._variant_controller.session.output_variant = "B"
     with pytest.raises(ValueError, match="output variant changed"):
         api.controls.snapshot_output_board(board)
+
+
+@pytest.mark.parametrize("step", ["acquire_source_evidence", "snapshot_board"])
+@pytest.mark.parametrize("replaced", ["output", "live"])
+def test_a_board_replaced_during_an_output_read_is_refused(
+    reader_api: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced: str,
+    step: str,
+) -> None:
+    """The output copy and the open board that gives its classes both stay the same."""
+    api = reader_api
+    board = _output(api)
+    _replace_during(
+        api, monkeypatch, step, board if replaced == "output" else api.native.board
+    )
+    with pytest.raises(
+        api.native.model.ValidationError,
+        match="output source board changed during reading",
+    ):
+        api.controls.snapshot_output_board(board)
+    assert api.controls._output_source_reader._snapshot is None
 
 
 def test_output_selection_changed_during_build_cannot_publish_old_snapshot(
@@ -376,45 +493,61 @@ def test_failed_output_preparation_clears_only_its_own_published_slot(
             nested[0].close()
 
 
+class _FreeableBoard:
+    """Model a borrowed native wrapper whose allocation can disappear reentrantly."""
+
+    def __init__(
+        self, name: str, address: int, path: str, dead_reads: list[str]
+    ) -> None:
+        self.closed, self.name, self.this = False, name, address
+        self.path, self.dead_reads = path, dead_reads
+        self.version = "output"
+        self.while_naming: Callable[[], None] = lambda: None
+        self.m_Uuid = SimpleNamespace(AsString=self._uuid)
+
+    def __getattribute__(self, name: str) -> Any:
+        """Expose use-after-free even before a getter is invoked."""
+        native_names = {
+            "this",
+            "m_Uuid",
+            "version",
+            "GetFileName",
+            "GetCurrentVariant",
+            "GetVariantNamesForUI",
+        }
+        if name in native_names and object.__getattribute__(self, "closed"):
+            object.__getattribute__(self, "dead_reads").append(name)
+            raise AssertionError("native getter after deletion")
+        return object.__getattribute__(self, name)
+
+    def _uuid(self) -> str:
+        self.while_naming()
+        return "board-uuid"
+
+    def GetFileName(self) -> str:
+        return self.path
+
+    def GetCurrentVariant(self) -> str:
+        return self.name
+
+    def GetVariantNamesForUI(self) -> list[str]:
+        return ["< Default >"]
+
+
 def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
     """Reject every simulated native access once the owning allocation is freed."""
     _output(api)
     dead_reads: list[str] = []
     allocations: list[int] = []
 
-    class Board:
-        """Model a borrowed native wrapper whose allocation can disappear reentrantly."""
-
-        def __init__(self, name: str, address: int) -> None:
-            self.closed, self.name, self.this = False, name, address
-            self.version = "output"
-
-        def __getattribute__(self, name: str) -> Any:
-            """Expose use-after-free even before a getter is invoked."""
-            native_names = {
-                "this",
-                "m_Uuid",
-                "version",
-                "GetFileName",
-                "GetCurrentVariant",
-            }
-            if name in native_names and object.__getattribute__(self, "closed"):
-                dead_reads.append(name)
-                raise AssertionError("native output getter after deletion")
-            return object.__getattribute__(self, name)
-
-        def GetFileName(self) -> str:
-            return api.native.board_path
-
-        def GetCurrentVariant(self) -> str:
-            return self.name
-
     class Owner:
         """Invalidate the allocation while leaving the borrowed Python wrapper alive."""
 
         def __init__(self, name: str) -> None:
             allocations.append(303 + len(allocations))
-            self.board = Board(name, allocations[-1])
+            self.board = _FreeableBoard(
+                name, allocations[-1], api.native.board_path, dead_reads
+            )
 
         def close(self) -> None:
             self.board.closed = True
@@ -423,6 +556,66 @@ def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
     output = api.native.integration.OutputBoardSession(api.controls, lambda: None)
     output.snapshot()
     return output, dead_reads
+
+
+def _on_call(number: int, action: Callable[[], None]) -> Callable[[], None]:
+    """Return a callback that runs ``action`` on its ``number``-th call only."""
+    calls = 0
+
+    def called() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == number:
+            action()
+
+    return called
+
+
+@pytest.mark.parametrize("identity_read", [1, 2])
+def test_output_closed_while_its_uuid_is_read_is_not_read_again(
+    reader_api: SimpleNamespace, identity_read: int
+) -> None:
+    """KiCad can release the copy inside one getter, before the next one."""
+    api = reader_api
+    output, dead_reads = _guarded_output_session(api)
+    board = output.board
+    board.while_naming = _on_call(identity_read, output.close)
+    evidence = importlib.import_module(
+        api.native.integration.__package__ + ".source_evidence"
+    )
+
+    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+        api.controls.snapshot_output_board(board)
+
+    assert board.closed
+    assert dead_reads == []
+
+
+@pytest.mark.parametrize("identity_read", [1, 2])
+def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
+    reader_api: SimpleNamespace, identity_read: int
+) -> None:
+    """The backend identifies the open board, and stops when the controls close."""
+    api = reader_api
+    dead_reads: list[str] = []
+    board = _FreeableBoard("", 101, api.native.board_path, dead_reads)
+    api.native.board = board
+    api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
+    api.controls.backend = SwigBackend(api.native.pcbnew)
+    evidence = importlib.import_module(
+        api.native.integration.__package__ + ".source_evidence"
+    )
+
+    def close() -> None:
+        api.controls.close()
+        board.closed = True
+
+    board.while_naming = _on_call(identity_read, close)
+    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+        api.controls._live_snapshot()
+
+    assert board.closed
+    assert dead_reads == [] and api.state.proofs == []
 
 
 @pytest.mark.parametrize("nested_revision", [False, True])

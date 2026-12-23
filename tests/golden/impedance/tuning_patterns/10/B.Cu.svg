@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="297.0022mm" height="210.0072mm" viewBox="0.0000 0.0000 297.0022 210.0072" data-impedance-inactive-layer-mode="hidden-copper-dimmed-context" data-impedance-inactive-copper-visibility="hidden" data-impedance-context-layer-mode="dimmed" data-impedance-active-copper-layer="B.Cu" data-impedance-dimming-factor="0.800000" data-impedance-zone-opacity="0.600000">
+<g data-impedance-layer="B.Cu" data-impedance-role="active" opacity="1">
+<path d="M100.0000 115.0000 L120.0000 115.0000 " style="fill:none;fill-opacity:1.000000;opacity:1;stroke:#4D7FC4;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:1.000000;stroke-width:0.2500" />
+</g>
+<g data-impedance-layer="Edge.Cuts" data-impedance-role="edge" opacity="1">
+<path style="fill:none;fill-opacity:1.000000;opacity:1;stroke:#2a3745;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:1.000000;stroke-width:0.1000" d="M 90.0000,90.0000 140.0000,90.0000 140.0000,120.0000 90.0000,120.0000 Z" transform="translate(0 0) scale(1 1)" /> 
+</g>
+</svg>

@@ -39,21 +39,6 @@ class BoardCopyError(RuntimeError):
     """Report a snapshot capability, freshness, or native serialization failure."""
 
 
-def needs_newer_kicad(pcbnew_module: Any) -> Optional[str]:
-    """Say why this KiCad cannot copy the board, or return None when it can.
-
-    KiCad 7 to 9 have no ``BOARD.SetDesignSettings`` or
-    ``FormatBoardToFormatter`` for the settings shadow, and they format each
-    item's net as a number, which ``_check_named_nets`` refuses. A KiCad 11
-    nightly reports 10.99.
-    """
-    version = str(pcbnew_module.GetMajorMinorVersion())
-    major = version.split(".", 1)[0]
-    if major.isdigit() and int(major) >= 10:
-        return None
-    return f"Controlled impedance needs KiCad 10 or newer. This is KiCad {version}."
-
-
 class NativeBoardOwner:
     """Own one detached parser allocation, not any editor-owned board.
 

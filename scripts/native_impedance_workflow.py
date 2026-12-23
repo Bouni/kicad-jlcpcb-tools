@@ -199,6 +199,8 @@ def record_impedance_timings(
         (adapter, "snapshot_board", "board_snapshot"),
         (adapter, "_copper_features", "board_snapshot.copper_features"),
         (adapter, "_context_digest", "board_snapshot.context_digest"),
+        (adapter, "read_net_classes", "board_snapshot.read_net_classes"),
+        (adapter, "read_coupled_nets", "board_snapshot.read_coupled_nets"),
         (adapter, "netclass_context", "board_snapshot.netclass_context"),
         (adapter, "pairing_context", "board_snapshot.pairing_context"),
     ]

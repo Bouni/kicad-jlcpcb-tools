@@ -5,7 +5,6 @@ from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 import hashlib
-from inspect import getattr_static
 import json
 import logging
 from pathlib import Path
@@ -17,7 +16,8 @@ from weakref import ReferenceType, ref
 
 import wx
 
-from .board_copy import NativeBoardOwner, needs_newer_kicad
+from .board_copy import NativeBoardOwner
+from .board_items import board_identity
 from .calculator_config_cache import CalculatorConfigCache
 from .capture_cache import (
     MAX_OWNED_CAPTURE_BYTES,
@@ -47,6 +47,7 @@ from .source_evidence import SourceSnapshotChanged, SourceSnapshotReader
 from .stackup_model import WidthResult
 
 if TYPE_CHECKING:
+    from ..kicad_backend import BoardBackend, Capabilities
     from .spacing_review import SpacingReviewEntry
 
 _LOG = logging.getLogger(__name__)
@@ -56,39 +57,14 @@ CaptureRevision = tuple[BoardSnapshot, object, Optional[str], int]
 _SOURCE_READER_POLICY = 1
 
 
-def _source_board_key(
-    board: Any, guard: Optional[Callable[[], None]] = None
-) -> tuple[object, ...]:
-    """Identify native allocation, UUID and path without retaining its wrapper."""
-    if guard is not None:
-        guard()
-    if board is None:
-        raise ValidationError("The PCB editor no longer has an open board.")
-    pointer = board
-    seen: set[int] = set()
-    for _depth in range(8):
-        if getattr_static(pointer, "this", None) is None or id(pointer) in seen:
-            break
-        seen.add(id(pointer))
-        pointer = pointer.this
-        if guard is not None:
-            guard()
-    address = id(board)
-    if seen:
-        with suppress(TypeError, ValueError):
-            address = int(pointer)
-    if guard is not None:
-        guard()
-    uuid = getattr(board, "m_Uuid", None)
-    if guard is not None:
-        guard()
-    uuid_text = uuid.AsString() if callable(getattr(uuid, "AsString", None)) else ""
-    if guard is not None:
-        guard()
-    filename = str(board.GetFileName())
-    if guard is not None:
-        guard()
-    return address, str(uuid_text), filename
+def _needs_newer_kicad(capabilities: "Capabilities") -> Optional[str]:
+    """Say why this KiCad cannot plot workbook images, or return None when it can."""
+    if capabilities.layer_plots:
+        return None
+    return (
+        "Controlled impedance needs KiCad 10 or newer. "
+        f"This is KiCad {capabilities.kicad_version}."
+    )
 
 
 class ImpedanceStorageError(RuntimeError):
@@ -298,7 +274,7 @@ class CaptureSession:
     ) -> Optional[CaptureRevision]:
         """Block approval for unreadable appearance while allowing draft persistence."""
         try:
-            appearance = read_theme_context(self.controls.parent.pcbnew)
+            appearance = read_theme_context(self.controls.backend.settings_dir())
         except Exception as error:
             self._close_captures()
             _LOG.info("Impedance capture appearance unavailable: %s", error)
@@ -365,10 +341,14 @@ class CaptureSession:
             guarded_live = getattr(self.controls, "_guard_live_board", None)
             candidate = None
             try:
-                live = guarded_live(check_owner) if callable(guarded_live) else None
-                identity = (
-                    _source_board_key(live, check_owner) if live is not None else None
-                )
+                live = identity = None
+                if callable(guarded_live):
+                    # The window refuses first, with its own message. The board is
+                    # read again after its identity, so the check below also sees
+                    # one that was replaced in between.
+                    guarded_live(check_owner)
+                    identity = self.controls._live_board_token(check_owner)
+                    live = guarded_live(check_owner)
                 board = (
                     (live if live is not None else pcbnew.GetBoard())
                     if output is None
@@ -381,14 +361,12 @@ class CaptureSession:
                     appearance=self.revision[1] if self.revision else None,
                 )
                 check_owner()
-                if (
-                    callable(guarded_live)
-                    and _source_board_key(guarded_live(check_owner), check_owner)
-                    != identity
-                ):
-                    raise _CaptureSuperseded(
-                        "The source board changed while creating its renderer."
-                    )
+                if callable(guarded_live):
+                    guarded_live(check_owner)
+                    if self.controls._live_board_token(check_owner) != identity:
+                        raise _CaptureSuperseded(
+                            "The source board changed while creating its renderer."
+                        )
             except BaseException as error:
                 failure = error
                 if isinstance(error, Exception):
@@ -808,7 +786,8 @@ class CaptureSession:
         revision = None
         try:
             revision = self._capture_revision(
-                self.snapshot(), read_theme_context(self.controls.parent.pcbnew)
+                self.snapshot(),
+                read_theme_context(self.controls.backend.settings_dir()),
             )
             self._adopt_revision(revision)
             if refresh:
@@ -845,7 +824,8 @@ class CaptureSession:
         try:
             policy = self._adopt_spacing_policy()
             revision = self._capture_revision(
-                self.snapshot(), read_theme_context(self.controls.parent.pcbnew)
+                self.snapshot(),
+                read_theme_context(self.controls.backend.settings_dir()),
             )
             self._adopt_revision(revision)
             self._spacing_policy = policy
@@ -884,10 +864,11 @@ class CaptureSession:
 class ImpedanceControls:
     """Own the toolbar state and transactional board configuration workflow."""
 
-    def __init__(self, parent: Any, toolbar: Any) -> None:
+    def __init__(self, parent: Any, toolbar: Any, backend: "BoardBackend") -> None:
         self.parent = parent
+        self.backend = backend
         self.board_path = str(parent.pcbnew.GetBoard().GetFileName())
-        self._needs_kicad = needs_newer_kicad(parent.pcbnew)
+        self._needs_kicad = _needs_newer_kicad(backend.capabilities)
         self.database: Optional[ImpedanceDatabase] = None
         self.repository: Optional[ImpedanceRepository] = None
         self.config = Config()
@@ -1094,8 +1075,8 @@ class ImpedanceControls:
             raise ValidationError("The controlled-impedance window is closed.")
         initial_guard = self._live_source_reader.lifetime_guard()
         try:
-            board = self._guard_live_board(initial_guard)
-            identity = _source_board_key(board, initial_guard)
+            self._guard_live_board(initial_guard)
+            identity = self._live_board_token(initial_guard)
         except BaseException:
             initial_guard()
             self._live_source_reader.invalidate()
@@ -1104,7 +1085,7 @@ class ImpedanceControls:
         def current(guard: Callable[[], None]) -> Any:
             """Recheck native lifetime before each evidence read or construction."""
             live = self._guard_live_board(guard)
-            if _source_board_key(live, guard) != identity:
+            if self._live_board_token(guard) != identity:
                 raise ValidationError("The source board changed during reading.")
             return live
 
@@ -1146,6 +1127,10 @@ class ImpedanceControls:
         if guard is not None:
             guard()
         return board
+
+    def _live_board_token(self, guard: Callable[[], None]) -> str:
+        """Identify the open board, refusing a close or reentry while KiCad answers."""
+        return self.backend.info(guard).board_token
 
     def _invalidate_output_source(self) -> None:
         """Discard detached source state before its native allocation is released."""
@@ -1194,11 +1179,13 @@ class ImpedanceControls:
             raise ValidationError("The controlled-impedance window is closed.")
         initial_guard = self._output_source_reader.lifetime_guard()
         try:
-            live = self._guard_live_board(initial_guard)
+            self._guard_live_board(initial_guard)
             name = self._selected_output_variant()
             initial_guard()
-            identity = _source_board_key(board, initial_guard)
-            metadata_identity = _source_board_key(live, initial_guard)
+            # The backend only knows the open board, and this can be the copy
+            # made for an output variant.
+            identity = board_identity(board, initial_guard)
+            metadata_identity = self._live_board_token(initial_guard)
         except BaseException:
             initial_guard()
             self._output_source_reader.invalidate()
@@ -1218,8 +1205,8 @@ class ImpedanceControls:
                     "The fabrication output variant changed. Review its current output."
                 )
             if (
-                _source_board_key(board, guard) != identity
-                or _source_board_key(current, guard) != metadata_identity
+                board_identity(board, guard) != identity
+                or self._live_board_token(guard) != metadata_identity
             ):
                 raise ValidationError("The output source board changed during reading.")
             return current if name is not None else None
@@ -1281,7 +1268,7 @@ class ImpedanceControls:
                 "Review the current output and generate again."
             )
         if reports.appearance is not None and (
-            read_theme_context(self.parent.pcbnew) != reports.appearance
+            read_theme_context(self.backend.settings_dir()) != reports.appearance
         ):
             raise ValidationError(
                 "The appearance changed after the reviewed captures were rendered. "
@@ -1299,7 +1286,9 @@ class ImpedanceControls:
                 str(Path(self.board_path).resolve()),
                 self._selected_output_variant(),
             ),
-            "appearance_context": lambda: read_theme_context(self.parent.pcbnew),
+            "appearance_context": lambda: read_theme_context(
+                self.backend.settings_dir()
+            ),
             "source_context": lambda: self.snapshot_output_board(board),
         }
 
@@ -1481,7 +1470,7 @@ class ImpedanceControls:
                     verify_spacing_captures=captures.verify_spacing_captures,
                     prepare_capture=captures.prepare,
                     appearance_context=lambda: (
-                        read_theme_context(self.parent.pcbnew),
+                        read_theme_context(self.backend.settings_dir()),
                         self._selected_output_variant(),
                     ),
                     load_stackup_catalog=load_stackup_catalog,
@@ -1489,7 +1478,7 @@ class ImpedanceControls:
                     load_calculator_config=load_calculator_config,
                     save_calculator_config=save_calculator_config,
                     load_stackup_colors=lambda: read_stackup_copper_colors(
-                        self.parent.pcbnew
+                        self.backend.settings_dir()
                     ),
                     save_config=self._save,
                     load_width_results=load_width_results,

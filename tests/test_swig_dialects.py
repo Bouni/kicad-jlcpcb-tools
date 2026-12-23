@@ -48,6 +48,56 @@ def test_the_dialect_is_chosen_by_the_major(
     assert swig.dialects.select(_kicad(version)).major == major
 
 
+@pytest.mark.parametrize(
+    "version, layer_plots",
+    [("7.0", False), ("8.0", False), ("9.0", False), ("10.0", True), ("10.99", True)],
+)
+def test_the_backend_says_what_its_kicad_can_do(
+    swig: SimpleNamespace, version: str, layer_plots: bool
+) -> None:
+    """It needs no open board, and a nightly keeps the version KiCad gives it."""
+    capabilities = swig.backend(_kicad(version)).capabilities
+
+    assert capabilities == swig.api.Capabilities(version, layer_plots)
+
+
+def _refuse() -> str:
+    raise RuntimeError("no settings manager")
+
+
+@pytest.mark.parametrize(
+    "module, folder",
+    [
+        ({"SETTINGS_MANAGER": SimpleNamespace(GetUserSettingsPath=lambda: "/k")}, "/k"),
+        ({"SETTINGS_MANAGER": SimpleNamespace(GetUserSettingsPath=lambda: 42)}, ""),
+        ({"SETTINGS_MANAGER": SimpleNamespace(GetUserSettingsPath=lambda: None)}, ""),
+        ({"SETTINGS_MANAGER": SimpleNamespace(GetUserSettingsPath=_refuse)}, ""),
+        ({"SETTINGS_MANAGER": None}, ""),
+        ({}, ""),
+    ],
+)
+def test_a_settings_folder_kicad_does_not_give_is_empty(
+    swig: SimpleNamespace, module: dict[str, Any], folder: str
+) -> None:
+    """The caller says what it wanted the folder for, so nothing is raised."""
+    pcbnew = _kicad("10.0")
+    vars(pcbnew).update(module)
+
+    assert swig.backend(pcbnew).settings_dir() == folder
+
+
+def test_the_log_says_why_there_is_no_settings_folder(
+    swig: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The caller cannot, because all it gets is an empty folder."""
+    pcbnew = _kicad("10.0")
+    pcbnew.SETTINGS_MANAGER = SimpleNamespace(GetUserSettingsPath=_refuse)
+
+    swig.backend(pcbnew).settings_dir()
+
+    assert "no settings manager" in caplog.text
+
+
 @pytest.mark.parametrize("version", ["6.0", "11.0", "", "nightly"])
 def test_a_major_with_no_dialect_is_unsupported(
     swig: SimpleNamespace, version: str
@@ -141,6 +191,12 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         read = str(varied.GetFieldValueForVariant("Probe", "Value"))
         holds_variants = listed == ["Probe"] and read == "probed"
 
+    # A copy of the board needs its settings, and KiCad's writer for its context.
+    writer = getattr(pcbnew, "PCB_IO_KICAD_SEXPR", None)
+    layer_plots = hasattr(pcbnew.BOARD, "SetDesignSettings") and hasattr(
+        writer, "FormatBoardToFormatter"
+    )
+
     return {
         "major": int(str(pcbnew.Version()).split(".", 1)[0]),
         "builtin_fields": builtin,
@@ -152,6 +208,7 @@ def _probe(pcbnew: Any) -> dict[str, Any]:
         "footprint_shape_class": shape_class,
         "padstacks": padstacks,
         "holds_variants": holds_variants,
+        "layer_plots": layer_plots,
     }
 
 

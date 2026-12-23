@@ -1,0 +1,53 @@
+{
+  "layers": [
+    "F.Cu",
+    "B.Cu"
+  ],
+  "board_bounds": [
+    99950000,
+    99950000,
+    130050000,
+    120050000
+  ],
+  "traces": {
+    "count": 2,
+    "sha256": "2305c0c36899a95114a8b222709b5bf9ed519c982dd377e1269dbc420de4e4a6"
+  },
+  "copper_features": {
+    "count": 13,
+    "sha256": "9e63bbf8ab33c8ff765f4dfa01281650c148c50eee33c46a6820ddab15888a71"
+  },
+  "net_classes": [
+    "Default",
+    "USB 90 ohm"
+  ],
+  "net_class_memberships": {
+    "USB_N": [
+      "Default",
+      "USB 90 ohm"
+    ],
+    "USB_P": [
+      "Default",
+      "USB 90 ohm"
+    ]
+  },
+  "net_class_error": "",
+  "net_class_context_digest": "56b16a54ba2d694cf233cc050617240ce08f5ee5120e262aabb319cfa4f0e45a",
+  "differential_pairs": [
+    [
+      "USB_N",
+      "USB_P"
+    ]
+  ],
+  "differential_pair_error": "",
+  "context_digest": "b37b7affeeb9d9e1fbf0ee5bf7255b6b3329ced0819f4e5df9830e67c187959f",
+  "source_fingerprint": "3b70adb448cd47b85111d8f5ef1bd2a2c43d9ffeeaf870c1a1f6e0155cccc0db",
+  "reviewed_digest": "af25d3d8f1f3370621b7032659c8e5e33f930699baaef5b959643f4adf86870f",
+  "warnings": [],
+  "sections": [
+    "4c18e910fb6feca57ea5bd8f360bcd96a1446a3a96f5a3e701f36a2b54975a6c"
+  ],
+  "layer_approvals": {
+    "golden F.Cu": "f9d087076234b705ccd45f7601a446c28b9c40e5daf5cd8a9d81a27ecf4909e6"
+  }
+}

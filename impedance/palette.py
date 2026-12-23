@@ -290,36 +290,30 @@ def read_theme_files(
     return ThemeContext(name, _opaque_background(background), dimming, digest)
 
 
-def _settings_directory(pcbnew_module: Any) -> Path:
-    """Locate native settings without calling the directory-creating color API."""
-    try:
-        manager_type = getattr(pcbnew_module, "SETTINGS_MANAGER", None)
-        getter = getattr(manager_type, "GetUserSettingsPath", None)
-        directory = getter() if callable(getter) else None
-        if not isinstance(directory, str) or not directory.strip():
-            raise ValueError("The native user settings directory is unavailable")
-        config_dir = Path(directory)
-        if not config_dir.is_absolute():
-            raise ValueError("The native user settings directory is not absolute")
-    except Exception as error:
-        raise PaletteError(
-            f"Cannot locate KiCad settings: {error}. {_GUIDANCE}"
-        ) from error
-    return config_dir
+def _settings_directory(settings_dir: str) -> Path:
+    """Check the folder KiCad gave; the backend gives "" when KiCad gave none."""
+    reason = ""
+    if not settings_dir.strip():
+        reason = "The native user settings directory is unavailable"
+    elif not Path(settings_dir).is_absolute():
+        reason = "The native user settings directory is not absolute"
+    if reason:
+        raise PaletteError(f"Cannot locate KiCad settings: {reason}. {_GUIDANCE}")
+    return Path(settings_dir)
 
 
-def read_theme_context(pcbnew_module: Any) -> ThemeContext:
-    """Use KiCad's own configuration directory without triggering any writes."""
-    return read_theme_files(_settings_directory(pcbnew_module))
+def read_theme_context(settings_dir: str) -> ThemeContext:
+    """Read the selected theme from the user settings folder the backend gives."""
+    return read_theme_files(_settings_directory(settings_dir))
 
 
-def read_stackup_copper_colors(pcbnew_module: Any) -> dict[str, CopperColor]:
+def read_stackup_copper_colors(settings_dir: str) -> dict[str, CopperColor]:
     """Read saved copper colors independently of capture background and dimming.
 
     Missing custom colors inherit KiCad's default map. Reads remain uncached and
     read-only, so accepted theme switches and edits appear when the picker opens.
     """
-    config_dir = _settings_directory(pcbnew_module)
+    config_dir = _settings_directory(settings_dir)
     name = _selected_theme(config_dir)
     builtin = _CLASSIC_RGB if name == "_builtin_classic" else _DEFAULT_RGB
     colors: dict[str, CopperColor] = {

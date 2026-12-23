@@ -1,6 +1,7 @@
 """What every backend reports about the open board and its footprints."""
 
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,46 @@ def test_a_snapshot_names_its_board(board: MakeBoard) -> None:
     assert not info.has_variants
     assert backend.snapshot().info == info
     assert backend.info() == info
+
+
+class _NoLongerMine(Exception):
+    """What a caller's guard raises once it may not read the board any more."""
+
+
+def test_a_guard_can_stop_info_at_every_read(board: MakeBoard) -> None:
+    """It is asked before the first read and after the last, and nothing hides its no."""
+    backend = board([Part("R1")]).backend
+    asked = 0
+    refuse_at = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked == refuse_at:
+            raise _NoLongerMine
+
+    assert backend.info(guard) == backend.info()
+    times = asked
+    assert times >= 2
+    for refusal in range(1, times + 1):
+        asked, refuse_at = 0, refusal
+        with pytest.raises(_NoLongerMine):
+            backend.info(guard)
+        assert asked == refusal
+
+
+def test_a_guard_refuses_info_before_a_missing_board_is_noticed(
+    board: MakeBoard,
+) -> None:
+    """The caller hears its own reason, whichever backend it asks."""
+    made = board([Part("R1")])
+    made.close()
+
+    def refuse() -> None:
+        raise _NoLongerMine
+
+    with pytest.raises(_NoLongerMine):
+        made.backend.info(refuse)
 
 
 def test_default_fields_and_flags_read_back(board: MakeBoard) -> None:
@@ -235,6 +276,23 @@ def test_a_closed_board_raises_board_changed(
         made.backend.info()
     with pytest.raises(backend_modules.api.BoardChanged):
         made.backend.snapshot()
+
+
+def test_the_kicad_answers_without_an_open_board(board: MakeBoard) -> None:
+    """What the KiCad can do, and its settings folder, don't depend on a board.
+
+    The folder is KiCad's own, or "" when it gives none.
+    """
+    made = board([Part("R1")])
+    capabilities, folder = made.backend.capabilities, made.backend.settings_dir()
+
+    assert capabilities.kicad_version.split(".")[0].isdigit()
+    assert capabilities.layer_plots == made.layer_plots
+    assert folder == "" or Path(folder).is_absolute()
+
+    made.close()
+    assert made.backend.capabilities == capabilities
+    assert made.backend.settings_dir() == folder
 
 
 def _held(state: object) -> list[tuple[str, str, bool]]:

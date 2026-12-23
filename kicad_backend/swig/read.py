@@ -7,7 +7,7 @@ own SWIG reads for what the records do not hold yet.
 """
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 import hashlib
 from inspect import getattr_static
@@ -51,7 +51,11 @@ _PAD_SHAPES = (
 _COURTYARD_NAMES = frozenset({"F.Courtyard", "B.Courtyard"})
 
 
-def board_identity(board: Any) -> str:
+def unguarded() -> None:
+    """Allow every read, for a caller whose board stays open meanwhile."""
+
+
+def board_identity(board: Any, guard: Callable[[], None] = unguarded) -> str:
     """Identify an open board without keeping a native handle.
 
     The identity includes the native address, the board UUID and the file
@@ -59,7 +63,11 @@ def board_identity(board: Any) -> str:
     alone cannot distinguish a board reopened in the editor, and Save As
     changes the project whose settings and output paths the plugin must use.
     Objects that are not SWIG proxies fall back to Python identity.
+
+    ``guard`` runs before the first read and after every one, as for the
+    backend's ``info``.
     """
+    guard()
     if board is None:
         raise BoardChanged("The PCB editor no longer has an open board")
     pointer = board
@@ -69,27 +77,38 @@ def board_identity(board: Any) -> str:
             break
         seen.add(id(pointer))
         pointer = pointer.this
+        guard()
     address = id(board)
     if seen:
         with suppress(TypeError, ValueError):
             address = int(pointer)
     uuid = getattr(board, "m_Uuid", None)
+    guard()
     uuid_text = uuid.AsString() if callable(getattr(uuid, "AsString", None)) else ""
-    parts = (address, str(uuid_text), str(board.GetFileName()))
+    guard()
+    filename = str(board.GetFileName())
+    guard()
+    parts = (address, str(uuid_text), filename)
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 
-def _info(board: Any, has_variants: bool) -> BoardInfo:
+def _info(
+    board: Any, has_variants: bool, guard: Callable[[], None] = unguarded
+) -> BoardInfo:
     """Identify the open board and its file."""
-    return BoardInfo(board_identity(board), str(board.GetFileName()), has_variants)
+    token = board_identity(board, guard)
+    filename = str(board.GetFileName())
+    guard()
+    return BoardInfo(token, filename, has_variants)
 
 
-def read_info(board: Any, dialect: Dialect) -> BoardInfo:
+def read_info(board: Any, dialect: Dialect, guard: Callable[[], None]) -> BoardInfo:
     """Identify the open board and its file, and say whether it has design variants."""
-    return _info(
-        board,
-        dialect.holds_variants and len(tuple(board.GetVariantNamesForUI())) > 1,
+    guard()
+    has_variants = (
+        dialect.holds_variants and len(tuple(board.GetVariantNamesForUI())) > 1
     )
+    return _info(board, has_variants, guard)
 
 
 def _pad_shape(value: int) -> str:

@@ -16,3 +16,4 @@ class KiCad9(Dialect):
     footprint_shape_class = "PCB_SHAPE"
     padstacks = True
     holds_variants = False
+    layer_plots = False

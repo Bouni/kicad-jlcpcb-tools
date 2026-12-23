@@ -1201,6 +1201,7 @@ def dialog_capture_session(
 ) -> Iterator[Any]:
     """Own real toolbar controls and their production source reader for reviews."""
     from impedance.integration import CaptureSession, ImpedanceControls
+    from kicad_backend.swig import SwigBackend
     from kicad_backend.swig.read import board_identity
     from scripts.native_impedance_workflow import FixtureBoardProvider
 
@@ -1223,7 +1224,7 @@ def dialog_capture_session(
         host.pcbnew = provider
         host._legacy_board = live_board
         toolbar = host.CreateToolBar()
-        controls = ImpedanceControls(host, toolbar)
+        controls = ImpedanceControls(host, toolbar, SwigBackend(provider))
         owner.callback(controls.close)
         toolbar.Realize()
         captures = CaptureSession(controls, directory)
@@ -1252,7 +1253,7 @@ def dialogs(
     directory.mkdir()
     owner = ExitStack()
     captures = owner.enter_context(dialog_capture_session(board, pcbnew, wx, directory))
-    provider = captures.controls.parent.pcbnew
+    backend = captures.controls.backend
     previewed: list[dict[str, str]] = []
     checked: set[tuple[object, str]] = set()
 
@@ -1266,7 +1267,7 @@ def dialogs(
 
     def appearance() -> tuple[object, None]:
         """Bind visible approval to the actual native palette and ordinary output."""
-        return read_theme_context(provider), None
+        return read_theme_context(backend.settings_dir()), None
 
     def preview(section: Any, *, refresh: bool = False) -> CapturedImage:
         """Review production-cached native PNGs, retaining each exact display artifact."""

@@ -23,6 +23,7 @@ from impedance.pcbnew_adapter import snapshot_board
 from impedance.repository import ImpedanceRepository
 from impedance.spacing_checks import compare_pair_spacing, measure_pair_spacing
 from impedance.spacing_review import spacing_review_entries
+from kicad_backend.swig import SwigBackend
 from scripts.linux_native_impedance_smoke import (
     configure_palette,
     event,
@@ -231,6 +232,7 @@ def test_native_reported_spacing_guides_approval_save_reopen_and_export(
     )
     controls = SimpleNamespace(
         parent=SimpleNamespace(pcbnew=provider),
+        backend=SwigBackend(provider),
         _selected_output_variant=lambda: None,
         _snapshot=lambda: snapshot_board(board, provider),
     )
@@ -254,7 +256,10 @@ def test_native_reported_spacing_guides_approval_save_reopen_and_export(
             verify_captures=capture.verify_captures,
             verify_spacing_captures=capture.verify_spacing_captures,
             prepare_capture=capture.prepare,
-            appearance_context=lambda: (read_theme_context(provider), None),
+            appearance_context=lambda: (
+                read_theme_context(controls.backend.settings_dir()),
+                None,
+            ),
             fetch_stackup_catalog=lambda *_args, **_kwargs: (),
             save_config=persist,
         )

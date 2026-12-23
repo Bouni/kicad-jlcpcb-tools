@@ -235,7 +235,7 @@ def test_invalid_configuration_reset_remains_available_when_source_snapshot_fail
     kicad_version: str,
 ) -> None:
     """A failed prepared snapshot cannot prevent an explicit guarded settings reset."""
-    harness.kicad_version = kicad_version
+    harness.backend.set_kicad(kicad_version)
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
@@ -311,7 +311,7 @@ def test_guarded_reset_stops_generation_after_prepared_source_changes(
     kicad_version: str,
 ) -> None:
     """A retained disabled reset cannot permit export with stale copper findings."""
-    harness.kicad_version = kicad_version
+    harness.backend.set_kicad(kicad_version)
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
@@ -400,7 +400,7 @@ def test_known_prepared_source_read_failure_stops_generation_after_retained_rese
     kicad_version: str,
 ) -> None:
     """A later unreadable source cannot use the initial-unavailable recovery exception."""
-    harness.kicad_version = kicad_version
+    harness.backend.set_kicad(kicad_version)
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
@@ -577,7 +577,9 @@ def test_real_damaged_feature_schema_can_be_omitted_without_repair_or_disable(
     dialogs = _choices(harness, monkeypatch, [2, 0])
     runtime.JLCPCBTools.generate_fabrication_data(window)
     assert path.read_bytes() == before
-    reopened = harness.integration.ImpedanceControls(window, harness.toolbar)
+    reopened = harness.integration.ImpedanceControls(
+        window, harness.toolbar, harness.backend
+    )
     reopened.attach_store(Store(path))
     window._impedance = reopened
     runtime.JLCPCBTools.generate_fabrication_data(window)
@@ -791,7 +793,7 @@ def test_generate_on_older_kicad_stops_without_opening_review(
     harness: SimpleNamespace, runtime: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """KiCad 9 stops Generate with the requirement, not a review it can't open."""
-    harness.kicad_version = "9.0"
+    harness.backend.set_kicad("9.0")
     controls, window = _compose(harness, runtime, monkeypatch)
 
     def unexpected(_board: Any) -> None:
@@ -821,7 +823,7 @@ def test_reset_during_generate_on_older_kicad_generates_without_impedance(
     tmp_path: Path,
 ) -> None:
     """On KiCad 9 a reset leaves impedance off, so Generate goes on without it."""
-    harness.kicad_version = "9.0"
+    harness.backend.set_kicad("9.0")
     controls, window = _compose(harness, runtime, monkeypatch)
     corrupt = deepcopy(harness.database.record)
     corrupt["payload"] = {"malformed": True}
