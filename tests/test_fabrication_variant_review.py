@@ -1,4 +1,4 @@
-"""Use the production verified parser and native owner for variant review copies."""
+"""Use the production parser and native owner for variant review copies."""
 
 from copy import deepcopy
 import json
@@ -17,7 +17,7 @@ __all__ = ["modules"]
 def _exporter(
     modules: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Any, SimpleNamespace]:
-    state = SimpleNamespace(clones=[], destroyed=[], paths=[], failure="")
+    state = SimpleNamespace(clones=[], destroyed=[], failure="")
     project = SimpleNamespace(
         variables={"REVISION": "unsaved revision"}, settings="source"
     )
@@ -79,24 +79,21 @@ def _exporter(
     monkeypatch.setattr(
         exporter,
         "_board_content",
-        lambda: json.dumps(source.properties).encode("utf-8"),
+        lambda: json.dumps(source.properties),
     )
 
     class IO:
-        def DoLoad(self, content: Any, *_args: Any) -> Any:
-            document, path = content
-            state.paths.append(Path(path))
-            assert Path(path).read_text(encoding="utf-8") == document
+        def DoLoad(self, document: str, *_args: Any) -> Any:
             clone = Board()
             clone.properties = json.loads(document)
             clone.project = None
-            clone.filename = path
+            clone.filename = ""
             state.clones.append(clone)
             return clone
 
     native = SimpleNamespace(
         PCB_IO_KICAD_SEXPR=IO,
-        STRING_LINE_READER=lambda content, path: (content, path),
+        STRING_LINE_READER=lambda content, _source: content,
     )
     monkeypatch.setattr(modules.fabrication, "import_module", lambda _name: native)
     state.source, state.project = source, project
@@ -122,7 +119,6 @@ def test_variant_review_copy_preserves_source_and_releases_exactly_once(
     assert state.source.__dict__ == source_before
     assert state.project.__dict__ == project_before
     assert Path(state.source.filename).read_bytes() == b"original PCB bytes"
-    assert all(not path.exists() for path in state.paths)
     owner.close()
     owner.close()
     assert state.destroyed == [clone.this]
@@ -146,7 +142,6 @@ def test_failed_variant_review_preparation_releases_the_detached_allocation(
     assert not state.clones[0]._jlcpcb_release.alive
     assert state.source.variant == "B"
     assert state.project.settings == "source"
-    assert all(not path.exists() for path in state.paths)
 
 
 @pytest.mark.parametrize("failure", ["validation", "properties"])

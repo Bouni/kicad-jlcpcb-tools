@@ -815,7 +815,7 @@ def plotted_source(
     live.current_variant = "B"
     live.GetProject = lambda: "live project"
     source = SimpleNamespace(
-        data=b"serialized native board", properties={"REVISION": "1"}
+        data="serialized native board", properties={"REVISION": "1"}
     )
     clone = SimpleNamespace(current_variant="", filename="temporary", project=None)
     clone.SetCurrentVariant = lambda name: setattr(clone, "current_variant", name)
@@ -866,53 +866,6 @@ def test_plot_clone_preserves_live_variant_and_project_context(
     runtime.exporter.abort_generation()
 
 
-def test_modified_write_is_rejected_before_native_parsing(
-    runtime: SimpleNamespace,
-    plotted_source: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The expected hash comes from the formatter, not a damaged file on disk."""
-    destination = tmp_path / "copy.kicad_pcb"
-    write = Path.write_bytes
-
-    def corrupt_write(path: Path, content: bytes) -> int:
-        return write(path, content + b"corruption")
-
-    monkeypatch.setattr(Path, "write_bytes", corrupt_write)
-    digest = runtime.exporter._serialize_board(destination)
-    parser = MagicMock(side_effect=AssertionError("Damaged bytes reached KiCad"))
-    monkeypatch.setattr(runtime.modules.fabrication, "import_module", parser)
-    with pytest.raises(RuntimeError, match="Temporary board changed"):
-        runtime.exporter._load_board_copy(destination, digest)
-    parser.assert_not_called()
-
-
-def test_native_parser_receives_the_verified_buffer_after_file_replacement(
-    runtime: SimpleNamespace,
-    plotted_source: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Replacing the path after verification cannot swap the parser's input."""
-    destination = tmp_path / "copy.kicad_pcb"
-    plotted_source.data = "board with Unicode µΩ".encode()
-    digest = runtime.exporter._serialize_board(destination)
-    pcbnew = runtime.modules.fabrication.import_module("pcbnew")
-
-    def make_reader(content: str, path: str) -> str:
-        Path(path).write_bytes(b"invalid replacement")
-        return content
-
-    parser = MagicMock(return_value=plotted_source.clone)
-    pcbnew.STRING_LINE_READER = make_reader
-    pcbnew.PCB_IO_KICAD_SEXPR = lambda: SimpleNamespace(DoLoad=parser)
-    runtime.exporter._load_board_copy(destination, digest)
-    parser.assert_called_once_with(
-        plotted_source.data.decode("utf-8"), None, None, None, 0
-    )
-
-
 @pytest.mark.parametrize(
     "change,error",
     [
@@ -929,7 +882,7 @@ def test_changed_plot_source_preserves_previous_artifacts(
         Path(path).write_bytes(b"previous")
     stage_artifacts(runtime.exporter)
     if change == "routing":
-        plotted_source.data = b"updated routing"
+        plotted_source.data = "updated routing"
     else:
         plotted_source.properties = {"REVISION": "2"}
     with pytest.raises(RuntimeError, match=error):

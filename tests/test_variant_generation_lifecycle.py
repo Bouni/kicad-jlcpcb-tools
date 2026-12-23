@@ -330,7 +330,7 @@ def test_board_copy_error_releases_generation_and_allows_retry(
     plot = generation.exporter.generate_geber
 
     def fail_copy(*_args: Any) -> None:
-        """Represent the catchable error required from the native save/load boundary."""
+        """Represent the catchable error required from the native copy boundary."""
         raise RuntimeError("temporary board save/load failed")
 
     def plot_before_validation(*args: Any) -> None:
@@ -343,7 +343,7 @@ def test_board_copy_error_releases_generation_and_allows_retry(
             patch.setattr(generation.exporter, "generate_geber", fail_copy)
         else:
             patch.setattr(generation.exporter, "generate_geber", plot_before_validation)
-            patch.setattr(generation.exporter, "_serialize_board", fail_copy)
+            patch.setattr(generation.exporter, "_board_content", fail_copy)
         generation.run()
 
     generation.wx.MessageBox.assert_called_once()
