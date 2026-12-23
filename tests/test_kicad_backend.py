@@ -319,6 +319,48 @@ def test_a_closed_fake_board_raises_board_changed(backend: SimpleNamespace) -> N
     assert issubclass(backend.api.BackendError, RuntimeError)
 
 
+@pytest.mark.parametrize("variant", ["", "Lite", "Pro"])
+def test_a_fake_view_shows_the_variant_asked_for(
+    backend: SimpleNamespace, variant: str
+) -> None:
+    """And not the editor's, so a mixed-up one fails a test as it would in KiCad."""
+    board = backend.fake.FakeBackend(
+        [backend.fake.component("R1")],
+        variants=[backend.records.VariantDefinition(n, n) for n in ("Lite", "Pro")],
+        current_variant="Pro",
+    )
+    view = board.board_view(variant)
+    assert view.board.current_variant == variant
+    assert not view.board_changed()
+    assert board.snapshot().current_variant == "Pro"
+
+
+def test_a_fake_standing_for_an_older_kicad_has_no_views(
+    backend: SimpleNamespace,
+) -> None:
+    """Shared code that asks for one there fails its test, as it would in KiCad."""
+    board = backend.fake.FakeBackend()
+    board.capabilities = replace(board.capabilities, kicad_version="9.0")
+    with pytest.raises(backend.api.Unsupported, match="KiCad 9 has no design"):
+        board.board_view("")
+
+
+def test_a_fake_view_is_not_compared_with_another_board(
+    backend: SimpleNamespace,
+) -> None:
+    """As a real backend's is not, even with one holding the same footprints."""
+    board = backend.fake.FakeBackend([backend.fake.component("R1")])
+    view = board.board_view("")
+    assert not view.text_variables_changed()
+    board.text_variables["REVISION"] = "2"
+    assert view.text_variables_changed()
+    assert not view.board_changed()
+    board.board = backend.fake.board_info(token="another board")
+    for changed in (view.board_changed, view.text_variables_changed):
+        with pytest.raises(backend.api.BoardChanged, match="closed, replaced"):
+            changed()
+
+
 def test_footprints_sharing_a_uuid_keep_it_and_are_keyed_apart(
     backend: SimpleNamespace,
 ) -> None:

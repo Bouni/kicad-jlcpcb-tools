@@ -12,7 +12,7 @@ it behind the interface.
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Optional, Protocol
+from typing import Any, Optional, Protocol
 
 from .records import (
     BoardInfo,
@@ -79,7 +79,7 @@ class EditRecoveryFailed(BackendError):
 
 
 class Unsupported(BackendError):
-    """The running KiCad cannot do what was asked: its major has no dialect."""
+    """The running KiCad cannot do what was asked, or its major has no dialect."""
 
 
 # What a backend says when a failed write could not be undone, and again for
@@ -181,6 +181,47 @@ class BoardLock:
             raise
 
 
+class BoardView(Protocol):
+    """The open board as it was when the view was made, showing one design variant.
+
+    The PCB editor goes on showing the variant it showed. Whoever asked for
+    the view closes it once nothing uses ``board`` any more.
+    """
+
+    @property
+    def board(self) -> Any:
+        """Return the backend's own board object; raise RuntimeError once closed.
+
+        Transitional: for impedance, which reads its copper from KiCad's
+        object, and fabrication, which plots from it.
+        """
+        ...
+
+    @property
+    def closed(self) -> bool:
+        """Whether the view has been closed."""
+        ...
+
+    def close(self) -> None:
+        """Release what the view holds; closing again does nothing."""
+        ...
+
+    def board_changed(self) -> bool:
+        """Return whether the board has been edited since the view was made.
+
+        Raise BoardChanged once the editor has another board open, or none.
+        """
+        ...
+
+    def text_variables_changed(self) -> bool:
+        """Return whether the project's text variables changed since the view was made.
+
+        Raise BoardChanged once the editor has another board open, or none, and
+        RuntimeError once the view is closed.
+        """
+        ...
+
+
 class BoardBackend(Protocol):
     """The board operations shared code may use.
 
@@ -219,6 +260,18 @@ class BoardBackend(Protocol):
         """Read every footprint of the open board.
 
         Raise BoardChanged when no board is open.
+        """
+        ...
+
+    def board_view(self, variant: str) -> BoardView:
+        """Show the open board as ``variant`` has it, "" being the Default variant.
+
+        Default is a view of its own as well, since the editor may be showing
+        another variant.
+
+        Raise BoardChanged when no board is open, Unsupported on a KiCad
+        without design variants, and BackendError when the board has no such
+        variant.
         """
         ...
 
@@ -275,6 +328,7 @@ __all__ = [
     "BoardLock",
     "BoardSnapshot",
     "BoardUnread",
+    "BoardView",
     "Capabilities",
     "ComponentEdit",
     "ComponentRecord",

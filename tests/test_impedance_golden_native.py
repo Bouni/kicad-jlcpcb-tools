@@ -12,12 +12,12 @@ says how to regenerate the files.
 """
 
 from collections.abc import Iterator
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,7 +27,8 @@ from impedance.model import BoardSnapshot, Config, LayerSettings, Specification
 from impedance.pcbnew_adapter import snapshot_board
 from impedance.render import SectionRenderer
 from impedance.review_tracking import layer_fingerprint, source_fingerprint
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from kicad_backend.swig import SwigBackend
+from tests.native_kicad_support import Editor, native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 from tests.rf_impedance_combined import COMBINED_BOARDS
 from tests.test_golden_outputs import check_golden, golden_modules
@@ -281,8 +282,8 @@ def test_an_output_variant_review_matches_its_expected_values(
     board = _load(pcbnew, source, tmp_path)
     _track(pcbnew, board, "USB_P", (2, 14), (22, 14))
     _track(pcbnew, board, "USB_N", (2, 14.35), (22, 14.35))
-    fabrication = modules.fabrication.Fabrication(SimpleNamespace(settings={}), board)
-    with fabrication.copy_variant_board("Lite") as copy:
+    with closing(SwigBackend(Editor(pcbnew, board)).board_view("Lite")) as view:
+        copy = view.board
         snapshot = snapshot_board(copy, pcbnew, netclass_source=board)
         check_golden(
             "impedance/variants",

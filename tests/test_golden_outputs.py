@@ -471,7 +471,11 @@ def export_variants(
         snapshot, output = session.begin_generation()
         try:
             fabrication.begin_generation(
-                snapshot, output, corrections, session.validate_generation
+                snapshot,
+                output,
+                corrections,
+                session.validate_generation,
+                session.board_session.backend.board_view,
             )
             placements = fabrication.prepare_cpl(corrections)
             assert fabrication.get_part_consistency_warnings() == {}

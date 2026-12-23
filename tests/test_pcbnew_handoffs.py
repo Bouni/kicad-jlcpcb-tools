@@ -30,14 +30,17 @@ _BACKEND = "kicad_backend/swig/"
 # names only plain types: the backend's records, or str for a footprint's name.
 _LIVE_OBJECTS = ("board", "footprint")
 _PLAIN_TYPES = {"BoardSnapshot", "BoardInfo", "ComponentRecord", "str"}
+# Whatever its name, one annotated with this has a live board.
+_LIVE_TYPE = "BoardView"
 # What gives live objects: pcbnew itself, the window's accessors for code still
-# to move, and fabrication's report board and variant copy.
+# to move, fabrication's report board, and the backend's board view, whose board is
+# KiCad's until impedance and fabrication read and plot through the view itself.
 _LIVE_ACCESSORS = (
     "GetBoard",
     "_legacy_board",
     "_legacy_footprints",
     "get_report_board",
-    "copy_variant_board",
+    "board_view",
 )
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
@@ -74,7 +77,9 @@ def _holds_live(name: str, annotation: Optional[ast.expr]) -> bool:  # noqa: UP0
     text = ast.unparse(annotation) if annotation else ""
     types = {word.rpartition(".")[2] for word in re.findall(r"[\w.]+", text)}
     plain = bool(types) and types <= {*_PLAIN_TYPES, "Optional", "None"}
-    return "pcbnew" in name or (name in _LIVE_OBJECTS and not plain)
+    return (
+        "pcbnew" in name or _LIVE_TYPE in types or (name in _LIVE_OBJECTS and not plain)
+    )
 
 
 def _handoff(node: ast.AST, importers: set[str]) -> str:
@@ -174,7 +179,10 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ('getattr(fabrication, "board", None)', ["line 1: fabrication.board"]),
         ('getattr(w, "fabrication", None).board', ["line 1: fabrication.board"]),
         ("fabrication.get_report_board()", ["line 1: get_report_board"]),
-        ("fabrication.copy_variant_board(name)", ["line 1: copy_variant_board"]),
+        ("backend.board_view(name)", ["line 1: board_view"]),
+        ("def f(view: BoardView): ...", ["line 1: view"]),
+        ('class A:\n    view: Optional["BoardView"]', ["line 2: view"]),
+        ("def f(make: Callable[[str], BoardView]): ...", ["line 1: make"]),
         ("def f(board): ...", ["line 1: board"]),
         ("def f(board: Any): ...", ["line 1: board"]),
         ("def f(board: object): ...", ["line 1: board"]),

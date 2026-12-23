@@ -752,9 +752,6 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window.fabrication.board = state.live
-    window.fabrication.copy_variant_board = (
-        harness.parent.fabrication.copy_variant_board
-    )
     window._variant_controller = harness.parent._variant_controller
     window._variant_controller.begin_generation = MagicMock()
     window._variant_controller.end_generation = MagicMock()

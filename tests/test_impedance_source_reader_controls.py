@@ -422,14 +422,14 @@ def test_output_owner_close_invalidates_reader_before_native_release(
         assert api.controls._output_source_reader._snapshot is None
         steps.append("capture-invalidate")
 
-    api.native.parent.fabrication = SimpleNamespace(copy_variant_board=Owner)
+    api.controls.backend.board_view = Owner
     output = api.native.integration.OutputBoardSession(api.controls, invalidate)
     output.snapshot()
-    owner = output.owner
+    view = output.view
     assert api.controls._output_source_reader._snapshot is not None
     steps.clear()
     output.close()
-    assert owner.closed and output.owner is None
+    assert view.closed and output.view is None
     assert steps == ["capture-invalidate", "native-close"]
 
 
@@ -463,7 +463,7 @@ def test_failed_output_preparation_clears_only_its_own_published_slot(
             self.close_calls += 1
             closed_slots.append(api.controls._output_source_reader._snapshot)
 
-    api.native.parent.fabrication = SimpleNamespace(copy_variant_board=Owner)
+    api.controls.backend.board_view = Owner
     source_revision = api.controls._source_revision
     reads = 0
 
@@ -557,7 +557,7 @@ def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
         def close(self) -> None:
             self.board.closed = True
 
-    api.native.parent.fabrication = SimpleNamespace(copy_variant_board=Owner)
+    api.controls.backend.board_view = Owner
     output = api.native.integration.OutputBoardSession(api.controls, lambda: None)
     output.snapshot()
     return output, dead_reads

@@ -908,6 +908,8 @@ def test_generation_freezes_mutations_and_output_while_preserving_inspection(
         ui.controller.begin_generation(())
 
         assert ui.dialog.fabrication.variant_name == "B"
+        backend = ui.dialog.session.backend
+        assert ui.dialog.fabrication._generation.board_view == backend.board_view
         assert not ui.controller.view._mutations_enabled
         assert not ui.controller.output_choice.IsEnabled()
         assert ui.controller.view.output_variant == "B"

@@ -12,11 +12,14 @@ from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
 from . import (
+    BOARD_REPLACED,
     EDIT_RECOVERY_FAILED,
+    BackendError,
     BoardChanged,
     BoardLock,
     EditRecoveryFailed,
     StaleTarget,
+    Unsupported,
 )
 from .edits import (
     check_batch,
@@ -173,6 +176,47 @@ def _reference(state: ComponentState, current: str) -> str:
     return held[0][0] if held else current
 
 
+class FakeBoardView:
+    """A design variant's view: the board as it was, with that variant current."""
+
+    def __init__(self, backend: "FakeBackend", variant: str) -> None:
+        self.closed = False
+        self._backend = backend
+        self._shown = replace(backend.snapshot(), current_variant=variant)
+        self._text_variables = dict(backend.text_variables)
+
+    @property
+    def board(self) -> BoardSnapshot:
+        """Return the board as it was; raise RuntimeError once the view is closed."""
+        if self.closed:
+            raise RuntimeError("The board view is closed.")
+        return self._shown
+
+    def close(self) -> None:
+        """Close the view; closing again does nothing."""
+        self.closed = True
+
+    def _check_source(self) -> None:
+        """Raise BoardChanged unless the board the view was made from is still open."""
+        if self._backend.info().board_token != self._shown.info.board_token:
+            raise BoardChanged(BOARD_REPLACED)
+
+    def board_changed(self) -> bool:
+        """Return whether the board was edited since, whichever variant is current."""
+        self._check_source()
+        current = replace(
+            self._backend.snapshot(), current_variant=self._shown.current_variant
+        )
+        return current != self._shown
+
+    def text_variables_changed(self) -> bool:
+        """Return whether the test changed the project's text variables since."""
+        self._check_source()
+        if self.closed:
+            raise RuntimeError("The board view is closed.")
+        return self._backend.text_variables != self._text_variables
+
+
 class FakeBackend:
     """Serve a board from memory with the checks a real backend makes.
 
@@ -191,6 +235,7 @@ class FakeBackend:
 
     ``capabilities`` are KiCad 10's, and ``settings_folder`` is what
     ``settings_dir`` returns; a test sets either to stand for another KiCad.
+    ``text_variables`` are the project's.
     """
 
     def __init__(
@@ -215,6 +260,7 @@ class FakeBackend:
         self.lock = lock if lock is not None else BoardLock()
         self.capabilities = Capabilities("10.0", layer_plots=True)
         self.settings_folder = ""
+        self.text_variables: dict[str, str] = {}
 
     def settings_dir(self) -> str:
         """Return the settings folder the test gave, or ""."""
@@ -263,6 +309,16 @@ class FakeBackend:
             ),
             self.current_variant,
         )
+
+    def board_view(self, variant: str) -> FakeBoardView:
+        """Show the board as one of its design variants has it."""
+        major = int(self.capabilities.kicad_version.partition(".")[0])
+        if major < 10:
+            raise Unsupported(f"KiCad {major} has no design variants")
+        view = FakeBoardView(self, variant)
+        if variant not in {definition.name for definition in view.board.variants}:
+            raise BackendError(f"The board has no design variant {variant!r}")
+        return view
 
     def _prepare(self, edits: Sequence[ComponentEdit]) -> list[_Planned]:
         """Check a batch against the board, and work out what each edit leads to."""

@@ -4,13 +4,15 @@ import gc
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
+import sys
+from types import ModuleType, SimpleNamespace
 from typing import Any
 import weakref
 
 import pytest
 
 from tests.native_kicad_support import (
+    Editor,
     _native_board,
     native_bindings,
     native_runtime,
@@ -30,6 +32,11 @@ __all__ = ["native_bindings", "native_runtime"]
 def _properties(board: Any) -> dict[str, str]:
     """Compare text values independently of KiCad's native wxString key hashes."""
     return {str(key): str(value) for key, value in dict(board.GetProperties()).items()}
+
+
+def _view_module(backend: Any) -> ModuleType:
+    """Return the module the backend copies boards with, under its scoped name."""
+    return sys.modules[f"{type(backend).__module__}.board_view"]
 
 
 def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
@@ -53,17 +60,20 @@ def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
     text = next(item for item in board.Drawings() if hasattr(item, "GetText"))
     text.SetText("Unsaved text: ${EXPORT_TEST}")
     exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), board)
+    backend = session.board_session.backend
     session.set_output_variant("A")
     for _ in range(20):
         snapshot, name = session.begin_generation()
-        exporter.begin_generation(snapshot, name, (), session.validate_generation)
+        exporter.begin_generation(
+            snapshot, name, (), session.validate_generation, backend.board_view
+        )
         staging = Path(exporter._generation.directory.name)
         try:
             clone = exporter._get_plot_board()
             assert int(clone.this) != int(board.this)
             release = clone._jlcpcb_release
             assert release.alive, "The detached plot board must have an owner"
-            exporter._own_board_copy(clone)
+            _view_module(backend)._own(clone)
             assert clone._jlcpcb_release is release
             assert str(clone.GetCurrentVariant()) == "A"
             assert _properties(clone)["EXPORT_TEST"] == "PROJECT-TOKEN"
@@ -77,9 +87,9 @@ def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
         finally:
             exporter.abort_generation()
             session.end_generation()
+        assert not release.alive, "Generation cleanup did not release its board"
         gc.collect()
         assert reference() is None, "Generation cleanup retained its plot board"
-        assert not release.alive, "Generation cleanup did not release its board"
         assert not staging.exists()
         assert str(board.GetCurrentVariant()) == "B"
         assert int(board.GetProject()) == project_id
@@ -87,6 +97,22 @@ def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
         assert source.read_bytes() == saved
         assert project_path.read_bytes() == saved_project
         session.refresh()
+
+
+def test_native_view_nobody_closed_is_released_with_its_board(
+    request: pytest.FixtureRequest,
+) -> None:
+    """A view left open by a failure does not keep its copy for good."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    board = runtime.session.board_session.backend.board_view("A").board
+    release = board._jlcpcb_release
+    gc.collect()
+    assert release.alive
+    del board
+    gc.collect()
+    assert not release.alive
 
 
 @pytest.mark.parametrize("start", ["cold", "warm", "reopened"])
@@ -106,6 +132,8 @@ def test_native_project_variables_remain_separate(
     second_path.mkdir()
     second = _native_board(pcbnew, second_path, "SECOND-TOKEN")
     boards = [runtime.board, second]
+    swig = type(runtime.session.board_session.backend)
+    copies = _view_module(runtime.session.board_session.backend)
     assert int(boards[0].GetProject()) != int(boards[1].GetProject())
     for board, token in zip(boards, ("PROJECT-TOKEN", "SECOND-TOKEN")):
         filename = Path(board.GetFileName())
@@ -116,7 +144,7 @@ def test_native_project_variables_remain_separate(
         assert pcbnew.SaveBoard(str(filename), board)
         if start == "reopened":
             board = pcbnew.LoadBoard(str(filename))
-            runtime.fabrication.Fabrication._own_board_copy(board)
+            copies._own(board)
             board.SynchronizeProperties()
             assert _properties(board)["EXPORT_TEST"] == token
         board.SetCurrentVariant("B")
@@ -124,7 +152,11 @@ def test_native_project_variables_remain_separate(
         identity = int(board.GetProject())
         exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), board)
         exporter.begin_generation(
-            runtime.read(board, f"project-{token}"), "A", (), lambda: None
+            runtime.read(board, f"project-{token}"),
+            "A",
+            (),
+            lambda: None,
+            swig(Editor(pcbnew, board)).board_view,
         )
         try:
             clone = exporter._get_plot_board()
@@ -151,7 +183,9 @@ def test_native_copy_preserves_fonts_layers_and_groups(
     if isolated_native(request, "KICAD_FORMAT_COPY_CHILD", native="kicad"):
         return
     runtime = request.getfixturevalue("native_runtime")
-    pcbnew, fabrication = runtime.pcbnew, runtime.fabrication.Fabrication
+    pcbnew = runtime.pcbnew
+    swig = type(runtime.session.board_session.backend)
+    copies = _view_module(runtime.session.board_session.backend)
     content = (
         f'(kicad_pcb (version {pcbnew.SEXPR_BOARD_FILE_VERSION}) (generator "pcbnew")'
         '(gr_text "Embedded font" (at 10 10) (layer "F.SilkS")'
@@ -159,7 +193,7 @@ def test_native_copy_preserves_fonts_layers_and_groups(
     )
     source = tmp_path / "fonts.kicad_pcb"
     source.write_text(content, encoding="utf-8")
-    board = fabrication._parse_board(content, "fixture")
+    board = copies._parse_board(content, "fixture", pcbnew)
     if fonts == "retained":
         formatter = pcbnew.STRING_FORMATTER()
         writer = pcbnew.PCB_IO_KICAD_SEXPR()
@@ -169,7 +203,7 @@ def test_native_copy_preserves_fonts_layers_and_groups(
         )
         assert "(embedded_files" in content, "The fixture must contain a real font"
         source.write_text(content, encoding="utf-8")
-        board = fabrication._parse_board(content, "fixture")
+        board = copies._parse_board(content, "fixture", pcbnew)
     board.SetFileName(str(source))
     board.SetCopperLayerCount(copper_layers)
     board.SetLayerName(pcbnew.F_Cu, "Custom front")
@@ -189,11 +223,11 @@ def test_native_copy_preserves_fonts_layers_and_groups(
     outer.AddItem(inner)
     board.Add(inner)
     board.Add(outer)
-    exporter = fabrication(SimpleNamespace(settings={}), board)
-    before = exporter._board_content()
+    before = copies._board_content(board, pcbnew)
     assert ("(embedded_files" in before) is (fonts == "retained")
     saved = source.read_bytes()
-    clone, _digest = exporter._copy_variant_board("")
+    view = swig(Editor(pcbnew, board)).board_view("")
+    clone = view.board
     assert clone.GetCopperLayerCount() == copper_layers
     assert str(clone.GetLayerName(pcbnew.F_Cu)) == "Custom front"
     assert str(clone.GetLayerName(pcbnew.F_Fab)) == "Custom fab"
@@ -210,7 +244,6 @@ def test_native_copy_preserves_fonts_layers_and_groups(
         "inner": {str(footprint.m_Uuid.AsString())},
         "outer": {str(inner.m_Uuid.AsString())},
     }
-    copied = fabrication(SimpleNamespace(settings={}), clone)._board_content()
-    assert copied == before
-    assert exporter._board_content() == before
+    assert copies._board_content(clone, pcbnew) == before
+    assert not view.board_changed()
     assert source.read_bytes() == saved

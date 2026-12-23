@@ -1,7 +1,7 @@
 """Keep final omission decisions consistent with staged variant publication."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 import importlib
 from pathlib import Path
@@ -64,10 +64,8 @@ def _generation(
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     controls.parent = window
-    owner = harness.parent.fabrication.copy_variant_board
     exporter = modules.fabrication.Fabrication(window, state.live)
     window.fabrication = exporter
-    exporter.copy_variant_board = owner
     exporter.variant_name = variant_name
     public = {key: Path(value) for key, value in exporter.get_artifact_paths().items()}
     with ZipFile(public["gerber_zip"], "w") as archive:
@@ -98,7 +96,11 @@ def _generation(
     def begin(corrections: Any) -> None:
         snapshot, selected = state.session.begin_generation()
         exporter.begin_generation(
-            snapshot, selected, corrections, state.session.validate_generation
+            snapshot,
+            selected,
+            corrections,
+            state.session.validate_generation,
+            harness.backend.board_view,
         )
         result.staging.append(Path(exporter._generation.directory.name))
         if result.failure_stage == "early":
@@ -191,8 +193,8 @@ def _generation(
     window.run_generate_hook.side_effect = hook
 
     def generate() -> None:
-        with owner(state.session.output_variant) as output_board:
-            exporter.get_report_board = lambda: output_board
+        with closing(harness.backend.board_view(state.session.output_variant)) as view:
+            exporter.get_report_board = lambda: view.board
             runtime.JLCPCBTools.generate_fabrication_data(window)
 
     result.generate = generate

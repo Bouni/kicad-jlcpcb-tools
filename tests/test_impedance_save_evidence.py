@@ -155,9 +155,9 @@ def save_api(
         backend=FakeBackend(),
         parent=SimpleNamespace(
             pcbnew=SimpleNamespace(GetBoard=lambda: object()),
-            fabrication=SimpleNamespace(copy_variant_board=Owner),
         ),
     )
+    controls.backend.board_view = Owner
     captures = integration.CaptureSession(controls, tmp_path)
 
     def preview(section: Section, *, refresh: bool = False) -> CapturedImage:

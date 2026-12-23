@@ -16,7 +16,6 @@ from weakref import ReferenceType, ref
 
 import wx
 
-from .board_copy import NativeBoardOwner
 from .board_items import board_identity
 from .calculator_config_cache import CalculatorConfigCache
 from .capture_cache import (
@@ -47,7 +46,7 @@ from .source_evidence import SourceSnapshotChanged, SourceSnapshotReader
 from .stackup_model import WidthResult
 
 if TYPE_CHECKING:
-    from ..kicad_backend import BoardBackend, Capabilities
+    from ..kicad_backend import BoardBackend, BoardView, Capabilities
     from .spacing_review import SpacingReviewEntry
 
 _LOG = logging.getLogger(__name__)
@@ -95,13 +94,13 @@ class OutputBoardSession:
     ) -> None:
         self.controls = controls
         self.invalidate = invalidate
-        self.owner: Optional[NativeBoardOwner] = None
+        self.view: Optional[BoardView] = None
         self.revision: Optional[tuple[BoardSnapshot, Optional[str]]] = None
         self.current: Optional[BoardSnapshot] = None
 
     def close(self) -> None:
         """Release dependent renderers before their source board allocation."""
-        owner, self.owner = self.owner, None
+        view, self.view = self.view, None
         self.revision = None
         self.current = None
         try:
@@ -112,15 +111,15 @@ class OutputBoardSession:
                 invalidate_source()
             self.invalidate()
         finally:
-            if owner is not None:
-                owner.close()
+            if view is not None:
+                view.close()
 
     @property
     def board(self) -> Any:
         """Return the still-owned selected output board for preview rendering."""
-        if self.owner is None:
+        if self.view is None:
             raise ValidationError("The output-variant review board is not ready.")
-        return self.owner.board
+        return self.view.board
 
     def snapshot(self) -> BoardSnapshot:
         """Reuse a copy only after freshly checking live geometry and output selection."""
@@ -130,10 +129,10 @@ class OutputBoardSession:
             source, variant = revision
             if variant is None:
                 return source
-            owner = self.controls.parent.fabrication.copy_variant_board(variant)
+            view = self.controls.backend.board_view(variant)
             published_guard: Optional[Callable[[], None]] = None
             try:
-                current = self.controls.snapshot_output_board(owner.board)
+                current = self.controls.snapshot_output_board(view.board)
                 reader = getattr(self.controls, "_output_source_reader", None)
                 if isinstance(reader, SourceSnapshotReader):
                     published_guard = reader.lifetime_guard()
@@ -142,7 +141,7 @@ class OutputBoardSession:
                         "The board or output variant changed while preparing review. "
                         "Review the current output before approval."
                     )
-                self.owner, self.revision, self.current = owner, revision, current
+                self.view, self.revision, self.current = view, revision, current
             except BaseException:
                 try:
                     if published_guard is not None:
@@ -150,7 +149,7 @@ class OutputBoardSession:
                             published_guard()
                             self.controls._invalidate_output_source()
                 finally:
-                    owner.close()
+                    view.close()
                 raise
         assert self.current is not None
         return self.current
@@ -302,7 +301,7 @@ class CaptureSession:
                 )
             epoch = self._capture_epoch
             output = self.output
-            owner = output.owner if output is not None else None
+            view = output.view if output is not None else None
             readers = [getattr(self.controls, "_live_source_reader", None)]
             if output is not None:
                 readers.append(getattr(self.controls, "_output_source_reader", None))
@@ -323,9 +322,7 @@ class CaptureSession:
                     or self.controls._selected_output_variant() != expected[2]
                     or (
                         output is not None
-                        and (
-                            output.owner is not owner or getattr(owner, "closed", False)
-                        )
+                        and (output.view is not view or getattr(view, "closed", False))
                     )
                 ):
                     raise _CaptureSuperseded(
