@@ -66,16 +66,16 @@ def _regions() -> list[EmptyCopperZone]:
     """Two identically named pours occupy different parts of the board."""
     return [
         EmptyCopperZone(
-            "left", "VIN", 0, "F.Cu", (((0, 0), (1000000, 0), (0, 1000000)),)
+            "left", "VIN", "F.Cu", "F.Cu", (((0, 0), (1000000, 0), (0, 1000000)),)
         ),
         EmptyCopperZone(
             "right",
             "VIN",
-            0,
+            "F.Cu",
             "F.Cu",
             (((20000000, 0), (21000000, 0), (20000000, 1000000)),),
         ),
-        EmptyCopperZone("missing", "GND", 2, "B.Cu", (), "No boundary available"),
+        EmptyCopperZone("missing", "GND", "B.Cu", "B.Cu", (), "No boundary available"),
     ]
 
 
@@ -148,7 +148,7 @@ def test_native_teardrop_label_and_refill_details(native: SimpleNamespace) -> No
     region = EmptyCopperZone(
         "vext-teardrop",
         "VEXT",
-        0,
+        "F.Cu",
         "F.Cu",
         (((0, 0), (995_000, 0), (0, 300_000)),),
         is_teardrop=True,
@@ -298,7 +298,7 @@ def test_native_resize_keeps_warning_and_long_location_readable(
         long_region = EmptyCopperZone(
             region.zone_id,
             "/" + "Long hierarchical net " * 12,
-            region.layer_id,
+            region.layer,
             region.layer_name,
             region.contours,
         )

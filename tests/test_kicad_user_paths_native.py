@@ -22,6 +22,7 @@ import zipfile
 import pytest
 
 from .native_kicad_support import (
+    editor_backend,
     native_bindings,
     native_field,
     native_fields,
@@ -444,14 +445,10 @@ def test_generate_writes_the_fabrication_files(
     board = plugin.pcbnew.LoadBoard(str(user_board))
     defaults = json.loads((ROOT / "default_settings.json").read_text("utf-8"))
     parent = SimpleNamespace(settings={"gerber": defaults["gerber"]})
-    # The window reads the editor's board through its backend. This board is
-    # loaded rather than open in an editor, so it is read directly.
-    dialect = plugin.kicad_backend_swig_dialects.select(plugin.pcbnew)
-    parent._read_board = parent._held_board = (
-        lambda: plugin.kicad_backend_swig_read.read_snapshot(board, dialect)
-    )
+    backend = editor_backend(plugin.kicad_backend_swig, plugin.pcbnew, board)
+    parent._read_board = parent._held_board = backend.snapshot
     parent.store = plugin.store.Store(parent, str(user_board.parent))
-    fabrication = plugin.fabrication.Fabrication(parent, board)
+    fabrication = plugin.fabrication.Fabrication(parent, backend)
     output = fabrication.begin_ordinary_generation(())
     try:
         assert fabrication.get_part_consistency_warnings() == {}

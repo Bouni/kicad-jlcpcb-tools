@@ -59,7 +59,7 @@ def native(request: pytest.FixtureRequest) -> SimpleNamespace:
 def test_gerbers_are_plotted_with_the_options_jlcpcb_needs(
     native: SimpleNamespace,
 ) -> None:
-    """Every option the plotter would otherwise take from the board is set."""
+    """The job's three choices, and those that are the same for every board."""
     export_gerbers(native.board, native.pcbnew, "/plots", _JOB)
 
     native.pcbnew.PLOT_CONTROLLER.assert_called_once_with(native.board)

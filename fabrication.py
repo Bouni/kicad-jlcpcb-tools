@@ -4,7 +4,6 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
-from importlib import import_module
 import logging
 import os
 from pathlib import Path
@@ -13,25 +12,6 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Optional
 import unicodedata
-
-from pcbnew import (  # pylint: disable=import-error
-    DRILL_MARKS_NO_DRILL_SHAPE,
-    EXCELLON_WRITER,
-    PLOT_CONTROLLER,
-    PLOT_FORMAT_GERBER,
-    ZONE_FILLER,
-    B_Cu,
-    B_Mask,
-    B_Paste,
-    B_SilkS,
-    Edge_Cuts,
-    F_Cu,
-    F_Mask,
-    F_Paste,
-    F_SilkS,
-    IsCopperLayer,
-    Refresh,
-)
 
 from .board_parts import (
     ASSEMBLY_FACTS,
@@ -43,7 +23,7 @@ from .board_parts import (
     require_single_references,
 )
 from .bom_csv import BomGroup, plan_bom
-from .copper_zones import EmptyCopperZone, collect_empty_copper_zones
+from .copper_zones import EmptyCopperZone, empty_copper_zones
 from .correction_data import (
     AnyCorrection,
     Correction,
@@ -57,11 +37,18 @@ from .fabrication_archive import (
     build_archive,
     collect_gerber_entries,
 )
+from .kicad_backend import GerberJob, GerberLayer
 from .lcsc import is_lcsc_part, normalize_lcsc
 from .placements import cpl_row, placement_facts
 
 if TYPE_CHECKING:
-    from .kicad_backend import BoardSnapshot, BoardView
+    from .kicad_backend import (
+        BoardBackend,
+        BoardLayers,
+        BoardOutput,
+        BoardSnapshot,
+        BoardView,
+    )
 
 
 @dataclass(frozen=True)
@@ -87,7 +74,6 @@ class _Generation:
     directory: TemporaryDirectory
     output: OutputAssemblySnapshot
     validate_source: Callable[[], "BoardSnapshot"]
-    board_view: Callable[[str], "BoardView"]
     geometry: tuple[Any, ...]
     original_gerberdir: str
     view: Optional["BoardView"] = None  # noqa: UP045
@@ -100,6 +86,49 @@ def _variant_filename_label(name: str) -> str:
     ).strip(" .-")
 
 
+def _gerber_layers(
+    layers: "BoardLayers",
+    layer_count: Optional[int],  # noqa: UP045
+) -> tuple[GerberLayer, ...]:
+    """List the layers JLCPCB needs for a board, in the order they are plotted.
+
+    ``layer_count`` is the number of copper layers to order, the board's own
+    unless the user chose one.
+    """
+    copper = layer_count or layers.copper_count
+    top = [
+        GerberLayer("F.Cu", "CuTop", "Top layer"),
+        GerberLayer("F.Silkscreen", "SilkTop", "Silk top"),
+        GerberLayer("F.Mask", "MaskTop", "Mask top"),
+        GerberLayer("F.Paste", "PasteTop", "Paste top"),
+    ]
+    inner = [
+        GerberLayer(f"In{layer}.Cu", f"CuIn{layer}", f"Inner layer {layer}")
+        for layer in range(1, copper - 1)
+    ]
+    # Silkscreen needs no copper under it, so JLCPCB prints a bottom legend
+    # even on a board with a single copper layer.
+    # https://jlcpcb.com/blog/single-sided-pcb-design
+    bottom_silk = GerberLayer("B.Silkscreen", "SilkBottom", "Silk bottom")
+    bottom = [
+        GerberLayer("B.Cu", "CuBottom", "Bottom layer"),
+        bottom_silk,
+        GerberLayer("B.Mask", "MaskBottom", "Mask bottom"),
+        GerberLayer("B.Paste", "PasteBottom", "Paste bottom"),
+    ]
+    # On a single sided PCB, bottom copper, mask and paste describe a side that
+    # is not manufactured. JLCPCB publishes no layer set for a 1-layer order,
+    # so this follows from the board rather than from their spec.
+    sides = [*top, bottom_silk] if copper == 1 else [*top, *inner, *bottom]
+    # Every layer the user gave a name with "JLC_" in it is plotted too.
+    named = [
+        GerberLayer(layer.name, name, name)
+        for layer in layers.enabled
+        if "JLC_" in (name := layer.user_name.upper())
+    ]
+    return (*sides, GerberLayer("Edge.Cuts", "EdgeCuts", "Edges"), *named)
+
+
 def _single_line(text: Any) -> str:
     """Fold catalog line breaks into spaces so each BOM row stays on one line."""
     return re.sub(r"[\r\n]+", " ", str(text or ""))
@@ -108,14 +137,14 @@ def _single_line(text: Any) -> str:
 class Fabrication:
     """Contains all functionality to generate the JLCPCB production files."""
 
-    def __init__(self, parent: Any, board: Any) -> None:
+    def __init__(self, parent: Any, backend: "BoardBackend") -> None:
         self.parent = parent
         self.logger = logging.getLogger(__name__)
-        self.board = board
+        self.backend = backend
         self.variant_name = ""
         self._generation: Optional[_Generation] = None  # noqa: UP045
         self._ordinary_generation: Optional[_OrdinaryGeneration] = None  # noqa: UP045
-        self.path, self.filename = os.path.split(self.board.GetFileName())
+        self.path, self.filename = os.path.split(backend.info().file_name)
         self.create_folders()
 
     def create_folders(self) -> None:
@@ -257,15 +286,13 @@ class Fabrication:
         variant_name: str,
         corrections: tuple[AnyCorrection, ...],
         validate_source: Callable[[], "BoardSnapshot"],
-        board_view: Callable[[str], "BoardView"],
     ) -> OutputAssemblySnapshot:
         """Freeze native assembly rows and allocate isolated output staging.
 
         The caller owns the assembly snapshot. Its ``validate_source`` reads
         the board again and returns it, or raises once the board no longer
-        matches that snapshot. ``board_view`` is the backend's, to plot the
-        variant from. Matrix selection and cache contents are deliberately
-        absent from this API.
+        matches that snapshot. Matrix selection and cache contents are
+        deliberately absent from this API.
         """
         if self.output_snapshot is not None:
             raise RuntimeError("A fabrication generation is already in progress")
@@ -343,7 +370,7 @@ class Fabrication:
             raise
         output = OutputAssemblySnapshot(bom, tuple(placements))
         self._generation = _Generation(
-            directory, output, validate_source, board_view, geometry, self.gerberdir
+            directory, output, validate_source, geometry, self.gerberdir
         )
         self.gerberdir = gerberdir
         self.variant_name = variant_name
@@ -414,51 +441,48 @@ class Fabrication:
                 self._cleanup_directory(operation.directory)
 
     def get_report_board(self) -> Any:
-        """Use the same explicit variant and board copy for reports and plotting."""
-        return self._get_plot_board()
+        """Return the copy the variant is plotted from, for impedance's reports."""
+        if self._generation is None:
+            raise RuntimeError("No staged fabrication generation is in progress")
+        return self._variant_view(self._generation).board
 
-    def _get_plot_board(self) -> Any:
-        """Plot the explicit variant from a view without switching the editor."""
+    def _plot_source(self) -> "BoardOutput":
+        """Return what to plot: the variant's view, or else the open board."""
         self._require_output_snapshot()
-        self.validate_generation()
         operation = getattr(self, "_generation", None)
-        if operation is None:
-            return self.board
+        if operation is not None:
+            return self._variant_view(operation)
+        self.validate_generation()
+        return self.backend
+
+    def _variant_view(self, operation: _Generation) -> "BoardView":
+        """Open the variant's view once, without switching the editor."""
+        self.validate_generation()
         if operation.view is None:
-            view = operation.board_view(self.variant_name)
+            view = self.backend.board_view(self.variant_name)
             try:
                 self.validate_generation()
             except BaseException:
                 view.close()
                 raise
             operation.view = view
-        return operation.view.board
+        return operation.view
 
-    def fill_zones(self, board: Any = None) -> list[str]:
+    def fill_zones(self) -> list[str]:
         """Prepare zones and return labels for empty copper requiring review."""
         return [
             region.diagnostic_label if region.is_teardrop is True else region.label
-            for region in self.fill_zone_regions(board)
+            for region in self.fill_zone_regions()
         ]
 
-    def fill_zone_regions(self, board: Any = None) -> list[EmptyCopperZone]:
+    def fill_zone_regions(self) -> list[EmptyCopperZone]:
         """Optionally refill, log completed teardrops, and return review findings."""
-        board = self.board if board is None else board
-        zones = board.Zones()
-        refill_performed = False
         # Refilling mutates the board, reporting does not, so only the refill is optional.
-        if self.parent.settings.get("gerber", {}).get("fill_zones", True):
-            try:
-                if ZONE_FILLER(board).Fill(zones) is False:
-                    raise RuntimeError(
-                        "Copper zone filling failed. Refill zones and retry."
-                    )
-                refill_performed = True
-            finally:
-                Refresh()
-
-        regions = collect_empty_copper_zones(
-            board, IsCopperLayer, refill_performed=refill_performed
+        refill = bool(self.parent.settings.get("gerber", {}).get("fill_zones", True))
+        if refill:
+            self.backend.refill_zones()
+        regions = empty_copper_zones(
+            self.backend.empty_zones(), refill_performed=refill
         )
         findings: list[EmptyCopperZone] = []
         for region in regions:
@@ -478,124 +502,22 @@ class Fabrication:
 
     def generate_geber(self, layer_count: Optional[int] = None) -> None:  # noqa: UP045
         """Generate Gerber files."""
-        # inspired by https://github.com/KiCad/kicad-source-mirror/blob/master/demos/python_scripts_examples/gen_gerber_and_drill_files_board.py
-
-        board = self._get_plot_board()
-        pctl = PLOT_CONTROLLER(board)
-        try:
-            self._plot_layers(board, pctl, layer_count)
-        finally:
-            pctl.ClosePlot()
-
-    def _plot_layers(self, board: Any, pctl: Any, layer_count: Optional[int]) -> None:  # noqa: UP045
-        """Configure and plot the selected manufacturing layers."""
-        popt = pctl.GetPlotOptions()
-
-        # https://github.com/KiCad/kicad-source-mirror/blob/master/pcbnew/pcb_plot_params.h
-        popt.SetOutputDirectory(self.gerberdir)
-
-        # Plot format to Gerber
-        # https://github.com/KiCad/kicad-source-mirror/blob/master/include/plotter.h#L67-L78
-        popt.SetFormat(1)
-
-        # General Options
-        popt.SetPlotValue(
-            self.parent.settings.get("gerber", {}).get("plot_values", True)
+        board = self._plot_source()
+        settings = self.parent.settings.get("gerber", {})
+        job = GerberJob(
+            _gerber_layers(board.layers(), layer_count),
+            plot_values=settings.get("plot_values", True),
+            plot_references=settings.get("plot_references", True),
+            subtract_mask_from_silk=settings.get("subtract_mask_from_silk", True),
         )
-        popt.SetPlotReference(
-            self.parent.settings.get("gerber", {}).get("plot_references", True)
-        )
-
-        popt.SetSketchPadsOnFabLayers(False)
-
-        # Gerber Options
-        popt.SetUseGerberProtelExtensions(False)
-
-        popt.SetCreateGerberJobFile(False)
-
-        popt.SetSubtractMaskFromSilk(
-            self.parent.settings.get("gerber", {}).get("subtract_mask_from_silk", True)
-        )
-
-        popt.SetUseAuxOrigin(True)
-
-        popt.SetUseGerberX2format(True)
-
-        popt.SetIncludeGerberNetlistInfo(True)
-
-        popt.SetDisableGerberMacros(False)
-
-        popt.SetDrillMarksType(DRILL_MARKS_NO_DRILL_SHAPE)
-
-        popt.SetPlotFrameRef(False)
-
-        # if no layer_count is given, get the layer count from the board
-        if not layer_count:
-            layer_count = board.GetCopperLayerCount()
-
-        plot_plan_top = [
-            ("CuTop", F_Cu, "Top layer"),
-            ("SilkTop", F_SilkS, "Silk top"),
-            ("MaskTop", F_Mask, "Mask top"),
-            ("PasteTop", F_Paste, "Paste top"),
-        ]
-        # Silkscreen needs no copper under it, so JLCPCB prints a bottom legend
-        # even on a board with a single copper layer.
-        # https://jlcpcb.com/blog/single-sided-pcb-design
-        plot_plan_bottom_silk = ("SilkBottom", B_SilkS, "Silk bottom")
-        plot_plan_bottom = [
-            ("CuBottom", B_Cu, "Bottom layer"),
-            plot_plan_bottom_silk,
-            ("MaskBottom", B_Mask, "Mask bottom"),
-            ("PasteBottom", B_Paste, "Paste bottom"),
-        ]
-        # Edge cuts are not a side, so they are added to every plan.
-        plot_plan_edges = [("EdgeCuts", Edge_Cuts, "Edges")]
-
-        plot_plan = []
-
-        # Single sided PCB, so bottom copper, mask and paste describe a side that
-        # is not manufactured. JLCPCB publishes no layer set for a 1-layer order,
-        # so this follows from the board rather than from their spec.
-        if layer_count == 1:
-            plot_plan = plot_plan_top + [plot_plan_bottom_silk]
-        # Double sided PCB
-        elif layer_count == 2:
-            plot_plan = plot_plan_top + plot_plan_bottom
-        # Everything with inner layers
-        else:
-            plot_plan = (
-                plot_plan_top
-                + [
-                    (
-                        f"CuIn{layer}",
-                        getattr(import_module("pcbnew"), f"In{layer}_Cu"),
-                        f"Inner layer {layer}",
-                    )
-                    for layer in range(1, layer_count - 1)
-                ]
-                + plot_plan_bottom
-            )
-
-        plot_plan = plot_plan + plot_plan_edges
-
-        # Add all JLC prefixed layers - layers must have "JLC_" in their name
-        jlc_layers_to_plot = []
-        enabled_layer_ids = list(board.GetEnabledLayers().Seq())
-        for enabled_layer_id in enabled_layer_ids:
-            layer_name_string = str(board.GetLayerName(enabled_layer_id)).upper()
-            if "JLC_" in layer_name_string:
-                plotter_info = (layer_name_string, enabled_layer_id, layer_name_string)
-                jlc_layers_to_plot.append(plotter_info)
-        plot_plan += jlc_layers_to_plot
 
         # KiCad appends a trimmed layer suffix to the board stem. Its filename
         # sanitization substitutes ASCII characters without changing byte length.
-        stem = Path(board.GetFileName()).stem
-        for suffix, _layer, description in plot_plan:
-            if len(f"{stem}-{suffix.strip()}.gbr".encode()) > 255:
+        stem = Path(self.filename).stem
+        for layer in job.layers:
+            if len(f"{stem}-{layer.suffix.strip()}.gbr".encode()) > 255:
                 raise ValueError(
-                    f"Gerber filename for {description} exceeds 255 bytes. "
+                    f"Gerber filename for {layer.description} exceeds 255 bytes. "
                     "Shorten the board filename or custom layer name before generating."
                 )
 
@@ -603,34 +525,11 @@ class Fabrication:
         for f in os.listdir(self.gerberdir):
             os.remove(os.path.join(self.gerberdir, f))
 
-        for layer_info in plot_plan:
-            popt.SetSkipPlotNPTH_Pads(IsCopperLayer(layer_info[1]))
-            pctl.SetLayer(layer_info[1])
-            if (
-                pctl.OpenPlotfile(layer_info[0], PLOT_FORMAT_GERBER, layer_info[2])
-                is False
-            ):
-                raise RuntimeError(f"Could not open plot file for {layer_info[2]}")
-            if pctl.PlotLayer() is False:
-                raise RuntimeError(f"Error plotting {layer_info[2]}")
-            self.logger.info("Successfully plotted %s", layer_info[2])
+        board.export_gerbers(self.gerberdir, job)
 
     def generate_excellon(self) -> None:
         """Generate Excellon files."""
-        board = self._get_plot_board()
-        drlwriter = EXCELLON_WRITER(board)
-        mirror = False
-        minimalHeader = False
-        offset = board.GetDesignSettings().GetAuxOrigin()
-        mergeNPTH = False
-        drlwriter.SetOptions(mirror, minimalHeader, offset, mergeNPTH)
-        # JLCPCB asks for Excellon drill data in metric units.
-        metric = True
-        drlwriter.SetFormat(metric)
-        genDrl = True
-        genMap = True
-        if drlwriter.CreateDrillandMapFilesSet(self.gerberdir, genDrl, genMap) is False:
-            raise RuntimeError("Could not generate complete drill and map files")
+        self._plot_source().export_drill(self.gerberdir)
         self.logger.info("Finished generating Excellon files")
 
     def zip_gerber_excellon(self, extra_entries: Sequence[ArchiveEntry] = ()) -> Path:

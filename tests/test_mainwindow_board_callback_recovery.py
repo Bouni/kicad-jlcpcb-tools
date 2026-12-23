@@ -1,6 +1,7 @@
 """Queued ordinary consumers must retire a stale native board view safely."""
 
 from collections.abc import Callable
+from pathlib import Path
 from types import MethodType, ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -146,3 +147,19 @@ def test_stale_footprint_selection_preserves_current_pcb_selection(
     assert window.store is None
     assert not window.test_rows
     window.footprint_list.Enable.assert_called_with(False)
+
+
+def test_no_fabrication_folder_is_made_beside_a_board_opened_since(
+    make_window: Callable[..., Any], mainwindow: ModuleType, tmp_path: Path
+) -> None:
+    """Setting fabrication up writes beside the board, so the board is checked first."""
+    window = make_window()
+    replacement = Board([Footprint("R1", lcsc="C200")])
+    replacement.filename = str(tmp_path / "another.kicad_pcb")
+    window.pcbnew.GetBoard = lambda: replacement
+    before = set(tmp_path.iterdir())
+
+    with pytest.raises(mainwindow.BoardChanged):
+        window.init_fabrication()
+
+    assert set(tmp_path.iterdir()) == before

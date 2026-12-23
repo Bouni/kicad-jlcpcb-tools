@@ -201,9 +201,6 @@ class ZonePreviewRenderer:
         self._renderer = SectionRenderer(
             board, pcbnew_module, allow_unfilled_zones=True
         )
-        self._layers = {
-            layer_id: name for name, layer_id in self._renderer._copper_ids.items()
-        }
         self._bounds = _board_bounds(board)
         self._rasterizer = rasterizer or _wx_rasterize
 
@@ -223,11 +220,8 @@ class ZonePreviewRenderer:
     def render(self, region: EmptyCopperZone, *, zoom: bool = False) -> CapturedImage:
         """Own immutable PNG bytes after all temporary image files are removed."""
         _geometry_bounds(region)
-        layer = self._layers.get(region.layer_id)
-        if layer is None:
-            raise RenderError("The empty copper zone's layer is unavailable.")
         source = zone_preview_svg(
-            self._renderer.context_svg(layer),
+            self._renderer.context_svg(region.layer),
             region,
             board_bounds=self._bounds,
             zoom=zoom,

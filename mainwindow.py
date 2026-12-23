@@ -1975,7 +1975,8 @@ class JLCPCBTools(wx.Frame):
 
     def init_fabrication(self) -> None:
         """Initialize the fabrication."""
-        self.fabrication = Fabrication(self, self._legacy_board())
+        self.session.check_board()
+        self.fabrication = Fabrication(self, self.backend)
 
     def reset_gauge(self, *_):
         """Initialize the gauge."""
@@ -3166,7 +3167,6 @@ class JLCPCBTools(wx.Frame):
             empty_pours = self.run_generation_step(
                 "Filling copper zones" if refill else "Checking copper zone fills",
                 self.fabrication.fill_zone_regions,
-                board,
             )
             if not empty_pours:
                 return True
@@ -3235,7 +3235,7 @@ class JLCPCBTools(wx.Frame):
                 "Controlled-impedance review required; opening configuration"
             )
             prepared_source = impedance_controls.prepared_source_revision(
-                self.fabrication.board
+                self._legacy_board()
             )
             with _interactive_cursor():
                 configured = impedance_controls.on_configure(

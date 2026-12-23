@@ -124,7 +124,9 @@ def bom_factory(modules: SimpleNamespace, library: Any, tmp_path: Path) -> BomFa
     def make(
         groups: list[dict[str, str]], *, enabled: bool = True, available: bool = True
     ) -> Any:
-        board = SimpleNamespace(GetFileName=lambda: str(tmp_path / "board.kicad_pcb"))
+        backend = SimpleNamespace(
+            info=lambda: SimpleNamespace(file_name=str(tmp_path / "board.kicad_pcb"))
+        )
         parent = SimpleNamespace(
             settings={
                 "gerber": {"lcsc_bom_cpl": True, "bom_manufacturer_columns": enabled}
@@ -135,7 +137,7 @@ def bom_factory(modules: SimpleNamespace, library: Any, tmp_path: Path) -> BomFa
             is_catalog_available=lambda: available,
             _catalog_get_part_details=catalog_details,
         )
-        return modules.fabrication.Fabrication(parent, board)
+        return modules.fabrication.Fabrication(parent, backend)
 
     return make
 

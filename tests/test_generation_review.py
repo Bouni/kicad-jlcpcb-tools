@@ -314,8 +314,8 @@ def test_each_empty_zone_layer_is_an_error_with_its_consequence(
     """Every empty pour is its own red row, in the order the check found them."""
     findings = review.empty_zone_findings(
         [
-            EmptyCopperZone("ground", "GND", 0, "B.Cu", ()),
-            EmptyCopperZone("unconnected", "", 1, "F.Cu", ()),
+            EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ()),
+            EmptyCopperZone("unconnected", "", "F.Cu", "F.Cu", ()),
         ]
     )
 
@@ -337,7 +337,7 @@ def test_each_empty_zone_layer_is_an_error_with_its_consequence(
 def test_empty_teardrop_export_finding_names_the_item_type(review: ModuleType) -> None:
     """Generated teardrops stay serious findings with a recognizable item type."""
     (finding,) = review.empty_zone_findings(
-        [EmptyCopperZone("teardrop", "VEXT", 0, "F.Cu", (), is_teardrop=True)]
+        [EmptyCopperZone("teardrop", "VEXT", "F.Cu", "F.Cu", (), is_teardrop=True)]
     )
 
     assert finding.severity == review.Severity.ERROR
@@ -356,7 +356,7 @@ def test_empty_zone_type_does_not_come_from_display_text(
             EmptyCopperZone(
                 "ordinary",
                 "GND",
-                0,
+                "F.Cu — generated teardrop",
                 "F.Cu — generated teardrop",
                 (),
                 is_teardrop=is_teardrop,
@@ -540,7 +540,9 @@ def test_every_builder_title_is_one_line(review: ModuleType) -> None:
         *review.value_mismatch_findings({"C1": {"1k": ["R1"], "1K": ["R2"]}}),
         *review.placeholder_findings(0),
         *review.placeholder_findings(2),
-        *review.empty_zone_findings([EmptyCopperZone("ground", "GND", 0, "F.Cu", ())]),
+        *review.empty_zone_findings(
+            [EmptyCopperZone("ground", "GND", "F.Cu", "F.Cu", ())]
+        ),
         *review.drc_findings(3, ["[a]: one", "[b]: two", "[c]: three"]),
         review.drc_failed_finding("first line\nsecond line"),
     ]

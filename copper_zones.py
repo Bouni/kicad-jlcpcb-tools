@@ -1,8 +1,11 @@
 """Copy actionable locations for copper zones that contain no filled copper."""
 
-from collections.abc import Callable
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from .kicad_backend import EmptyZone
 
 Point = tuple[int, int]
 Contour = tuple[Point, ...]
@@ -15,7 +18,7 @@ class EmptyCopperZone:
 
     zone_id: str
     net_name: str
-    layer_id: int
+    layer: str  # KiCad's own name for it, which the user cannot change
     layer_name: str
     contours: tuple[Contour, ...]
     geometry_error: str = ""
@@ -119,132 +122,34 @@ class EmptyCopperZone:
         return f"{result} Native zone state: {filled}; {refill} (zone-level flags)."
 
 
-def _copy_point(point: Any) -> Point:
-    """Reject unavailable coordinates instead of fabricating a fallback origin."""
-    x, y = point.x, point.y
-    if not isinstance(x, int) or not isinstance(y, int):
-        raise TypeError("Zone outline coordinates are unavailable")
-    return int(x), int(y)
-
-
-def _copy_contour(chain: Any) -> Contour:
-    """Copy a native line chain while checking it describes a usable boundary."""
-    contour = tuple(
-        _copy_point(chain.CPoint(index)) for index in range(chain.PointCount())
-    )
-    if len(set(contour)) < 3:
-        raise ValueError("Zone outline has fewer than three distinct boundary points")
-    return contour
-
-
-def _copy_outline(zone: Any) -> tuple[Contour, ...]:
-    """Copy every outer contour and hole; do not rely on the absent filled shape."""
-    outline = zone.Outline()
-    contours = []
-    for index in range(outline.OutlineCount()):
-        contours.append(_copy_contour(outline.COutline(index)))
-        for hole in range(outline.HoleCount(index)):
-            contours.append(_copy_contour(outline.CHole(index, hole)))
-    if not contours:
-        raise ValueError("Zone outline has no boundary points")
-    return tuple(contours)
-
-
-def _zone_identity(zone: Any, index: int) -> str:
-    """Retain native identity, or distinguish pours in this transient board snapshot."""
-    try:
-        identity = zone.m_Uuid.AsString()
-        if isinstance(identity, str) and identity:
-            return identity
-    except Exception:
-        pass
-    return f"zone-{index + 1}"
-
-
-def _optional_flag(zone: Any, getter: str) -> Optional[bool]:  # noqa: UP045
-    """Copy native booleans without treating unavailable bindings as truthy."""
-    try:
-        value = getattr(zone, getter)()
-    except Exception:
-        return None
-    if type(value) in (bool, int) and value in (0, 1):
-        return bool(value)
-    return None
-
-
-def _zone_name(zone: Any) -> str:
-    """Read optional naming metadata without inventing names for older bindings."""
-    try:
-        value = zone.GetZoneName()
-        return value if isinstance(value, str) else ""
-    except Exception:
-        return ""
-
-
-def _zone_position(zone: Any) -> Optional[Point]:  # noqa: UP045
-    """Capture actual native XY when an outline cannot be shown."""
-    try:
-        outline = zone.Outline()
-        # ZONE::GetPosition returns a synthetic (0, 0) for absent vertices.
-        if outline.OutlineCount() == 0 or outline.TotalVertices() == 0:
-            return None
-    except Exception:
-        # A failing outline binding may still expose its actual first corner.
-        pass
-    try:
-        return _copy_point(zone.GetPosition())
-    except Exception:
-        return None
-
-
-def collect_empty_copper_zones(
-    board: Any,
-    is_copper_layer: Callable[[int], bool],
+def empty_copper_zones(
+    zones: Iterable["EmptyZone"],
     *,
     refill_performed: Optional[bool] = None,  # noqa: UP045
 ) -> list[EmptyCopperZone]:
-    """Inspect current fills and copy intended outlines without mutating the board."""
-    regions = []
-    for index, zone in enumerate(board.Zones()):
-        # Rule areas are keepouts and technical-layer zones are graphics.
-        if zone.GetIsRuleArea():
-            continue
-        empty_layers = [
-            layer
-            for layer in zone.GetLayerSet().Seq()
-            if is_copper_layer(layer) and zone.GetFilledPolysList(layer).Area() <= 0
-        ]
-        if not empty_layers:
-            continue
-        geometry_error = ""
-        try:
-            contours = _copy_outline(zone)
-        except Exception as error:
-            # Location failure must never hide the underlying missing copper.
-            contours = ()
-            geometry_error = f"Zone outline unavailable: {error}"
-        position = _zone_position(zone) if not contours else None
-        identity = _zone_identity(zone, index)
-        net_name = str(zone.GetNetname() or "no net")
-        is_teardrop = _optional_flag(zone, "IsTeardropArea")
-        zone_name = _zone_name(zone)
-        is_filled = _optional_flag(zone, "IsFilled")
-        needs_refill = _optional_flag(zone, "NeedRefill")
-        for layer in empty_layers:
-            regions.append(
-                EmptyCopperZone(
-                    zone_id=identity,
-                    net_name=net_name,
-                    layer_id=int(layer),
-                    layer_name=str(board.GetLayerName(layer)),
-                    contours=contours,
-                    geometry_error=geometry_error,
-                    position=position,
-                    is_teardrop=is_teardrop,
-                    zone_name=zone_name,
-                    is_filled=is_filled,
-                    needs_refill=needs_refill,
-                    refill_performed=refill_performed,
-                )
-            )
-    return regions
+    """List each copper layer a zone left empty, in the backend's order.
+
+    ``refill_performed`` says whether this operation filled the zones first.
+    """
+    return [
+        EmptyCopperZone(
+            zone_id=zone.uuid,
+            net_name=zone.net,
+            layer=layer.name,
+            layer_name=layer.user_name,
+            contours=zone.contours_nm,
+            geometry_error=(
+                f"Zone outline unavailable: {zone.outline_error}"
+                if zone.outline_error
+                else ""
+            ),
+            position=zone.position_nm,
+            is_teardrop=zone.is_teardrop,
+            zone_name=zone.name,
+            is_filled=zone.is_filled,
+            needs_refill=zone.needs_refill,
+            refill_performed=refill_performed,
+        )
+        for zone in zones
+        for layer in zone.empty_layers
+    ]

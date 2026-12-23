@@ -1,213 +1,152 @@
-"""Regression tests for Gerber layer selection by copper-layer count."""
+"""The layers and settings Fabrication asks the backend to plot."""
 
 from collections.abc import Callable, Iterator
 from pathlib import Path
-import types
+from types import SimpleNamespace
 from typing import Any, Optional
-from unittest.mock import MagicMock
 
 import pytest
 
 from tests.wx_harness import load_siblings
 
-_TOP_LAYER_NAMES = ("CuTop", "SilkTop", "MaskTop", "PasteTop")
-_BOTTOM_LAYER_NAMES = ("CuBottom", "SilkBottom", "MaskBottom", "PasteBottom")
-
-_LAYER_ID_PROFILES = {
-    "kicad-7-8": {
-        "F_Cu": 0,
-        "In1_Cu": 1,
-        "In2_Cu": 2,
-        "B_Cu": 31,
-        "B_Paste": 34,
-        "F_Paste": 35,
-        "B_SilkS": 36,
-        "F_SilkS": 37,
-        "B_Mask": 38,
-        "F_Mask": 39,
-        "Edge_Cuts": 44,
-    },
-    "kicad-9-plus": {
-        "F_Cu": 0,
-        "F_Mask": 1,
-        "B_Cu": 2,
-        "B_Mask": 3,
-        "In1_Cu": 4,
-        "F_SilkS": 5,
-        "In2_Cu": 6,
-        "B_SilkS": 7,
-        "F_Paste": 13,
-        "B_Paste": 15,
-        "Edge_Cuts": 25,
-    },
-}
+_TOP = [
+    ("F.Cu", "CuTop", "Top layer"),
+    ("F.Silkscreen", "SilkTop", "Silk top"),
+    ("F.Mask", "MaskTop", "Mask top"),
+    ("F.Paste", "PasteTop", "Paste top"),
+]
+_BOTTOM_SILK = ("B.Silkscreen", "SilkBottom", "Silk bottom")
+_BOTTOM = [
+    ("B.Cu", "CuBottom", "Bottom layer"),
+    _BOTTOM_SILK,
+    ("B.Mask", "MaskBottom", "Mask bottom"),
+    ("B.Paste", "PasteBottom", "Paste bottom"),
+]
+_INNER = [
+    ("In1.Cu", "CuIn1", "Inner layer 1"),
+    ("In2.Cu", "CuIn2", "Inner layer 2"),
+]
+_EDGES = ("Edge.Cuts", "EdgeCuts", "Edges")
 
 
 @pytest.fixture
-def plotted_layers(
-    request: pytest.FixtureRequest, tmp_path: Path
-) -> Iterator[Callable[..., types.SimpleNamespace]]:
-    """Load Fabrication with isolated KiCad mocks and return a plot runner."""
-    pcbnew = types.ModuleType("pcbnew")
-    constants = {
-        "PLOT_FORMAT_GERBER": 1,
-        "DRILL_MARKS_NO_DRILL_SHAPE": 0,
-        **_LAYER_ID_PROFILES[getattr(request, "param", "kicad-9-plus")],
-    }
-    for name, value in constants.items():
-        setattr(pcbnew, name, value)
-
-    copper_ids = {
-        constants["F_Cu"],
-        constants["In1_Cu"],
-        constants["In2_Cu"],
-        constants["B_Cu"],
-    }
-    pcbnew.IsCopperLayer = MagicMock(side_effect=copper_ids.__contains__)
-
-    for name in ("EXCELLON_WRITER", "VECTOR2I", "ZONE_FILLER", "Refresh"):
-        setattr(pcbnew, name, MagicMock(name=name))
-
-    plot_options = MagicMock(name="plot_options")
-    plot_controller = MagicMock(name="plot_controller")
-    plot_controller.GetPlotOptions.return_value = plot_options
-    pcbnew.PLOT_CONTROLLER = MagicMock(return_value=plot_controller)
-
-    def generate(
-        layer_count: Optional[int],  # noqa: UP045
-        failure: str = "",
-        board_name: str = "board.kicad_pcb",
-        previous_plot: Optional[dict[str, Any]] = None,  # noqa: UP045
-    ) -> types.SimpleNamespace:
-        board = MagicMock(name="board")
-        board.GetFileName.return_value = str(tmp_path / board_name)
-        Path(board.GetFileName()).write_text("(kicad_pcb)\n", encoding="utf-8")
-        board.GetCopperLayerCount.return_value = 1
-        board.GetEnabledLayers.return_value.Seq.return_value = []
-
-        fabrication = loaded["fabrication"].Fabrication(MagicMock(settings={}), board)
-        if previous_plot is not None:
-            path = Path(fabrication.gerberdir) / "previous.gbr"
-            path.write_bytes(b"previous copper")
-            previous_plot.update(path=path, controller=plot_controller)
-        if failure == "drill":
-            pcbnew.EXCELLON_WRITER.return_value.CreateDrillandMapFilesSet.return_value = False
-            fabrication.generate_excellon()
-            return types.SimpleNamespace()
-
-        plot_controller.OpenPlotfile.return_value = failure != "open"
-        plot_controller.PlotLayer.return_value = failure != "plot"
-        plot_controller.PlotLayer.side_effect = (
-            OSError("plot output denied") if failure == "exception" else None
-        )
-        plot_controller.GetPlotOptions.side_effect = (
-            OSError("plot configuration unavailable") if failure == "config" else None
-        )
-        try:
-            fabrication.generate_geber(layer_count)
-        finally:
-            plot_controller.ClosePlot.assert_called_once()
-        return types.SimpleNamespace(
-            names=[
-                call.args[0] for call in plot_controller.OpenPlotfile.call_args_list
-            ],
-            skip_npth=[
-                call.args[0]
-                for call in plot_options.SetSkipPlotNPTH_Pads.call_args_list
-            ],
-            drill_marks=[
-                call.args[0] for call in plot_options.SetDrillMarksType.call_args_list
-            ],
-        )
-
-    package = "_gerber_layer_tests"
+def make(tmp_path: Path) -> Iterator[Callable[..., Any]]:
+    """Return a maker of real generators over a board of the given layers."""
     with load_siblings(
-        package,
-        ("fabrication",),
-        {"pcbnew": pcbnew},
+        "_gerber_layer_tests", ("fabrication", "kicad_backend.fake"), {}
     ) as loaded:
-        yield generate
+        fake = loaded["kicad_backend.fake"]
+
+        def build(
+            copper_count: int = 2,
+            names: Optional[dict[str, str]] = None,  # noqa: UP045
+            board_name: str = "board.kicad_pcb",
+            **settings: Any,
+        ) -> Any:
+            backend = fake.FakeBackend(info=fake.board_info(str(tmp_path / board_name)))
+            backend.board_layers = fake.board_layers(copper_count, names)
+            parent = SimpleNamespace(settings={"gerber": settings} if settings else {})
+            return loaded["fabrication"].Fabrication(parent, backend)
+
+        yield build
 
 
-@pytest.mark.parametrize("plotted_layers", _LAYER_ID_PROFILES, indirect=True)
-def test_generate_gerber_disables_drill_marks(
-    plotted_layers: Callable[..., types.SimpleNamespace],
-) -> None:
-    """A supported KiCad API profile uses its module-level no-drill-marks enum."""
-    result = plotted_layers(2)
-
-    assert result.drill_marks == [0]
-
-
-@pytest.mark.parametrize("plotted_layers", _LAYER_ID_PROFILES, indirect=True)
-@pytest.mark.parametrize(
-    ("layer_count", "expected_names"),
-    [
-        (None, (*_TOP_LAYER_NAMES, "SilkBottom", "EdgeCuts")),
-        (1, (*_TOP_LAYER_NAMES, "SilkBottom", "EdgeCuts")),
-        (2, (*_TOP_LAYER_NAMES, *_BOTTOM_LAYER_NAMES, "EdgeCuts")),
-        (
-            4,
-            (
-                *_TOP_LAYER_NAMES,
-                "CuIn1",
-                "CuIn2",
-                *_BOTTOM_LAYER_NAMES,
-                "EdgeCuts",
-            ),
-        ),
-    ],
-)
-def test_generate_gerber_plots_exact_layers_and_skips_npth_only_on_copper(
-    plotted_layers: Callable[..., types.SimpleNamespace],
-    layer_count: Optional[int],  # noqa: UP045
-    expected_names: tuple[str, ...],
-) -> None:
-    """Explicit counts and the board fallback preserve layer order and pad policy."""
-    result = plotted_layers(layer_count)
-
-    assert result.names == list(expected_names)
-    assert result.skip_npth == [name.startswith("Cu") for name in expected_names]
+def _plotted(fabrication: Any) -> list[tuple[str, str, str]]:
+    """Return the layers of the one job the backend was given."""
+    (job,) = fabrication.backend.gerber_jobs
+    return [(layer.layer, layer.suffix, layer.description) for layer in job.layers]
 
 
 @pytest.mark.parametrize(
-    "failure,error,message",
+    ("copper_count", "chosen", "expected"),
     [
-        ("open", RuntimeError, "Could not open plot file"),
-        ("plot", RuntimeError, "Error plotting"),
-        ("exception", OSError, "plot output denied"),
-        ("config", OSError, "plot configuration unavailable"),
+        (1, None, [*_TOP, _BOTTOM_SILK, _EDGES]),
+        (2, None, [*_TOP, *_BOTTOM, _EDGES]),
+        (4, None, [*_TOP, *_INNER, *_BOTTOM, _EDGES]),
+        (4, 1, [*_TOP, _BOTTOM_SILK, _EDGES]),
+        (4, 2, [*_TOP, *_BOTTOM, _EDGES]),
+        (1, 4, [*_TOP, *_INNER, *_BOTTOM, _EDGES]),
     ],
 )
-def test_plot_failure_propagates_and_closes_controller(
-    plotted_layers: Callable[..., types.SimpleNamespace],
-    failure: str,
-    error: type[Exception],
-    message: str,
+def test_the_copper_layer_count_decides_the_layers(
+    make: Callable[..., Any],
+    copper_count: int,
+    chosen: Optional[int],  # noqa: UP045
+    expected: list[tuple[str, str, str]],
 ) -> None:
-    """A failed layer reports failure and releases native plotting resources."""
-    with pytest.raises(error, match=message):
-        plotted_layers(2, failure=failure)
+    """The count the user chose wins over the board's own."""
+    fabrication = make(copper_count)
+
+    fabrication.generate_geber(chosen)
+
+    assert _plotted(fabrication) == expected
 
 
-def test_long_native_plot_name_fails_before_removing_previous_plots(
-    plotted_layers: Callable[..., types.SimpleNamespace],
+def test_layers_named_for_jlc_are_plotted_last(make: Callable[..., Any]) -> None:
+    """Their files take the name in capitals, wherever in it JLC_ stands."""
+    fabrication = make(
+        names={"F.Fab": "JLC_Fab", "User.1": "my jlc_stiffener", "User.2": "Notes"}
+    )
+
+    fabrication.generate_geber()
+
+    assert _plotted(fabrication) == [
+        *_TOP,
+        *_BOTTOM,
+        _EDGES,
+        ("F.Fab", "JLC_FAB", "JLC_FAB"),
+        ("User.1", "MY JLC_STIFFENER", "MY JLC_STIFFENER"),
+    ]
+
+
+@pytest.mark.parametrize("off", ["", "plot_values", "plot_references", "subtract"])
+def test_the_gerber_settings_reach_the_plot(make: Callable[..., Any], off: str) -> None:
+    """Each is on until the user turns it off."""
+    names = {
+        "plot_values": "plot_values",
+        "plot_references": "plot_references",
+        "subtract": "subtract_mask_from_silk",
+    }
+    fabrication = make(**({names[off]: False} if off else {}))
+
+    fabrication.generate_geber()
+
+    (job,) = fabrication.backend.gerber_jobs
+    assert {name: getattr(job, name) for name in names.values()} == {
+        name: name != names.get(off) for name in names.values()
+    }
+
+
+def test_plots_replace_the_previous_ones(make: Callable[..., Any]) -> None:
+    """A layer no longer plotted leaves no file behind for the archive."""
+    fabrication = make(1)
+    folder = Path(fabrication.gerberdir)
+    (folder / "board-CuBottom.gbr").write_bytes(b"previous copper")
+
+    fabrication.generate_geber()
+
+    assert {path.name for path in folder.iterdir()} == {
+        f"board-{suffix}.gbr" for _layer, suffix, _text in _plotted(fabrication)
+    }
+
+
+@pytest.mark.parametrize("too_long", ["board", "layer"])
+def test_a_file_name_too_long_to_write_is_refused_before_anything_is_removed(
+    make: Callable[..., Any], too_long: str
 ) -> None:
-    """A legal board basename may leave insufficient room for native layer suffixes."""
-    previous: dict[str, Any] = {}
+    """KiCad adds the layer's suffix to a board name that is legal by itself."""
+    fabrication = (
+        make(board_name="b" * 245 + ".kicad_pcb")
+        if too_long == "board"
+        else make(names={"User.1": "JLC_" + "é" * 125})
+    )
+    previous = Path(fabrication.gerberdir) / "previous.gbr"
+    previous.write_bytes(b"previous copper")
+
     with pytest.raises(
         ValueError, match="Shorten the board filename or custom layer name"
     ):
-        plotted_layers(2, board_name="b" * 245 + ".kicad_pcb", previous_plot=previous)
-    assert previous["path"].read_bytes() == b"previous copper"
-    previous["controller"].OpenPlotfile.assert_not_called()
+        fabrication.generate_geber()
 
-
-def test_drill_writer_failure_is_reported(
-    plotted_layers: Callable[..., types.SimpleNamespace],
-) -> None:
-    """A partial drill/map set must not be reported as a successful generation."""
-    with pytest.raises(
-        RuntimeError, match="Could not generate complete drill and map files"
-    ):
-        plotted_layers(2, failure="drill")
+    assert previous.read_bytes() == b"previous copper"
+    assert fabrication.backend.gerber_jobs == []

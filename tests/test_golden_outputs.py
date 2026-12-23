@@ -65,6 +65,7 @@ import pytest
 
 from tests.native_kicad_support import (
     VARIANT_SESSION_MODULES,
+    editor_backend,
     native_bindings,
     requires_native_plotting,
     variant_session,
@@ -396,8 +397,6 @@ def golden_modules(native_bindings: SimpleNamespace) -> Iterator[SimpleNamespace
         "_golden_outputs_test",
         (
             "fabrication",
-            "kicad_backend.swig.dialects",
-            "kicad_backend.swig.read",
             "store",
             "correction_data",
             *VARIANT_SESSION_MODULES,
@@ -415,15 +414,10 @@ def export_ordinary(modules: SimpleNamespace, board_path: Path) -> Path:
     """Generate a board's files as the main window does without design variants."""
     board = modules.pcbnew.LoadBoard(str(board_path))
     parent = SimpleNamespace(settings=_default_gerber_settings())
-    # The window reads the editor's board through its backend. This board is
-    # loaded rather than open in an editor, so it is read directly, as fresh
-    # on each call as the window's own reads.
-    dialect = modules.kicad_backend_swig_dialects.select(modules.pcbnew)
-    parent._read_board = parent._held_board = (
-        lambda: modules.kicad_backend_swig_read.read_snapshot(board, dialect)
-    )
+    backend = editor_backend(modules.kicad_backend_swig, modules.pcbnew, board)
+    parent._read_board = parent._held_board = backend.snapshot
     parent.store = modules.store.Store(parent, str(board_path.parent))
-    fabrication = modules.fabrication.Fabrication(parent, board)
+    fabrication = modules.fabrication.Fabrication(parent, backend)
     output = fabrication.begin_ordinary_generation(
         _corrections(modules.correction_data)
     )
@@ -464,7 +458,7 @@ def export_variants(
         parent,
         str(board_path.parent),
     )
-    fabrication = modules.fabrication.Fabrication(parent, board)
+    fabrication = modules.fabrication.Fabrication(parent, session.board_session.backend)
     corrections = _corrections(modules.correction_data)
     for name in names:
         session.set_output_variant(name)
@@ -475,7 +469,6 @@ def export_variants(
                 output,
                 corrections,
                 session.validate_generation,
-                session.board_session.backend.board_view,
             )
             placements = fabrication.prepare_cpl(corrections)
             assert fabrication.get_part_consistency_warnings() == {}

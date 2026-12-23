@@ -61,16 +61,17 @@ def make_exporter(
     """Create a real generator and store over a board of ``footprints``.
 
     ``exporter.parent.board`` is that board: a test edits it as the user would
-    in the PCB editor. The generator's own board object answers only where it
-    is saved, so a BOM or CPL step that asked it for more would fail.
+    in the PCB editor. The generator's own backend answers only where the
+    board is saved, so a BOM or CPL step that asked it for more would fail.
     """
     board = Board(*footprints)
     board.file_name = str(folder / "board.kicad_pcb")
     store = importlib.import_module(f"{modules.package_name}.store")
     made = make_store(store, folder, board, **settings)
     made.parent.store = made
+    fake = made.parent.fake
     return modules.fabrication.Fabrication(
-        made.parent, SimpleNamespace(GetFileName=lambda: board.file_name)
+        made.parent, SimpleNamespace(info=lambda: fake.board_info(board.file_name))
     )
 
 

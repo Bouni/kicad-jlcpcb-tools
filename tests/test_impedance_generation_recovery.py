@@ -29,7 +29,6 @@ def _compose(
     controls = _controls(state, monkeypatch, _record(_configuration(state, True)))
     window, _steps = _window(runtime)
     window.pcbnew = state.pcbnew
-    window.fabrication.board = state.board
     window._legacy_board = lambda _guard=None: state.board
     controls.parent = window
     window._impedance = controls
@@ -204,7 +203,7 @@ def test_generation_configure_rejects_a_changed_prepared_source(
 ) -> None:
     """Preparation reuse cannot adopt new copper before or during capture setup."""
     controls, window = _compose(harness, runtime, monkeypatch)
-    prepared = controls.prepared_source_revision(window.fabrication.board)
+    prepared = controls.prepared_source_revision(window._legacy_board())
     changed = replace(harness.current_snapshot, context_digest="new-unprepared-copper")
     if when == "before_open":
         harness.current_snapshot = changed
@@ -444,7 +443,7 @@ def test_generate_configure_reuses_prepared_copper_and_one_empty_zone_decision(
 
     def fill() -> list[EmptyCopperZone]:
         harness.current_snapshot = filled
-        return [EmptyCopperZone("ground", "GND", 0, "B.Cu", ())]
+        return [EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())]
 
     window.fabrication.fill_zone_regions.side_effect = fill
     harness.modal_result = harness.wx.ID_OK
@@ -751,7 +750,6 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     window.pcbnew = harness.pcbnew
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
-    window.fabrication.board = state.live
     window._variant_controller = harness.parent._variant_controller
     window._variant_controller.begin_generation = MagicMock()
     window._variant_controller.end_generation = MagicMock()
@@ -765,7 +763,7 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
 
     def fill() -> list[EmptyCopperZone]:
         state.version = "prepared-source"
-        return [EmptyCopperZone("ground", "GND", 0, "B.Cu", ())]
+        return [EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())]
 
     window.fabrication.fill_zone_regions.side_effect = fill
     harness.modal_result = harness.wx.ID_OK

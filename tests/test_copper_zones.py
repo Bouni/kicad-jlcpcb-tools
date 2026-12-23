@@ -1,11 +1,11 @@
 """Locate empty pours using copied intended zone boundaries, never filled copper."""
 
+from collections.abc import Callable, Iterator
 from dataclasses import FrozenInstanceError
-import importlib.util
+from functools import partial
 import logging
 from pathlib import Path
 import re
-import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -13,23 +13,38 @@ from unittest.mock import MagicMock
 import pytest
 
 from .native_kicad_support import (
+    editor_backend,
     native_bindings,  # noqa: F401 -- pytest discovers this imported fixture.
 )
 from .wx_harness import load_siblings
 
 
-@pytest.fixture
-def copper_zones(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Load the geometry collector without importing the KiCad plugin package."""
-    name = "_empty_copper_zone_tests"
-    spec = importlib.util.spec_from_file_location(
-        name, Path(__file__).parent.parent / "copper_zones.py"
+def _collect(
+    modules: dict[str, ModuleType],
+    board: Any,
+    is_copper_layer: Callable[[int], bool],
+    **options: Any,
+) -> list[Any]:
+    """Read a board's empty zones as the backend does, and list them as shown."""
+    zones = modules["kicad_backend.swig.zones"].read_empty_zones(
+        board, SimpleNamespace(IsCopperLayer=is_copper_layer)
     )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, module)
-    spec.loader.exec_module(module)
-    return module
+    return modules["copper_zones"].empty_copper_zones(zones, **options)
+
+
+@pytest.fixture
+def modules() -> Iterator[dict[str, ModuleType]]:
+    """Load the zone records and the backend that reads them."""
+    with load_siblings(
+        "_empty_copper_zone_tests", ("copper_zones", "kicad_backend.swig.zones"), {}
+    ) as loaded:
+        yield loaded
+
+
+@pytest.fixture
+def collect(modules: dict[str, ModuleType]) -> Callable[..., list[Any]]:
+    """Return a reader of a board's empty zones."""
+    return partial(_collect, modules)
 
 
 def _chain(points: list[tuple[int, int]]) -> SimpleNamespace:
@@ -96,12 +111,13 @@ def _board(zones: list[Any]) -> SimpleNamespace:
     """Retain source order and custom display layer names."""
     return SimpleNamespace(
         Zones=lambda: zones,
+        GetStandardLayerName=lambda layer: {0: "F.Cu", 2: "B.Cu", 4: "In1.Cu"}[layer],
         GetLayerName=lambda layer: {0: "F.Cu", 2: "B.Cu", 4: "Power plane"}[layer],
     )
 
 
 def test_regions_keep_duplicate_nets_and_only_empty_copper_layers(
-    copper_zones: ModuleType,
+    collect: Callable[..., list[Any]],
 ) -> None:
     """Two VIN pours remain individually locatable, including a multilayer zone."""
     shape = _shape([[(1, 2), (3, 2), (3, 4), (1, 4)]], {})
@@ -111,25 +127,28 @@ def test_regions_keep_duplicate_nets_and_only_empty_copper_layers(
         _zone("filled", shape, areas={0: 20}),
         _zone("keepout", shape, areas={0: 0}, rule_area=True),
         _zone("graphic", shape, areas={5: 0}),
+        _zone("plane", shape, areas={4: 0}),
     ]
 
-    regions = copper_zones.collect_empty_copper_zones(
-        _board(zones), lambda layer: layer in {0, 2, 4}
-    )
+    regions = collect(_board(zones), lambda layer: layer in {0, 2, 4})
 
-    assert [(region.zone_id, region.layer_id) for region in regions] == [
-        ("vin-a", 2),
-        ("vin-a", 0),
-        ("vin-b", 0),
+    assert [(region.zone_id, region.layer) for region in regions] == [
+        ("vin-a", "B.Cu"),
+        ("vin-a", "F.Cu"),
+        ("vin-b", "F.Cu"),
+        ("plane", "In1.Cu"),
     ]
     assert [region.label for region in regions] == [
         "VIN on B.Cu",
         "VIN on F.Cu",
         "VIN on F.Cu",
+        "VIN on Power plane",
     ]
 
 
-def test_regions_copy_all_outer_and_hole_boundaries(copper_zones: ModuleType) -> None:
+def test_regions_copy_all_outer_and_hole_boundaries(
+    collect: Callable[..., list[Any]],
+) -> None:
     """Empty fill polygons cannot locate the absent copper; intended outlines can."""
     outer = [
         (10_000_000, 20_000_000),
@@ -150,7 +169,7 @@ def test_regions_copy_all_outer_and_hole_boundaries(copper_zones: ModuleType) ->
         (50_000_000, 30_000_000),
     ]
     shape = _shape([outer, island], {0: [hole]})
-    (region,) = copper_zones.collect_empty_copper_zones(
+    (region,) = collect(
         _board([_zone("vin", shape, areas={0: 0})]), lambda _layer: True
     )
 
@@ -166,9 +185,9 @@ def test_regions_copy_all_outer_and_hole_boundaries(copper_zones: ModuleType) ->
         region.net_name = "changed"
 
 
-@pytest.mark.parametrize("failure", ["empty", "short", "throws"])
+@pytest.mark.parametrize("failure", ["empty", "short", "throws", "throws silently"])
 def test_geometry_failures_preserve_warning_and_real_position(
-    copper_zones: ModuleType, failure: str
+    collect: Callable[..., list[Any]], failure: str
 ) -> None:
     """A broken outline still names missing copper and its accurate fallback XY."""
     shape = _shape(
@@ -178,16 +197,14 @@ def test_geometry_failures_preserve_warning_and_real_position(
         {},
     )
     zone = _zone("broken", shape, areas={0: 0}, net="")
-    if failure == "throws":
+    if failure.startswith("throws"):
 
         def fail_outline() -> Any:
-            raise RuntimeError("outline unavailable")
+            raise RuntimeError("outline unavailable" if failure == "throws" else "")
 
         zone.Outline = fail_outline
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True)
 
     assert region.label == "no net on F.Cu"
     assert region.contours == ()
@@ -201,39 +218,37 @@ def test_geometry_failures_preserve_warning_and_real_position(
 
 
 def test_empty_native_outline_never_labels_synthetic_origin(
-    copper_zones: ModuleType,
+    collect: Callable[..., list[Any]],
 ) -> None:
     """GetPosition's native (0,0) for zero vertices is not a real board location."""
     zone = _zone("empty", _shape([[]], {}), areas={0: 0})
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True)
 
     assert region.position is None
     assert region.location_text == "Board location unavailable"
 
 
-def test_unknown_geometry_never_invents_zero_position(copper_zones: ModuleType) -> None:
+def test_unknown_geometry_never_invents_zero_position(
+    collect: Callable[..., list[Any]],
+) -> None:
     """Missing native location data is explicit instead of pointing at the origin."""
     zone = _zone("unknown", _shape([], {}), areas={0: 0})
     del zone.GetPosition
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True)
 
     assert region.location_text == "Board location unavailable"
     assert region.geometry_error
 
 
-def test_missing_uuid_preserves_distinct_pours(copper_zones: ModuleType) -> None:
+def test_missing_uuid_preserves_distinct_pours(
+    collect: Callable[..., list[Any]],
+) -> None:
     """Compatibility fallback identities distinguish same-net, same-layer pours."""
     shape = _shape([[(1, 2), (3, 2), (3, 4)]], {})
     zones = [_zone("", shape, areas={0: 0}), _zone("", shape, areas={0: 0})]
     for zone in zones:
         del zone.m_Uuid
-    regions = copper_zones.collect_empty_copper_zones(
-        _board(zones), lambda _layer: True
-    )
+    regions = collect(_board(zones), lambda _layer: True)
 
     assert len({region.zone_id for region in regions}) == 2
     assert all(region.zone_id for region in regions)
@@ -241,7 +256,7 @@ def test_missing_uuid_preserves_distinct_pours(copper_zones: ModuleType) -> None
 
 @pytest.mark.parametrize("teardrop", [True, False, 1, 0])
 def test_diagnostics_identify_native_zone_type_and_copy_optional_metadata(
-    copper_zones: ModuleType, teardrop: Any
+    collect: Callable[..., list[Any]], teardrop: Any
 ) -> None:
     """Generated teardrops remain findings and have distinct, detached details."""
     shape = _shape(
@@ -260,9 +275,7 @@ def test_diagnostics_identify_native_zone_type_and_copy_optional_metadata(
     zone.IsFilled = lambda: 1
     zone.NeedRefill = lambda: 0
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True, refill_performed=True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True, refill_performed=True)
 
     assert region.is_teardrop is bool(teardrop)
     assert region.is_filled is True
@@ -288,7 +301,7 @@ def test_diagnostics_identify_native_zone_type_and_copy_optional_metadata(
 
 @pytest.mark.parametrize("metadata", ["missing", "throws", "unusable"])
 def test_unavailable_metadata_never_guesses_type_or_hides_empty_copper(
-    copper_zones: ModuleType, metadata: str
+    collect: Callable[..., list[Any]], metadata: str
 ) -> None:
     """Older or faulty bindings retain the finding without inventing metadata."""
     zone = _zone("unknown", _shape([[(0, 0), (1, 0), (1, 1)]], {}), areas={0: 0})
@@ -305,9 +318,7 @@ def test_unavailable_metadata_never_guesses_type_or_hides_empty_copper(
                 fail_metadata if metadata == "throws" else MagicMock(),
             )
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True)
 
     assert region.is_teardrop is None
     assert region.is_filled is None
@@ -325,16 +336,16 @@ def test_unavailable_metadata_never_guesses_type_or_hides_empty_copper(
 
 
 @pytest.mark.parametrize("value", [2, -1, "true", "", [], object()])
-def test_non_boolean_metadata_is_unknown(copper_zones: ModuleType, value: Any) -> None:
+def test_non_boolean_metadata_is_unknown(
+    collect: Callable[..., list[Any]], value: Any
+) -> None:
     """Only native booleans and integer zero/one are reliable flag values."""
     zone = _zone("unknown", _shape([], {}), areas={0: 0})
     zone.IsTeardropArea = lambda: value
     zone.IsFilled = lambda: value
     zone.NeedRefill = lambda: value
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True)
 
     assert region.is_teardrop is None
     assert region.is_filled is None
@@ -342,7 +353,7 @@ def test_non_boolean_metadata_is_unknown(copper_zones: ModuleType, value: Any) -
 
 
 def test_no_refill_explains_existing_per_layer_fill_and_zone_level_flags(
-    copper_zones: ModuleType,
+    collect: Callable[..., list[Any]],
 ) -> None:
     """A filled multilayer zone can still lack copper on the reported layer."""
     zone = _zone(
@@ -353,9 +364,7 @@ def test_no_refill_explains_existing_per_layer_fill_and_zone_level_flags(
     zone.IsFilled = lambda: True
     zone.NeedRefill = lambda: True
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True, refill_performed=False
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True, refill_performed=False)
 
     assert region.layer_name == "F.Cu"
     assert region.refill_performed is False
@@ -367,7 +376,7 @@ def test_no_refill_explains_existing_per_layer_fill_and_zone_level_flags(
 
 
 def test_geometry_failure_keeps_identity_and_explicit_unavailable_dimensions(
-    copper_zones: ModuleType,
+    collect: Callable[..., list[Any]],
 ) -> None:
     """A metadata-rich item is still actionable when its outline cannot be read."""
     zone = _zone("", _shape([], {}), areas={0: 0}, position=(123, 456))
@@ -375,9 +384,7 @@ def test_geometry_failure_keeps_identity_and_explicit_unavailable_dimensions(
     zone.IsFilled = lambda: False
     zone.NeedRefill = lambda: True
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True, refill_performed=True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True, refill_performed=True)
 
     assert region.identity_text == "Zone name: Failed outline; Zone ID: zone-1"
     assert region.dimensions_text == "Outline dimensions: unavailable"
@@ -387,10 +394,12 @@ def test_geometry_failure_keeps_identity_and_explicit_unavailable_dimensions(
 
 
 def test_diagnostic_defaults_preserve_existing_record_construction(
-    copper_zones: ModuleType,
+    modules: dict[str, ModuleType],
 ) -> None:
     """Previously constructed detached records remain usable by callers."""
-    region = copper_zones.EmptyCopperZone("legacy", "VIN", 0, "F.Cu", ())
+    region = modules["copper_zones"].EmptyCopperZone(
+        "legacy", "VIN", "F.Cu", "F.Cu", ()
+    )
 
     assert region.is_teardrop is None
     assert region.zone_name == ""
@@ -401,21 +410,19 @@ def test_diagnostic_defaults_preserve_existing_record_construction(
 
 
 def test_unusable_native_identity_uses_transient_snapshot_id(
-    copper_zones: ModuleType,
+    collect: Callable[..., list[Any]],
 ) -> None:
     """Unbound UUID APIs cannot accidentally surface opaque object strings."""
     zone = _zone("unused", _shape([], {}), areas={0: 0})
     zone.m_Uuid.AsString = MagicMock()
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        _board([zone]), lambda _layer: True
-    )
+    (region,) = collect(_board([zone]), lambda _layer: True)
 
     assert region.identity_text == "Zone ID: zone-1"
 
 
 @pytest.mark.native_kicad
-def test_native_outline_and_hole_are_copied(copper_zones: ModuleType) -> None:
+def test_native_outline_and_hole_are_copied(collect: Callable[..., list[Any]]) -> None:
     """Exercise the documented SWIG polygon getters when bindings are available."""
     pcbnew = pytest.importorskip("pcbnew", reason="native KiCad bindings unavailable")
     board = pcbnew.BOARD()
@@ -442,7 +449,7 @@ def test_native_outline_and_hole_are_copied(copper_zones: ModuleType) -> None:
         outline.Append(x, y, 0, 0)
     board.Add(zone)
 
-    (region,) = copper_zones.collect_empty_copper_zones(board, pcbnew.IsCopperLayer)
+    (region,) = collect(board, pcbnew.IsCopperLayer)
 
     assert region.contours == (tuple(outer), tuple(hole))
     assert region.zone_id == zone.m_Uuid.AsString()
@@ -452,7 +459,7 @@ def test_native_outline_and_hole_are_copied(copper_zones: ModuleType) -> None:
 @pytest.mark.kicad10_impedance
 @pytest.mark.parametrize("teardrop", [False, True])
 def test_native_metadata_survives_saved_board_reopening(
-    copper_zones: ModuleType, tmp_path: Path, teardrop: bool
+    collect: Callable[..., list[Any]], tmp_path: Path, teardrop: bool
 ) -> None:
     """Read real native flags and serialized teardrop identity after reopening."""
     pcbnew = pytest.importorskip("pcbnew", reason="native KiCad bindings unavailable")
@@ -473,10 +480,10 @@ def test_native_metadata_survives_saved_board_reopening(
     board.Add(zone)
     zone.SetIsFilled(True)
     zone.SetNeedRefill(True)
-    (before,) = copper_zones.collect_empty_copper_zones(board, pcbnew.IsCopperLayer)
+    (before,) = collect(board, pcbnew.IsCopperLayer)
     zone.SetIsFilled(False)
     zone.SetNeedRefill(False)
-    (after,) = copper_zones.collect_empty_copper_zones(board, pcbnew.IsCopperLayer)
+    (after,) = collect(board, pcbnew.IsCopperLayer)
     assert before.is_filled is True and before.needs_refill is True
     assert after.is_filled is False and after.needs_refill is False
 
@@ -496,9 +503,7 @@ def test_native_metadata_survives_saved_board_reopening(
     reopened = pcbnew.LoadBoard(str(path))
     native = next(iter(reopened.Zones()))
 
-    (region,) = copper_zones.collect_empty_copper_zones(
-        reopened, pcbnew.IsCopperLayer, refill_performed=False
-    )
+    (region,) = collect(reopened, pcbnew.IsCopperLayer, refill_performed=False)
 
     assert native.IsTeardropArea() is teardrop
     assert region.is_teardrop is teardrop
@@ -620,10 +625,19 @@ def test_native_completed_empty_teardrop_is_logged_after_real_fabrication_fill(
     pcbnew = native_bindings.pcbnew
     board = _native_empty_zones(pcbnew, tmp_path)
     with load_siblings(
-        "_empty_zone_fabrication_native", ("fabrication", "copper_zones"), {}
+        "_empty_zone_fabrication_native",
+        (
+            "fabrication",
+            "copper_zones",
+            "kicad_backend.swig",
+            "kicad_backend.swig.zones",
+        ),
+        {},
     ) as modules:
         parent = SimpleNamespace(settings={"gerber": {"fill_zones": True}})
-        fabrication = modules["fabrication"].Fabrication(parent, board)
+        fabrication = modules["fabrication"].Fabrication(
+            parent, editor_backend(modules["kicad_backend.swig"], pcbnew, board)
+        )
         caplog.set_level(logging.INFO, logger=fabrication.logger.name)
 
         actionable = fabrication.fill_zone_regions()
@@ -636,9 +650,7 @@ def test_native_completed_empty_teardrop_is_logged_after_real_fabrication_fill(
             "Synthetic ordinary pour"
         ]
         before = _native_zone_reporting_state(board)
-        raw = modules["copper_zones"].collect_empty_copper_zones(
-            board, pcbnew.IsCopperLayer, refill_performed=True
-        )
+        raw = _collect(modules, board, pcbnew.IsCopperLayer, refill_performed=True)
         assert len(raw) == 2
         generated = next(region for region in raw if region.is_teardrop is True)
         ordinary = next(region for region in raw if region.is_teardrop is False)
@@ -676,10 +688,19 @@ def test_native_empty_teardrop_reporting_reads_changed_flags_without_refilling(
     pcbnew = native_bindings.pcbnew
     board = _native_empty_zones(pcbnew, tmp_path)
     with load_siblings(
-        "_empty_zone_state_native", ("fabrication", "copper_zones"), {}
+        "_empty_zone_state_native",
+        (
+            "fabrication",
+            "copper_zones",
+            "kicad_backend.swig",
+            "kicad_backend.swig.zones",
+        ),
+        {},
     ) as modules:
         parent = SimpleNamespace(settings={"gerber": {"fill_zones": True}})
-        fabrication = modules["fabrication"].Fabrication(parent, board)
+        fabrication = modules["fabrication"].Fabrication(
+            parent, editor_backend(modules["kicad_backend.swig"], pcbnew, board)
+        )
         fabrication.fill_zone_regions()
         generated = next(zone for zone in board.Zones() if zone.IsTeardropArea())
         assert generated.GetFilledPolysList(pcbnew.F_Cu).Area() == 0
@@ -712,7 +733,9 @@ def test_native_empty_teardrop_reporting_reads_changed_flags_without_refilling(
             )
             == expected_boundary
         )
-        reopened_fabrication = modules["fabrication"].Fabrication(parent, reopened)
+        reopened_fabrication = modules["fabrication"].Fabrication(
+            parent, editor_backend(modules["kicad_backend.swig"], pcbnew, reopened)
+        )
         # Loading may reset native readiness flags. Exercise an enabled native
         # refill before classifying the persisted zero-copper result again.
         assert [

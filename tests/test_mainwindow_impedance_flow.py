@@ -322,9 +322,9 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
     observed: list[str] = []
 
     def fill_zones() -> list[EmptyCopperZone]:
-        """Generate prepares its retained fabrication board without an override."""
+        """Leave one zone without copper."""
         observed.append("fill")
-        return [EmptyCopperZone("ground", "GND", 0, "B.Cu", ())]
+        return [EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())]
 
     def preflight(_layer_count: Any) -> object:
         assert observed == ["fill"]

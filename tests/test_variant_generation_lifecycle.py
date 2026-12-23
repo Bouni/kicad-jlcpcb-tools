@@ -102,7 +102,7 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
         "description": "10kΩ ±1%",
     }
     window.store = store
-    exporter = modules.fabrication.Fabrication(window, board)
+    exporter = modules.fabrication.Fabrication(window, session.board_session.backend)
     window.fabrication = exporter
     exporter.variant_name = "A"
     paths = {key: Path(value) for key, value in exporter.get_artifact_paths().items()}
@@ -118,7 +118,6 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
             name,
             corrections,
             session.validate_generation,
-            session.board_session.backend.board_view,
         )
 
     def end() -> None:
@@ -514,7 +513,7 @@ def test_cancel_at_review_writes_nothing_and_releases_publication(
     pane = review_pane(generation.wx.ID_CANCEL)
     monkeypatch.setattr(generation.module, "GenerationReviewDialog", pane)
     generation.exporter.fill_zone_regions = lambda: [
-        EmptyCopperZone("ground", "GND", 0, "B.Cu", ())
+        EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())
     ]
 
     generation.run()
@@ -538,7 +537,7 @@ def test_generate_anyway_publishes_what_a_clean_board_publishes(
     pane = review_pane(generation.wx.ID_OK)
     monkeypatch.setattr(generation.module, "GenerationReviewDialog", pane)
     generation.exporter.fill_zone_regions = lambda: [
-        EmptyCopperZone("ground", "GND", 0, "B.Cu", ())
+        EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())
     ]
     generation.hooks.clear()
 
@@ -598,7 +597,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     """Only a reviewed output clone can accompany the variant's real ZIP and CSVs."""
     plan = _reviewed_plan(generation.module)
     report_board = SimpleNamespace(
-        filename=generation.exporter.board.GetFileName(), variant="A"
+        filename=generation.exporter.backend.info().file_name, variant="A"
     )
     report_board.GetFileName = lambda: report_board.filename
     report_board.GetCurrentVariant = lambda: report_board.variant
