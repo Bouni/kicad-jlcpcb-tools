@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
 import logging
@@ -21,6 +21,19 @@ _LEGACY_SOURCES: Sequence[tuple[str, str]] = (
     (CORRECTIONS_LEGACY_NAME, "corrections"),
     (MAPPINGS_LEGACY_NAME, "part preferences"),
 )
+
+# What each legacy file is for. A copy of global.db under a legacy name holds more.
+_LEGACY_TABLES: Mapping[str, tuple[str, ...]] = {
+    CORRECTIONS_LEGACY_NAME: (
+        "correction",
+        "lcsc_correction",
+        "correction_migrations",
+        "correction_migration_state",
+    ),
+    MAPPINGS_LEGACY_NAME: ("mapping",),
+}
+# The ones that hold the user's rules, not the plugin's bookkeeping.
+_RULE_TABLES = ("correction", "lcsc_correction", "mapping")
 
 
 @dataclass(frozen=True)
@@ -66,8 +79,10 @@ def migrate_legacy_global_databases(
     Migration is independent per legacy file. A failure leaves that file in place
     for the next startup while other files may still migrate successfully. Each
     successful import records the legacy filename in global.db so a later
-    reappearance of that file never overwrites already-migrated tables. Legacy
-    files are retained so an older install or a rollback can still read them.
+    reappearance of that file never overwrites already-migrated tables. Nor does
+    a first import replace rules: an older version opened on this folder creates
+    legacy files next to a global.db already in use. Legacy files are retained so
+    an older install or a rollback can still read them.
     """
     log = logger if logger is not None else logging.getLogger(__name__)
     destination = Path(global_db_path(datadir))
@@ -183,13 +198,33 @@ def _ensure_legacy_import_table(con: sqlite3.Connection) -> None:
     )
 
 
+def _holds_rules(con: sqlite3.Connection, filename: str) -> bool:
+    """Return True when global.db has rules of the kind this legacy file is for."""
+    present = {
+        name
+        for (name,) in con.execute(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table'"
+        )
+    }
+    return any(
+        con.execute(f"SELECT 1 FROM main.{_quote_ident(table)} LIMIT 1").fetchone()
+        for table in _LEGACY_TABLES[filename]
+        if table in _RULE_TABLES and table in present
+    )
+
+
 def _copy_legacy_database(
     source: Path,
     destination: Path,
     filename: str,
     log: logging.Logger,
 ) -> None:
-    """Copy source tables into destination and record the import atomically."""
+    """Copy source tables into destination and record the import atomically.
+
+    When destination already holds rules of that kind, the source is recorded
+    without being read. Its rules are not merged: they can include default
+    corrections that the older version downloaded and the user has deleted here.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(str(destination))) as dest:
         dest.execute("BEGIN IMMEDIATE")
@@ -203,19 +238,31 @@ def _copy_legacy_database(
             if already:
                 dest.commit()
                 return
-            dest.execute(f"ATTACH DATABASE {_sql_literal(str(source))} AS legacy")
-            tables = dest.execute(
-                "SELECT name, sql FROM legacy.sqlite_master "
-                "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
-                "ORDER BY name"
-            ).fetchall()
-            if not tables:
-                log.info(
-                    "Legacy database %s has no user tables; recording the import "
-                    "in %s without copying tables.",
+            tables = []
+            if _holds_rules(dest, filename):
+                log.warning(
+                    "Not importing legacy database %s: %s already holds rules of "
+                    "that kind.",
                     source,
                     destination,
                 )
+            else:
+                dest.execute(f"ATTACH DATABASE {_sql_literal(str(source))} AS legacy")
+                tables = [
+                    (name, create_sql)
+                    for name, create_sql in dest.execute(
+                        "SELECT name, sql FROM legacy.sqlite_master "
+                        "WHERE type = 'table' ORDER BY name"
+                    )
+                    if name in _LEGACY_TABLES[filename]
+                ]
+                if not tables:
+                    log.info(
+                        "Legacy database %s has no user tables; recording the "
+                        "import in %s without copying tables.",
+                        source,
+                        destination,
+                    )
             for name, create_sql in tables:
                 if not create_sql:
                     raise sqlite3.DatabaseError(
