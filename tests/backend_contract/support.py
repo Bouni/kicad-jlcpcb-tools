@@ -109,6 +109,31 @@ def uuid_owner(parts: Sequence[Part], index: int) -> int:
     return next(i for i, part in enumerate(parts) if part.reference == reference)
 
 
+@dataclass(frozen=True)
+class ZoneSpec:
+    """A copper zone with no net, whose outline is one square (mm).
+
+    KiCad drops copper narrower than a zone's minimum width, so a refill
+    leaves a small enough zone empty.
+    """
+
+    name: str
+    at: tuple[float, float]
+    size: float
+    layers: tuple[str, ...] = ("F.Cu",)
+
+    @property
+    def outline(self) -> tuple[tuple[int, int], ...]:
+        """Return the corners in the order they are drawn (nm)."""
+        x, y = self.at
+        far_x, far_y = x + self.size, y + self.size
+        corners = ((x, y), (far_x, y), (far_x, far_y), (x, far_y))
+        return tuple((round(cx * MM), round(cy * MM)) for cx, cy in corners)
+
+
+ZONE_MIN_WIDTH = 0.25  # mm; a narrower zone holds no copper
+
+
 @dataclass
 class Board:
     """A backend holding the described parts, and how to close its board.
@@ -118,7 +143,9 @@ class Board:
     it back fails too. ``delete(key)`` deletes the footprint with that key,
     and ``move_first(key)`` puts it first on the board, as KiCad's
     ``BOARD.Add`` adds a footprint. ``set_aux_origin(x, y)`` moves the drill
-    and place file origin (nm).
+    and place file origin (nm). ``set_layers(count, names)`` gives the board
+    that many copper layers and names layers, by KiCad's names. ``add_zone``
+    adds a zone that has not been filled.
 
     The rest says what the backend's KiCad holds: the fields every footprint
     has, in order, whether a footprint has a DNP flag, whether it keeps two
@@ -135,6 +162,8 @@ class Board:
     delete: Callable[[str], None]
     move_first: Callable[[str], None]
     set_aux_origin: Callable[[int, int], None]
+    set_layers: Callable[[int, dict[str, str]], None]
+    add_zone: Callable[[ZoneSpec], None]
     holds_variants: bool = True
     builtin_fields: tuple[str, ...] = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp: bool = True
@@ -237,4 +266,32 @@ def fake_board(
     def set_aux_origin(x: int, y: int) -> None:
         backend.aux_origin_nm = (x, y)
 
-    return Board(backend, close, fail_writes, delete, move_first, set_aux_origin)
+    def set_layers(copper_count: int, names: dict[str, str]) -> None:
+        backend.board_layers = fake.board_layers(copper_count, names)
+
+    def add_zone(spec: ZoneSpec) -> None:
+        names = {layer.name: layer for layer in backend.board_layers.enabled}
+        zone = modules.records.EmptyZone(
+            uuid=f"zone-{spec.name}",
+            name=spec.name,
+            net="",
+            empty_layers=tuple(names[layer] for layer in spec.layers),
+            contours_nm=(spec.outline,),
+            is_teardrop=False,
+            is_filled=False,
+            needs_refill=False,
+        )
+        backend.zones += (zone,)
+        if spec.size < ZONE_MIN_WIDTH:
+            backend.unfillable.add(zone.uuid)
+
+    return Board(
+        backend,
+        close,
+        fail_writes,
+        delete,
+        move_first,
+        set_aux_origin,
+        set_layers,
+        add_zone,
+    )

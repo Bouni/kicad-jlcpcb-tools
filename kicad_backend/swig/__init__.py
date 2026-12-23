@@ -9,12 +9,22 @@ import logging
 from typing import Any, Optional
 
 from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread, Unsupported
-from ..records import BoardInfo, BoardSnapshot, Capabilities, ComponentEdit
+from ..records import (
+    BoardInfo,
+    BoardLayers,
+    BoardSnapshot,
+    Capabilities,
+    ComponentEdit,
+    EmptyZone,
+    GerberJob,
+)
 from .board_view import SwigBoardView
 from .dialects import select
-from .read import board_identity, read_info, read_snapshot, unguarded
+from .fab import export_drill, export_gerbers
+from .read import board_identity, read_info, read_layers, read_snapshot, unguarded
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
+from .zones import read_empty_zones, refill_zones
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +97,30 @@ class SwigBackend:
         if not self._dialect.holds_variants:
             raise Unsupported(f"KiCad {self._dialect.major} has no design variants")
         return SwigBoardView(self._board, self._pcbnew, variant, guard or unguarded)
+
+    def layers(self) -> BoardLayers:
+        """Read which layers the open board has and what it calls them."""
+        return read_layers(self._board())
+
+    def export_gerbers(self, directory: str, job: GerberJob) -> None:
+        """Plot layers of the open board as it is, without a copy of it."""
+        export_gerbers(self._board(), self._pcbnew, directory, job)
+
+    def export_drill(self, directory: str) -> None:
+        """Write the open board's drill files and their maps."""
+        export_drill(self._board(), self._pcbnew, directory)
+
+    def refill_zones(self) -> None:
+        """Fill the open board's zones, once the lock admits the board."""
+        with self.lock.watch():
+            self.lock.check()
+            board = self._board()
+            self.lock.admit(board_identity(board))
+        refill_zones(board, self._pcbnew)
+
+    def empty_zones(self) -> tuple[EmptyZone, ...]:
+        """Find the open board's zones that have a copper layer without copper."""
+        return read_empty_zones(self._board(), self._pcbnew)
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""

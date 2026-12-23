@@ -11,7 +11,9 @@ from typing import Any, Optional
 import weakref
 
 from .. import BOARD_REPLACED, BackendError, BoardChanged
-from .read import board_identity, unguarded
+from ..records import BoardLayers, GerberJob
+from .fab import export_drill, export_gerbers
+from .read import board_identity, read_layers, unguarded
 
 
 def _digest(content: str) -> str:
@@ -131,8 +133,8 @@ class SwigBoardView:
     """The open board as it was when the view was made, showing one design variant.
 
     The copy borrows the open board's project, which KiCad frees with that
-    board. So the two checks refuse once the editor has another board or none,
-    and so does making the view.
+    board. So plotting and the two checks refuse once the editor has another
+    board or none, and so does making the view.
 
     ``guard`` runs before every read of the open board and after the last.
     """
@@ -178,6 +180,20 @@ class SwigBoardView:
         clone, self._clone = self._clone, None
         if clone is not None:
             _release(clone)
+
+    def layers(self) -> BoardLayers:
+        """Read which layers the copy has, which are the open board's."""
+        return read_layers(self.board)
+
+    def export_gerbers(self, directory: str, job: GerberJob) -> None:
+        """Plot layers of the copy, with the variant's text and parts."""
+        self._source()
+        export_gerbers(self.board, self._pcbnew, directory, job)
+
+    def export_drill(self, directory: str) -> None:
+        """Write the copy's drill files and their maps."""
+        self._source()
+        export_drill(self.board, self._pcbnew, directory)
 
     def _source(self, guard: Callable[[], None] = unguarded) -> Any:
         """Return the board the view copied; raise BoardChanged if it is not open."""
