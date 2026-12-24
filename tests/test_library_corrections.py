@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import FrozenInstanceError
+import os
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -262,13 +263,75 @@ def test_a_finished_transfer_stays_finished_when_the_folder_moves(
     assert correction_values(moved) == expected
     recorded = dict(migration_rows(moved))
     assert moved._legacy_migration_key(moved.rotationsdb_file) in recorded
-    assert library._legacy_migration_key(library.rotationsdb_file) not in recorded
+    # Someone who moves the folder back must not get the rules back either.
+    assert library._legacy_migration_key(library.rotationsdb_file) in recorded
     assert moved.unfinished_correction_transfers() == ()
 
     monkeypatch.setattr(
         moved, "_correction_transaction", lambda *_, **__: pytest.fail("wrote again")
     )
     assert moved.migrate_corrections() == ()
+
+
+@pytest.mark.parametrize("scope", ["local", "unreadable"])
+def test_the_first_board_need_not_use_the_global_corrections(
+    modules: SimpleNamespace, library: Any, scope: str
+) -> None:
+    """An older version can be the next to open them, and reads only its own key."""
+    seed_legacy(library.rotationsdb_file, [("deleted", 90)])
+    assert library.migrate_corrections() == ()
+    moved = moved_library(library)
+    if scope == "local":
+        moved.create_correction_table(moved.localcorrectionsdb_file)
+    else:
+        Path(moved.localcorrectionsdb_file).write_bytes(b"not a database" * 100)
+    # What an earlier look at another state of the project found does not count.
+    moved.correction_scope_issues = (
+        modules.library.CorrectionIssue("correction scope", None, "unreadable"),
+    )
+
+    moved.initialize_correction_database()
+
+    assert bool(moved.correction_scope_issues) is (scope == "unreadable")
+    assert moved.correctionsdb_file != moved.globalcorrectionsdb_file
+    key = moved._legacy_migration_key(moved.rotationsdb_file)
+    assert key in dict(migration_rows(moved))
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_board_with_its_own_corrections_opens_without_global_ones(
+    library: Any, caplog: pytest.LogCaptureFixture, damaged: bool
+) -> None:
+    """A missing global database is nothing to report, and a damaged one no obstacle."""
+    library.create_correction_table(library.localcorrectionsdb_file)
+    target = Path(library.globalcorrectionsdb_file)
+    target.unlink()
+    if damaged:
+        target.write_bytes(b"not a database" * 100)
+
+    library.initialize_correction_database()
+
+    assert library.correctionsdb_file == library.localcorrectionsdb_file
+    assert library.correction_scope_issues == ()
+    assert target.exists() is damaged
+    assert ("not a database" in caplog.text) is damaged
+    assert bool(caplog.records) is damaged
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_a_finished_transfer_stays_finished_when_the_old_folder_is_a_link(
+    library: Any,
+) -> None:
+    """The old path leads to the new one then, but the record still has the old."""
+    seed_legacy(library.rotationsdb_file, [("deleted", 90)])
+    assert library.migrate_corrections() == ()
+    execute(library.correctionsdb_file, "DELETE FROM correction")
+
+    moved = moved_library(library)
+    Path(library.datadir).symlink_to(moved.datadir)
+
+    assert moved.migrate_corrections() == ()
+    assert correction_values(moved) == []
 
 
 def test_an_unfinished_transfer_finishes_after_the_folder_moved(library: Any) -> None:
@@ -283,8 +346,9 @@ def test_an_unfinished_transfer_finishes_after_the_folder_moved(library: Any) ->
     assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
 
 
+@pytest.mark.parametrize("before", ["finished", "unfinished", "not examined"])
 def test_the_first_defaults_still_arrive_after_the_folder_moved(
-    modules: SimpleNamespace, library: Any
+    modules: SimpleNamespace, library: Any, before: str
 ) -> None:
     """They wait for the archives that were there at the first start."""
     seed_legacy(library.rotationsdb_file, [("custom", 90)])
@@ -299,12 +363,16 @@ def test_the_first_defaults_still_arrive_after_the_folder_moved(
             ),
         ),
     )
-    assert library.migrate_corrections() == ()
+    if before == "finished":
+        assert library.migrate_corrections() == ()
+    elif before == "unfinished":
+        install_abort_trigger(library.correctionsdb_file, pattern="custom")
+        assert library.migrate_corrections()
+        execute(library.correctionsdb_file, "DROP TRIGGER fail_write")
 
     moved = moved_library(library)
     assert moved.migrate_corrections() == ()
-    old_key = library._legacy_migration_key(library.rotationsdb_file)
-    assert old_key not in dict(migration_rows(moved))
+    assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
     target = moved.globalcorrectionsdb_file
     with closing(sqlite3.connect(target)) as connection:
         assert moved._initial_seed_is_eligible(connection, target)
@@ -354,12 +422,11 @@ def test_records_that_cannot_follow_only_warn(
     seed_legacy(library.rotationsdb_file, [("kept", 180), ("deleted", 90)])
     assert library.migrate_corrections() == ()
     execute(library.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'")
-    for table in ("correction_migrations", "correction_migration_state"):
-        execute(
-            library.correctionsdb_file,
-            f"CREATE TRIGGER deny_{table} BEFORE UPDATE ON {table} "
-            "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END",
-        )
+    execute(
+        library.correctionsdb_file,
+        "CREATE TRIGGER deny BEFORE INSERT ON correction_migrations "
+        "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END",
+    )
 
     moved = moved_library(library)
     assert moved.migrate_corrections() == ()
@@ -371,11 +438,14 @@ def test_records_that_cannot_follow_only_warn(
 
 
 @pytest.mark.parametrize("folder", ["/old/jlcpcb/", "C:\\old\\jlcpcb\\"])
-@pytest.mark.parametrize("waiting", ["here", "there", "nowhere"])
+@pytest.mark.parametrize("waiting", ["here", "there", "nowhere", "here and there"])
 def test_records_of_both_folders_become_one(
     library: Any, folder: str, waiting: str
 ) -> None:
-    """An archive that was finished in either folder is finished."""
+    """An archive that was finished in either folder is finished.
+
+    One that waits in both still has its rules to give, once.
+    """
     seed_legacy(library.rotationsdb_file, [("deleted", 90)])
     keys = {
         "here": library._legacy_migration_key(library.rotationsdb_file),
@@ -384,7 +454,7 @@ def test_records_of_both_folders_become_one(
     for place, key in keys.items():
         table, values = (
             ("correction_migration_state", "(?, 'source', 'pending', 'wait')")
-            if place == waiting
+            if place in waiting.split()
             else ("correction_migrations", "(?, 'source')")
         )
         execute(
@@ -395,10 +465,11 @@ def test_records_of_both_folders_become_one(
 
     assert library.migrate_corrections() == ()
 
-    assert correction_values(library) == []
+    expected = [("deleted", 90, (0.0, 0.0))] if waiting == "here and there" else []
+    assert correction_values(library) == expected
     recorded = dict(migration_rows(library))
     assert keys["here"] in recorded
-    assert keys["there"] not in recorded
+    assert library.unfinished_correction_transfers() == ()
 
 
 @pytest.mark.parametrize("name", ["rotations.db", "another name.db"])

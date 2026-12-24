@@ -98,7 +98,7 @@ def fail_rename(
     real, refused = os.rename, []
 
     def rename(old: Any, new: Any) -> None:
-        if Path(old) == source and Path(new).parent != source.parent:
+        if Path(old) == source and source.parent not in Path(new).parents:
             refused.append(Path(new))
             raise error
         real(old, new)
@@ -140,6 +140,22 @@ def test_a_checkout_keeps_its_data_beside_its_code(tmp_path: Path) -> None:
     assert data.settings == install.plugin
     assert data.databases == install.plugin / "jlcpcb"
     assert contents(install.plugin) == before
+
+
+@pytest.mark.parametrize("name", [INSTALLED, "kicad-jlcpcb-tools"])
+def test_settings_without_databases_name_no_folder(tmp_path: Path, name: str) -> None:
+    """There may be none yet, or the user chose another folder and deleted these."""
+    install = Install(tmp_path, name).used()
+    shutil.rmtree(install.plugin / "jlcpcb")
+    before = contents(install.plugin)
+
+    install.data().move()
+
+    assert not install.data().waiting
+    assert contents(install.plugin) == {
+        **before,
+        **{file: b"" for file in contents(install.plugin) if file.endswith(".lock")},
+    }
 
 
 def test_without_a_settings_folder_the_data_stays(tmp_path: Path) -> None:
@@ -202,6 +218,42 @@ def test_an_older_version_still_finds_the_databases(tmp_path: Path) -> None:
     assert left == original
 
 
+@pytest.mark.parametrize("step", ["read_settings_file", "write_settings_document"])
+def test_the_next_start_tells_an_older_version_if_this_one_cannot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+) -> None:
+    """The old settings file can be locked just when the databases have moved."""
+    install = Install(tmp_path).used()
+    real, denied = getattr(user_data_module, step), []
+
+    def deny(folder: Any, *settings: Any) -> Any:
+        if install.plugin in (Path(folder), Path(folder).parent):
+            if not (install.plugin / "jlcpcb").exists():
+                denied.append(folder)
+                raise PermissionError(errno.EACCES, "locked")
+        return real(folder, *settings)
+
+    data = install.data()
+    with monkeypatch.context() as patch:
+        patch.setattr(user_data_module, step, deny)
+        data.move()
+        assert data.waiting
+    assert denied
+    assert "locked" in caplog.text
+    assert data.databases == install.home / "jlcpcb"
+
+    reopened = install.data()
+    assert reopened.waiting
+    reopened.move()
+
+    left = read_json(install.plugin / "settings.json")
+    assert left["library"]["data_path"] == str(install.home / "jlcpcb")
+    assert not install.data().waiting
+
+
 def test_a_database_directory_the_user_chose_stays_theirs(tmp_path: Path) -> None:
     """The move is about the plugin's own folder only."""
     chosen = str(tmp_path / "my databases")
@@ -233,19 +285,11 @@ def test_the_plugins_own_folder_as_a_choice_becomes_the_default(
     assert read_json(install.home / "settings.json")["library"]["data_path"] == ""
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
 def test_moving_to_another_drive_copies_first(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Documents and KiCad's settings can be on different drives.
-
-    An earlier attempt that was cut off can have left half a copy.
-    """
+    """Documents and KiCad's settings can be on different drives."""
     install = Install(tmp_path).used()
-    if interrupted:
-        for half in (install.home / "jlcpcb.partial", install.plugin / "jlcpcb.moved"):
-            half.mkdir(parents=True)
-            (half / "left over").write_bytes(b"half")
     databases = contents(install.plugin / "jlcpcb")
     refused = fail_rename(
         monkeypatch, install.plugin / "jlcpcb", OSError(errno.EXDEV, "other drive")
@@ -260,7 +304,61 @@ def test_moving_to_another_drive_copies_first(
         "default_settings.json",
         "settings.json",
     ]
-    assert not (install.home / "jlcpcb.partial").exists()
+    assert [path.name for path in install.home.glob("jlcpcb*")] == ["jlcpcb"]
+
+
+def test_a_copy_that_was_cut_off_is_cleared_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad can be killed while gigabytes are copied, with no time to clean up."""
+    install = Install(tmp_path).used()
+    databases = contents(install.plugin / "jlcpcb")
+    fail_rename(
+        monkeypatch, install.plugin / "jlcpcb", OSError(errno.EXDEV, "other drive")
+    )
+    data = install.data()
+    with monkeypatch.context() as patch:
+        patch.setattr(user_data_module.shutil, "rmtree", MagicMock())
+        patch.setattr(
+            user_data_module.shutil,
+            "copytree",
+            MagicMock(side_effect=KeyboardInterrupt),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            data.move()
+    assert list(install.home.glob("jlcpcb*"))
+
+    data.move()
+
+    assert contents(data.databases) == databases
+    assert [path.name for path in install.home.glob("jlcpcb*")] == ["jlcpcb"]
+
+
+@pytest.mark.parametrize("folder", ["home", "plugin"])
+@pytest.mark.parametrize("name", ["jlcpcb.partial", "jlcpcb.moved", "like ours"])
+def test_moving_to_another_drive_deletes_only_its_own_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, name: str
+) -> None:
+    """The user's "Database directory" can be in either folder, by any name."""
+    if name == "like ours":
+        name = user_data_module._COPY_PREFIX + "mine"
+    chosen = getattr(Install(tmp_path / "names"), folder).relative_to(
+        tmp_path / "names"
+    )
+    chosen = tmp_path / chosen / name
+    install = Install(tmp_path).used(data_path=str(chosen))
+    chosen.mkdir(parents=True)
+    (chosen / "global.db").write_bytes(b"the user's")
+    fail_rename(
+        monkeypatch, install.plugin / "jlcpcb", OSError(errno.EXDEV, "other drive")
+    )
+
+    data = install.data()
+    data.move()
+
+    assert data.databases == install.home / "jlcpcb"
+    assert data.databases.is_dir()
+    assert contents(chosen) == {"global.db": b"the user's"}
 
 
 def test_a_copy_that_fails_leaves_the_databases_in_use(
@@ -274,8 +372,8 @@ def test_a_copy_that_fails_leaves_the_databases_in_use(
     )
     copytree = shutil.copytree
 
-    def full(source: Path, target: Path) -> None:
-        copytree(source, target)
+    def full(source: Path, target: Path, **options: Any) -> None:
+        copytree(source, target, **options)
         (target / "global.db").unlink()
         raise OSError(errno.ENOSPC, "No space left on device")
 
@@ -287,7 +385,7 @@ def test_a_copy_that_fails_leaves_the_databases_in_use(
     assert "No space left on device" in caplog.text
     assert data.databases == install.plugin / "jlcpcb"
     assert contents(data.databases) == databases
-    assert not (install.home / "jlcpcb.partial").exists()
+    assert not list(install.home.glob("jlcpcb*"))
     assert (
         read_json(install.plugin / "settings.json")["library"]["data_path"]
         == shipped_defaults()["library"]["data_path"]
@@ -315,6 +413,114 @@ def test_a_linked_folder_still_leads_to_the_databases(tmp_path: Path) -> None:
     assert not link.is_symlink()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("other_drive", [False, True])
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_linked_file_stays_the_users_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_drive: bool, relative: bool
+) -> None:
+    """A copy in its place would no longer be the file the user shares or backs up."""
+    install = Install(tmp_path).used()
+    source = install.plugin / "jlcpcb"
+    shared = tmp_path / "shared" / "mine.db"
+    shared.parent.mkdir()
+    (source / "global.db").rename(shared)
+    (source / "global.db").symlink_to(
+        os.path.relpath(shared, source) if relative else shared
+    )
+    (source / "inside.db").symlink_to("current-parts-fts5.db")
+    (source / "full.db").symlink_to(source / "current-parts-fts5.db")
+    (source / "loop.db").symlink_to("loop.db")
+    (source / "gone.db").symlink_to(tmp_path / "gone.db")
+    databases = contents(source)
+    if other_drive:
+        fail_rename(monkeypatch, source, OSError(errno.EXDEV, "other drive"))
+
+    data = install.data()
+    data.move()
+
+    assert data.databases == install.home / "jlcpcb"
+    assert contents(data.databases) == databases
+    assert (data.databases / "global.db").resolve() == shared.resolve()
+    assert os.readlink(data.databases / "inside.db") == "current-parts-fts5.db"
+    assert os.readlink(data.databases / "gone.db") == str(tmp_path / "gone.db")
+    assert not source.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_a_linked_file_is_found_from_a_linked_documents_folder(tmp_path: Path) -> None:
+    """The way up from the plugin's folder differs from the one its path shows."""
+    (tmp_path / "other" / "drive").mkdir(parents=True)
+    (tmp_path / "Documents").symlink_to(tmp_path / "other" / "drive")
+    install = Install(tmp_path / "Documents").used()
+    source = install.plugin / "jlcpcb"
+    (source / "full.db").symlink_to((source / "global.db").resolve())
+    databases = contents(source)
+
+    install.data().move()
+
+    assert contents(install.home / "jlcpcb") == databases
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_link_that_cannot_be_made_again_is_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    relative: bool,
+) -> None:
+    """Windows lets only some accounts make links, but every account follow them.
+
+    One with a full path works in the new place as it is.
+    """
+    install = Install(tmp_path).used()
+    source = install.plugin / "jlcpcb"
+    shared = (source / "global.db").rename(tmp_path / "shared.db")
+    (source / "global.db").symlink_to(
+        os.path.relpath(shared, source) if relative else shared
+    )
+    before = contents(source)
+    monkeypatch.setattr(
+        user_data_module.os, "symlink", MagicMock(side_effect=OSError("no privilege"))
+    )
+
+    data = install.data()
+    data.move()
+
+    assert ("no privilege" in caplog.text) is relative
+    assert data.databases == (source if relative else install.home / "jlcpcb")
+    assert contents(data.databases) == before
+    assert (data.databases / "global.db").is_symlink()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_a_link_that_cannot_be_copied_costs_no_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each start would otherwise copy gigabytes, only to delete them again."""
+    install = Install(tmp_path).used()
+    source = install.plugin / "jlcpcb"
+    shared = (source / "global.db").rename(tmp_path / "shared.db")
+    (source / "global.db").symlink_to(shared)
+    before = contents(source)
+    fail_rename(monkeypatch, source, OSError(errno.EXDEV, "other drive"))
+    monkeypatch.setattr(
+        user_data_module.os, "symlink", MagicMock(side_effect=OSError("no privilege"))
+    )
+    copytree = MagicMock()
+    monkeypatch.setattr(user_data_module.shutil, "copytree", copytree)
+
+    data = install.data()
+    data.move()
+
+    copytree.assert_not_called()
+    assert "no privilege" in caplog.text
+    assert data.databases == source
+    assert contents(source) == before
+    assert not list(install.home.glob("jlcpcb*"))
+
+
 def test_a_copy_whose_original_cannot_go_is_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -330,7 +536,7 @@ def test_a_copy_whose_original_cannot_go_is_dropped(
 
     def rename(old: Any, new: Any) -> None:
         if Path(old) == source:
-            if Path(new).parent == source.parent:
+            if source.parent in Path(new).parents:
                 raise PermissionError(errno.EACCES, "in use")
             raise OSError(errno.EXDEV, "other drive")
         real(old, new)
@@ -344,6 +550,7 @@ def test_a_copy_whose_original_cannot_go_is_dropped(
     assert data.databases == source
     assert contents(source) == databases
     assert [path.name for path in install.home.glob("jlcpcb*")] == []
+    assert [path.name for path in install.plugin.glob("jlcpcb*")] == ["jlcpcb"]
 
     assert data.waiting
     data.move()
@@ -509,6 +716,53 @@ def test_the_window_moves_then_loads_and_saves_in_the_new_place(
     reopened = window_for(install, monkeypatch)
     reopened.load_settings()
     assert reopened.settings["hooks"]["pre_script"] == "/home/me/other.py"
+
+
+def test_a_window_saves_where_it_loaded_if_kicad_gives_its_folder_late(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old file would otherwise replace what the user has changed since."""
+    install = Install(tmp_path).used()
+    install.data().move()
+    newer = read_json(install.home / "settings.json")
+    newer["hooks"]["pre_script"] = "/home/me/newer.py"
+    write_json(install.home / "settings.json", newer)
+
+    window = window_for(install, monkeypatch)
+    monkeypatch.setattr(window.session.backend, "settings_dir", lambda: "")
+    window.load_settings()
+    monkeypatch.setattr(
+        window.session.backend, "settings_dir", lambda: str(install.kicad)
+    )
+    window.settings["general"]["lcsc_priority"] = "changed"
+    window.save_settings()
+
+    assert read_json(install.home / "settings.json") == newer
+    left = read_json(install.plugin / "settings.json")
+    assert left["general"]["lcsc_priority"] == "changed"
+    assert window.user_data.databases == install.plugin / "jlcpcb"
+
+
+def test_a_window_saves_where_it_loaded_if_another_moves_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That one's user can have changed the settings in the new place since."""
+    install = Install(tmp_path).used()
+    window = window_for(install, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", MagicMock(side_effect=PermissionError))
+        window.load_settings()
+    install.data().move()
+    newer = read_json(install.home / "settings.json")
+    newer["hooks"]["pre_script"] = "/home/me/newer.py"
+    write_json(install.home / "settings.json", newer)
+
+    window.settings["general"]["lcsc_priority"] = "changed"
+    window.save_settings()
+
+    assert read_json(install.home / "settings.json") == newer
+    left = read_json(install.plugin / "settings.json")
+    assert left["general"]["lcsc_priority"] == "changed"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")

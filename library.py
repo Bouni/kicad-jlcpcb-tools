@@ -382,6 +382,13 @@ class Library:
 
     def initialize_correction_database(self) -> None:
         """Resolve the project's scope before initializing any correction tables."""
+        self.correction_scope_issues = ()
+        try:
+            # Whatever this project uses: an older version can be the next to open
+            # the global database, and only finds a record by the current path.
+            self._follow_moved_archives()
+        except (sqlite3.Error, OSError, CorrectionDataError) as error:
+            self.logger.warning("Correction records are outdated: %s", error)
         try:
             use_global = self.uses_global_correction_database()
         except CorrectionDataError as error:
@@ -392,7 +399,6 @@ class Library:
             self.logger.warning("Correction scope is unavailable: %s", error)
             return
 
-        self.correction_scope_issues = ()
         if not use_global:
             self.correctionsdb_file = self.localcorrectionsdb_file
             return
@@ -2010,51 +2016,53 @@ class Library:
         They hold full paths, and the archives are always beside the global
         database. By its old path, a finished transfer would run again and bring
         back rules the user has deleted, and an unfinished one could not finish.
+        A finished one stays recorded by its old path too, in case the user moves
+        the folder back.
         """
         target = self.globalcorrectionsdb_file
+        if not Path(target).exists():
+            return
         archives = {
             Path(path).name: (key, path)
             for key, (path, _) in self._legacy_archives().items()
             if Path(path).exists()
         }
 
-        def here(path: str) -> Optional[tuple[str, str]]:  # noqa: UP045
-            """Return the archive's key and path in this folder, if it moved here."""
-            archive = archives.get(PureWindowsPath(path).name)
-            key = self._legacy_migration_key(path)
+        def here(key: object) -> Optional[tuple[str, str]]:  # noqa: UP045
+            """Return the archive's key and path in this folder, if it moved here.
+
+            The old path may lead here by now, through a link. So compare the
+            keys as they are stored, which is how a transfer looks for them.
+            """
+            record = _LEGACY_KEY.fullmatch(key) if isinstance(key, str) else None
+            archive = archives.get(PureWindowsPath(record[1]).name) if record else None
             return archive if archive and archive[0] != key else None
 
         with contextlib.closing(self._read_database(target)) as con:
             completed, states = self._correction_metadata(con)
-        moved = {}
-        for key in (*completed, *(key for key, _, _, _ in states)):
-            record = _LEGACY_KEY.fullmatch(key) if isinstance(key, str) else None
-            if record and (archive := here(record[1])):
-                moved[key] = archive
-        if not moved:
+        finished = {
+            archive
+            for key in completed
+            if (archive := here(key)) and archive[0] not in completed
+        }
+        unfinished = {key: archive for key, _, _, _ in states if (archive := here(key))}
+        if not finished and not unfinished:
             return
 
         with self._correction_transaction(target, create=True) as con:
-            for old_key, (key, path) in moved.items():
-                for table in ("correction_migrations", "correction_migration_state"):
-                    con.execute(
-                        f"UPDATE OR REPLACE {table} SET migration_key=?, source=? "  # noqa: S608
-                        "WHERE migration_key=?",
-                        (key, path, old_key),
-                    )
+            con.executemany(
+                "INSERT OR IGNORE INTO correction_migrations VALUES (?, ?)", finished
+            )
+            for old_key, (key, path) in unfinished.items():
+                con.execute(
+                    "UPDATE OR REPLACE correction_migration_state "
+                    "SET migration_key=?, source=? WHERE migration_key=?",
+                    (key, path, old_key),
+                )
             # Finished in one of the folders is finished.
             con.execute(
                 "DELETE FROM correction_migration_state WHERE migration_key IN "
                 "(SELECT migration_key FROM correction_migrations)"
-            )
-            sources = self._initial_seed_sources(self._correction_metadata(con)[1])
-            con.execute(
-                "UPDATE correction_migration_state SET message=? "
-                "WHERE migration_key=? AND status='seed-pending'",
-                (
-                    json.dumps([(here(path) or ("", path))[1] for path in sources]),
-                    _INITIAL_DEFAULTS_KEY,
-                ),
             )
 
     @staticmethod

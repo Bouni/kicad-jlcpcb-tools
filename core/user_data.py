@@ -15,13 +15,15 @@ Nothing here imports wx or pcbnew.
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 import errno
 import logging
 import os
 from pathlib import Path
 import shutil
-from typing import Any, Union
+import tempfile
+from typing import Any, Optional, Union
 
 from .file_lock import file_lock
 from .settings_defaults import SETTINGS_FILENAME, read_settings_file
@@ -31,6 +33,9 @@ PACKAGE_ID = "com.github.bouni.kicad-jlcpcb-tools"
 # KiCad names the folder it installs a package in after its identifier.
 _INSTALLED_FOLDER = PACKAGE_ID.replace(".", "_")
 _DATABASES = "jlcpcb"
+_COPY_PREFIX = _DATABASES + ".copy-"
+# Only a folder with this file in it is an unfinished copy, and can be deleted.
+_COPY_MARKER = ".unfinished-copy-of-jlcpcb-tools"
 _LOCK_TIMEOUT_SECONDS = 5.0
 
 logger = logging.getLogger(__name__)
@@ -75,11 +80,16 @@ class UserData:
 
     @property
     def waiting(self) -> bool:
-        """Whether some of the files are still in the plugin's folder."""
-        return any(
+        """Whether there is something left to do for ``move``."""
+        if any(
             self._folder_of(name) != self.home
             for name in (SETTINGS_FILENAME, _DATABASES)
-        )
+        ):
+            return True
+        try:
+            return self._outdated_old_settings() is not None
+        except OSError:
+            return True
 
     def _folder_of(self, name: str) -> Path:
         """Return the plugin's folder only for a file that has yet to move.
@@ -107,6 +117,7 @@ class UserData:
             ):
                 self._move_settings()
                 self._move_databases()
+                self._update_old_settings()
         except TimeoutError:
             raise
         except OSError as error:
@@ -138,40 +149,94 @@ class UserData:
                 os.symlink(source.resolve(), target, target_is_directory=True)
                 source.unlink()
             else:
+                self._free_links(source)
                 os.rename(source, target)
         except OSError as error:
             if error.errno != errno.EXDEV:
                 raise
             self._copy_databases(source, target)
 
-        # An older version reads the old settings file, and would otherwise
-        # start over with empty databases.
-        settings = read_settings_file(str(self.plugin / SETTINGS_FILENAME))
-        if settings is not None:
-            self._set_default_folder(settings, str(target))
-            write_settings_document(self.plugin, settings)
-
     @staticmethod
-    def _copy_databases(source: Path, target: Path) -> None:
-        """Move the databases to another drive, using the copy once it is whole."""
-        partial = target.with_name(_DATABASES + ".partial")
-        # An update does not spare this name, so KiCad clears what is left of it.
-        moved = source.with_name(_DATABASES + ".moved")
-        for leftover in (partial, moved):
-            shutil.rmtree(leftover, ignore_errors=True)
+    def _links_in(folder: Path) -> list[Path]:
+        """Return the links in a folder, at any depth."""
+        return [path for path in folder.rglob("*") if path.is_symlink()]
+
+    def _free_links(self, folder: Path) -> None:
+        """Make the links in a folder lead to the same files after it has moved.
+
+        That takes a full path to a file elsewhere, and a relative one to a file
+        that moves along. Where no link can be made, as for most users of
+        Windows, raise OSError and leave the old one: the folder cannot move.
+        """
+        inside = Path(os.path.realpath(folder))
+        for link in self._links_in(folder):
+            file = Path(os.path.realpath(link))
+            moves_along = inside in (file, *file.parents)
+            if os.path.isabs(os.readlink(link)) != moves_along:
+                continue
+            leads_to = str(file)
+            if moves_along:
+                leads_to = os.path.relpath(file, os.path.realpath(link.parent))
+            with tempfile.TemporaryDirectory(dir=link.parent) as made:
+                new = os.path.join(made, link.name)
+                os.symlink(leads_to, new, target_is_directory=file.is_dir())
+                os.replace(new, link)
+
+    def _copy_databases(self, source: Path, target: Path) -> None:
+        """Move the databases to another drive, using the copy once it is whole.
+
+        Any other folder here can be one the user chose for databases. So each
+        folder this makes has a new name, and only those are deleted.
+        """
+        for leftover in target.parent.glob(_COPY_PREFIX + "*"):
+            if (leftover / _COPY_MARKER).is_file():
+                shutil.rmtree(leftover, ignore_errors=True)
+        copying = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX, dir=target.parent))
+        copy = copying / _DATABASES
         try:
-            shutil.copytree(source, partial)
-            os.rename(partial, target)
+            (copying / _COPY_MARKER).touch()
+            for link in self._links_in(source)[:1]:
+                # If this is not allowed, find out before copying gigabytes.
+                os.symlink(os.readlink(link), copying / "link")
+            # A link stays one: the user shares or backs up the file it leads to.
+            shutil.copytree(source, copy, symlinks=True)
+            os.rename(copy, target)
             try:
-                os.rename(source, moved)
+                # An update does not spare this name, so KiCad clears what is left.
+                old = tempfile.mkdtemp(prefix=_DATABASES + ".old-", dir=source.parent)
+                try:
+                    os.rename(source, os.path.join(old, _DATABASES))
+                except OSError:
+                    os.rmdir(old)
+                    raise
             except OSError:
                 # Still open somewhere. Drop the copy, so that the next start retries.
-                os.rename(target, partial)
+                os.rename(target, copy)
                 raise
-        except OSError:
-            shutil.rmtree(partial, ignore_errors=True)
-            raise
-        shutil.rmtree(moved, ignore_errors=True)
+        finally:
+            shutil.rmtree(copying, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
+
+    def _update_old_settings(self) -> None:
+        """Tell an older version, which reads the old file, about the new folder."""
+        settings = self._outdated_old_settings()
+        if settings is not None:
+            write_settings_document(self.plugin, settings)
+
+    def _outdated_old_settings(self) -> Optional[dict[str, Any]]:
+        """Return what the old settings file should say, or None if it does.
+
+        An older version would otherwise start over with empty databases. If it
+        already has, those are in the plugin's folder and stay in its use.
+        """
+        target = self.home / _DATABASES
+        if os.path.lexists(self.plugin / _DATABASES) or not target.is_dir():
+            return None
+        settings = read_settings_file(str(self.plugin / SETTINGS_FILENAME))
+        updated = deepcopy(settings)
+        if updated is not None:
+            self._set_default_folder(updated, str(target))
+        return updated if updated != settings else None
 
     def _set_default_folder(self, settings: dict[str, Any], value: str) -> None:
         """Set "Database directory", unless the user chose a folder of their own."""
