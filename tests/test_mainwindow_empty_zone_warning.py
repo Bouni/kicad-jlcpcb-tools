@@ -64,7 +64,6 @@ def _make_window(
         end_ordinary_generation=MagicMock(),
         validate_generation=MagicMock(),
         get_part_consistency_warnings=MagicMock(return_value={}),
-        fill_zones=MagicMock(return_value=empty_pours),
         fill_zone_regions=MagicMock(
             return_value=[
                 EmptyCopperZone(
@@ -201,9 +200,6 @@ def test_generate_reviews_zone_records_without_parsing_labels(
     mainwindow, wx = mainwindow_module
     pane = _install_pane(mainwindow, monkeypatch, wx.ID_CANCEL)
     window, _steps = _make_window(mainwindow, [])
-    window.fabrication.fill_zones.side_effect = AssertionError(
-        "Generation must retain the structured zone result"
-    )
     window.fabrication.fill_zone_regions.return_value = [
         EmptyCopperZone("zone", "VEXT", "F.Cu", "F.Cu", (), is_teardrop=is_teardrop)
     ]
@@ -363,7 +359,6 @@ def test_review_preparation_reuses_fill_without_generating_outputs(
     assert window.prepare_copper_zones() is True
 
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     assert steps == [
         "Filling copper zones" if fill_zones else "Checking copper zone fills"
     ]
@@ -521,7 +516,6 @@ def _use_real_copper_preparation(
     fabrication.parent = window
     fabrication.logger = window.logger
     window.fabrication.fill_zone_regions = fabrication.fill_zone_regions
-    window.fabrication.fill_zones = fabrication.fill_zones
     window.pcbnew.GetBoard.return_value = board
     harness.zone_filler.Fill.return_value = True
 

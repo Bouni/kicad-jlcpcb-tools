@@ -423,7 +423,7 @@ def export_ordinary(modules: SimpleNamespace, board_path: Path) -> Path:
     )
     try:
         assert fabrication.get_part_consistency_warnings() == {}
-        assert fabrication.fill_zones() == []
+        assert fabrication.fill_zone_regions() == []
         fabrication.validate_generation()
         fabrication.generate_geber(None)
         fabrication.generate_excellon()
@@ -472,7 +472,7 @@ def export_variants(
             )
             placements = fabrication.prepare_cpl(corrections)
             assert fabrication.get_part_consistency_warnings() == {}
-            assert fabrication.fill_zones() == []
+            assert fabrication.fill_zone_regions() == []
             fabrication.validate_generation()
             fabrication.generate_geber(None)
             fabrication.generate_excellon()

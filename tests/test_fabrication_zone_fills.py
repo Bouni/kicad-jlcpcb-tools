@@ -146,6 +146,11 @@ def _info_text(fabrication: Any) -> str:
     )
 
 
+def _empty_zones(fabrication: Any) -> list[str]:
+    """Fill or check the zones; name each layer one was left empty on."""
+    return [region.label for region in fabrication.fill_zone_regions()]
+
+
 @pytest.mark.parametrize(
     "settings",
     [{}, {"gerber": {"fill_zones": True}}],
@@ -166,7 +171,7 @@ def test_fill_zones_refills_when_enabled_or_default(zone_harness, settings):
     zone_harness.zone_filler.Fill.side_effect = mark_zone_filled
     fabrication, board = _make_fabrication(zone_harness, zones, settings)
 
-    assert fabrication.fill_zones() == []
+    assert _empty_zones(fabrication) == []
 
     zone_harness.pcbnew.ZONE_FILLER.assert_called_once_with(board)
     zone_harness.zone_filler.Fill.assert_called_once_with(zones)
@@ -184,15 +189,15 @@ def test_fill_zones_disabled_checks_without_refilling(zone_harness):
         {"gerber": {"fill_zones": False}},
     )
 
-    assert fabrication.fill_zones() == ["VCC on F.Cu"]
+    assert _empty_zones(fabrication) == ["VCC on F.Cu"]
     zone_harness.pcbnew.ZONE_FILLER.assert_not_called()
     zone_harness.pcbnew.Refresh.assert_not_called()
 
 
-def test_fill_zones_identifies_teardrops_in_export_findings(
+def test_empty_zones_say_whether_they_are_teardrops(
     zone_harness: types.SimpleNamespace,
 ) -> None:
-    """The string export pipeline preserves the type of generated copper areas."""
+    """A generated copper area is told from a zone the user drew."""
     front = zone_harness.constants["F_Cu"]
     teardrop = _make_zone([front], {front: 0}, netname="VEXT")
     teardrop.IsTeardropArea.return_value = True
@@ -200,10 +205,9 @@ def test_fill_zones_identifies_teardrops_in_export_findings(
     ordinary.IsTeardropArea.return_value = False
     fabrication, _board = _make_fabrication(zone_harness, [teardrop, ordinary])
 
-    assert fabrication.fill_zones() == [
-        "VEXT on F.Cu — generated teardrop",
-        "GND on F.Cu",
-    ]
+    assert [
+        (region.label, region.is_teardrop) for region in fabrication.fill_zone_regions()
+    ] == [("VEXT on F.Cu", True), ("GND on F.Cu", False)]
 
 
 @pytest.mark.parametrize("refill", [True, False])
@@ -286,18 +290,17 @@ def test_region_preparation_reads_metadata_after_successful_refill(
     assert "Native zone state: filled; refill not required" in info
 
 
-@pytest.mark.parametrize("method", ["fill_zone_regions", "fill_zones"])
 def test_completed_empty_teardrops_are_informational_without_refill(
-    zone_harness: types.SimpleNamespace, method: str
+    zone_harness: types.SimpleNamespace,
 ) -> None:
-    """Both review and export log existing completed fills without changing copper."""
+    """Checking the zones logs completed fills without changing copper."""
     front = zone_harness.constants["F_Cu"]
     zone = _make_empty_teardrop(front)
     fabrication, _board = _make_fabrication(
         zone_harness, [zone], {"gerber": {"fill_zones": False}}
     )
 
-    assert getattr(fabrication, method)() == []
+    assert fabrication.fill_zone_regions() == []
 
     info = _info_text(fabrication)
     assert "No filled copper is present on F.Cu" in info
@@ -457,7 +460,7 @@ def test_failed_native_fill_stops_before_inspecting_partial_copper(
     zone_harness.zone_filler.Fill.return_value = False
 
     with pytest.raises(RuntimeError, match="(?i)fill"):
-        fabrication.fill_zones()
+        fabrication.fill_zone_regions()
 
     zone.GetFilledPolysList.assert_not_called()
     fabrication.logger.info.assert_not_called()
@@ -472,12 +475,12 @@ def test_a_board_opened_since_is_not_refilled(
     fabrication, _board = _make_fabrication(
         zone_harness, [_make_zone([front], {front: 12})]
     )
-    assert fabrication.fill_zones() == []
+    assert _empty_zones(fabrication) == []
     other = MagicMock(name="other_board")
     zone_harness.pcbnew.GetBoard = lambda: other
 
     with pytest.raises(zone_harness.swig.BoardChanged):
-        fabrication.fill_zones()
+        fabrication.fill_zone_regions()
 
     zone_harness.pcbnew.ZONE_FILLER.assert_called_once()
     other.Zones.assert_not_called()
@@ -491,7 +494,7 @@ def test_fill_zones_reports_only_empty_copper(zone_harness):
     empty = _make_zone([back], {back: 0}, netname="VCC")
     fabrication, _board = _make_fabrication(zone_harness, [filled, empty])
 
-    assert fabrication.fill_zones() == ["VCC on B.Cu"]
+    assert _empty_zones(fabrication) == ["VCC on B.Cu"]
     filled.GetFilledPolysList.assert_called_once_with(front)
     empty.GetFilledPolysList.assert_called_once_with(back)
 
@@ -502,7 +505,7 @@ def test_fill_zones_ignores_rule_areas(zone_harness):
     rule_area = _make_zone([front], {front: 0}, rule_area=True)
     fabrication, _board = _make_fabrication(zone_harness, [rule_area])
 
-    assert fabrication.fill_zones() == []
+    assert _empty_zones(fabrication) == []
     rule_area.GetLayerSet.assert_not_called()
     rule_area.GetFilledPolysList.assert_not_called()
 
@@ -519,7 +522,7 @@ def test_fill_zones_preserves_multilayer_zone_order(zone_harness):
     )
     fabrication, _board = _make_fabrication(zone_harness, [zone])
 
-    assert fabrication.fill_zones() == ["SIGNAL on B.Cu", "SIGNAL on F.Cu"]
+    assert _empty_zones(fabrication) == ["SIGNAL on B.Cu", "SIGNAL on F.Cu"]
 
 
 def test_fill_zones_labels_unconnected_zones(zone_harness):
@@ -528,7 +531,7 @@ def test_fill_zones_labels_unconnected_zones(zone_harness):
     zone = _make_zone([front], {front: 0}, netname="")
     fabrication, _board = _make_fabrication(zone_harness, [zone])
 
-    assert fabrication.fill_zones() == ["no net on F.Cu"]
+    assert _empty_zones(fabrication) == ["no net on F.Cu"]
 
 
 def test_fill_zones_excludes_non_copper_layers(zone_harness):
@@ -542,7 +545,7 @@ def test_fill_zones_excludes_non_copper_layers(zone_harness):
         [technical_zone, copper_zone],
     )
 
-    assert fabrication.fill_zones() == ["GND on F.Cu"]
+    assert _empty_zones(fabrication) == ["GND on F.Cu"]
     technical_zone.GetFilledPolysList.assert_not_called()
     copper_zone.GetFilledPolysList.assert_called_once_with(front)
     assert zone_harness.pcbnew.IsCopperLayer.call_args_list == [call(mask), call(front)]

@@ -452,7 +452,7 @@ def test_generate_writes_the_fabrication_files(
     output = fabrication.begin_ordinary_generation(())
     try:
         assert fabrication.get_part_consistency_warnings() == {}
-        assert fabrication.fill_zones() == []
+        assert fabrication.fill_zone_regions() == []
         fabrication.validate_generation()
         fabrication.generate_geber(None)
         fabrication.generate_excellon()

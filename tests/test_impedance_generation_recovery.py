@@ -341,7 +341,6 @@ def test_guarded_reset_stops_generation_after_prepared_source_changes(
     assert controls.config == harness.model.Config()
     assert len(harness.errors) == 1 and "prepared board changed" in harness.errors[0]
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     window.fabrication.generate_geber.assert_not_called()
     window.fabrication.generate_excellon.assert_not_called()
     window.fabrication.zip_gerber_excellon.assert_not_called()
@@ -472,7 +471,6 @@ def test_generate_configure_reuses_prepared_copper_and_one_empty_zone_decision(
     )
     runtime.JLCPCBTools.generate_fabrication_data(window)
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     empty_dialog.assert_not_called()
     assert len(harness.dialogs) == 1
     assert harness.dialogs[0].snapshot == filled
@@ -778,7 +776,6 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     assert all(renderer.board.variant == "A" for renderer in harness.renderers)
     assert all(owner.closed for owner in state.owners)
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     assert len(pane.instances) == 1
     window.fabrication.zip_gerber_excellon.assert_not_called()
     assert not harness.errors

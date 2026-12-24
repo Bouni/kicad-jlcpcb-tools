@@ -674,7 +674,8 @@ def test_native_completed_empty_teardrop_is_logged_after_real_fabrication_fill(
             assert detail in messages[0]
         # A read-only inspection of the completed native result stays info-only.
         parent.settings["gerber"]["fill_zones"] = False
-        assert fabrication.fill_zones() == ["GND on F.Cu"]
+        (region,) = fabrication.fill_zone_regions()
+        assert region.label == "GND on F.Cu"
         assert _native_zone_reporting_state(board) == before
 
 

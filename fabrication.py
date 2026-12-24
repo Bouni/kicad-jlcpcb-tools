@@ -468,13 +468,6 @@ class Fabrication:
             operation.view = view
         return operation.view
 
-    def fill_zones(self) -> list[str]:
-        """Prepare zones and return labels for empty copper requiring review."""
-        return [
-            region.diagnostic_label if region.is_teardrop is True else region.label
-            for region in self.fill_zone_regions()
-        ]
-
     def fill_zone_regions(self) -> list[EmptyCopperZone]:
         """Optionally refill, log completed teardrops, and return review findings."""
         # Refilling mutates the board, reporting does not, so only the refill is optional.
