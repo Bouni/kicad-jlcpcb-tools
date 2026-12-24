@@ -47,8 +47,16 @@ def _variant_controls(
     live = board("B")
     harness.board = live
     harness.pcbnew.GetBoard = lambda: live
-    session = SimpleNamespace(output_variant="A")
-    harness.parent._variant_controller = SimpleNamespace(session=session)
+    session = SimpleNamespace(
+        output_variant="A",
+        begin_generation=lambda: (MagicMock(), session.output_variant),
+        validate_generation=MagicMock(),
+        end_generation=MagicMock(),
+        variant_label=str,
+    )
+    harness.parent._variant_controller = SimpleNamespace(
+        session=session, generation_started=MagicMock(), refresh=MagicMock()
+    )
     harness.parent._legacy_board = lambda _guard: live
     factory = module()
     adapter = importlib.import_module(
@@ -291,8 +299,6 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window._variant_controller = harness.parent._variant_controller
-    window._variant_controller.begin_generation = MagicMock()
-    window._variant_controller.end_generation = MagicMock()
     controls.parent = window
     archive = importlib.import_module(runtime.ArchiveEntry.__module__)
     service = importlib.import_module(harness.integration.prepare.__module__)

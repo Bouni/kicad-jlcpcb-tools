@@ -7,7 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
-from .native_window_support import choose_output, modal_handler, window_ui
+from .native_window_support import (
+    begin_generation,
+    choose_output,
+    end_generation,
+    modal_handler,
+    window_ui,
+)
 from .native_wx_support import pump, wait_until
 from .test_variant_schematic_autosave import _schematic, schematic_backup
 
@@ -147,8 +153,7 @@ def test_native_forced_close_waits_for_modal_caller_and_generation_cleanup(
 
     def check(ui: Any) -> None:
         frame = ui.dialog
-        if generating:
-            ui.controller.begin_generation(())
+        run = begin_generation(ui) if generating else None
 
         def force(manager: Any) -> None:
             assert manager.IsModal()
@@ -159,10 +164,10 @@ def test_native_forced_close_waits_for_modal_caller_and_generation_cleanup(
 
         with modal_handler(ui, ui.mainwindow.CorrectionManagerDialog, force):
             frame.manage_corrections()
-        if generating:
+        if run is not None:
             pump(ui.wx)
             assert frame and not ui.controller.closed
-            ui.controller.end_generation()
+            end_generation(ui, run)
         wait_until(ui.wx, lambda: not frame)
         assert ui.controller.closed and not ui.controller.timer.IsRunning()
 

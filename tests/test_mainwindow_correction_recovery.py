@@ -451,12 +451,11 @@ def test_generation_rejects_bad_data_before_all_side_effects(
 
     assert steps == ["Validating corrections"]
     for name, method in vars(window.fabrication).items():
-        if name != "end_ordinary_generation":
+        if isinstance(method, MagicMock) and name != "end_ordinary_generation":
             method.assert_not_called()
     window._catalog_get_part_details.assert_not_called()
     window.drc_review_findings.assert_not_called()
     window.count_order_number_placeholders.assert_not_called()
-    window.build_generate_hook_env.assert_not_called()
     window.run_generate_hook.assert_not_called()
     window.store.get_generation_count.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
@@ -468,7 +467,6 @@ def test_generation_rejects_bad_data_before_all_side_effects(
     )
     assert window.generate_button.Enable.call_args_list == [call(False), call(True)]
     runtime.wx.EndBusyCursor.assert_called_once_with()
-    assert window._current_generation_step == "initialization"
     assert window.correction_status.IsShown()
 
 

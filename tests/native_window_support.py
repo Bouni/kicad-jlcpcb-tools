@@ -359,6 +359,31 @@ def plugin_action_host(ui: Any, host: Any) -> Iterator[Callable[[], None]]:
         menubar.Destroy()
 
 
+def begin_generation(ui: Any) -> Any:
+    """Start a run of Generate as the window does; ``end_generation`` ends it."""
+    run = ui.dialog.session.open_generation(
+        ui.dialog.fabrication,
+        ui.controller.session,
+        count_placeholders=lambda: 0,
+        run_drc=list,
+    )
+    try:
+        run.begin(())
+    except BaseException:
+        run.end()
+        raise
+    ui.controller.generation_started()
+    return run
+
+
+def end_generation(ui: Any, run: Any) -> None:
+    """End a run however it went, and show the matrix again."""
+    try:
+        run.end()
+    finally:
+        ui.controller.refresh()
+
+
 def run_frames(ui: Any, *checks: Callable[[Any], None]) -> None:
     """Exercise actual modeless plugin windows after their action has returned."""
 
@@ -388,7 +413,9 @@ def run_frames(ui: Any, *checks: Callable[[Any], None]) -> None:
                 try:
                     controller = frame._variant_controller
                     if controller is not None and controller.session.generating:
-                        controller.end_generation()
+                        frame.fabrication.abort_generation()
+                        controller.session.end_generation()
+                        controller.refresh()
                     if frame and not frame.IsBeingDeleted():
                         frame.Close(force=bool(errors))
                     assert frame._part_selector is None

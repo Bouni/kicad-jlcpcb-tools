@@ -90,27 +90,15 @@ def _generation(
         post_archives=[],
     )
 
-    def begin(corrections: Any) -> None:
-        snapshot, selected = state.session.begin_generation()
-        exporter.begin_generation(
-            snapshot,
-            selected,
-            corrections,
-            state.session.validate_generation,
-        )
+    def started() -> None:
         result.staging.append(Path(exporter._generation.directory.name))
         if result.failure_stage == "early":
             result.unavailable = True
 
-    def end() -> None:
-        try:
-            exporter.abort_generation()
-        finally:
-            state.session.end_generation()
-            window.generate_button.Enable(True)
-
     window._variant_controller = SimpleNamespace(
-        session=state.session, begin_generation=begin, end_generation=end
+        session=state.session,
+        generation_started=started,
+        refresh=lambda: window.generate_button.Enable(True),
     )
     read = harness.database.load_config
 

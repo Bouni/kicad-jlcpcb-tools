@@ -170,10 +170,6 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     plan = object() if enabled else None
     window, _steps = _window(runtime, plan)
     window.layer_selection.GetString.return_value = "4 layers"
-    window.generation_step = MethodType(runtime.JLCPCBTools.generation_step, window)
-    window.run_generation_step = MethodType(
-        runtime.JLCPCBTools.run_generation_step, window
-    )
     error = RuntimeError(
         "The board, impedance specifications, or capture policy changed; "
         "scan and review the sections again."
@@ -214,7 +210,7 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     window.logger.exception.assert_called_once_with(
         "Fabrication data generation failed during %s", expected_stage
     )
-    reports = [call.args[0] for call in window.report_generation_step.call_args_list]
+    reports = [call.args[0] for call in window.progress.call_args_list]
     assert any(
         report.startswith("Running pre-export DRC check done (") for report in reports
     )
@@ -240,7 +236,6 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     window.store.increment_generation_count.assert_not_called()
     assert [call.args[0] for call in window.run_generate_hook.call_args_list] == ["pre"]
     assert window.generate_button.Enable.call_args.args == (True,)
-    assert window._current_generation_step == "initialization"
     runtime.wx.EndBusyCursor.assert_called_once_with()
 
 
@@ -251,7 +246,7 @@ def test_disabled_does_not_generate_workbook(runtime: Any, monkeypatch: Any) -> 
     monkeypatch.setattr(runtime, "export_impedance_reports", export)
     runtime.JLCPCBTools.generate_fabrication_data(window)
     export.assert_not_called()
-    window.fabrication.zip_gerber_excellon.assert_called_once_with()
+    window.fabrication.zip_gerber_excellon.assert_called_once_with(())
     assert steps.index("Filling copper zones") < steps.index(
         "Checking controlled-impedance configuration"
     )
@@ -385,7 +380,7 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
         window.fabrication.generate_geber.assert_not_called()
         window.fabrication.zip_gerber_excellon.assert_not_called()
         window.store.increment_generation_count.assert_not_called()
-        window.report_generation_step.assert_any_call("Cancelled at review")
+        window.progress.assert_any_call("Cancelled at review")
 
 
 def test_stale_review_opens_configure_without_generation_error(
@@ -539,6 +534,10 @@ def test_failure_stops_publication_and_restores_controls(
     window.generate_button.Enable.assert_any_call(True)
     runtime.wx.EndBusyCursor.assert_called_once()
     if failure == "preflight":
+        assert runtime.wx.MessageBox.call_args.args[0] == (
+            "Fabrication data generation failed during: "
+            "Checking controlled-impedance configuration\n\ninvalid setup"
+        )
         window.fabrication.fill_zone_regions.assert_called_once()
         window.drc_review_findings.assert_not_called()
         window.run_generate_hook.assert_not_called()

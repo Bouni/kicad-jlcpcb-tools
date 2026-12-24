@@ -6,7 +6,7 @@ from __future__ import annotations
 # ruff: noqa: I001, UP045
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime as dt
 from pathlib import Path
@@ -25,6 +25,7 @@ import wx.dataview as dv  # pylint: disable=import-error
 from wx import adv  # pylint: disable=import-error
 
 from .app.assignments import Outcome, TypedPart, assignment_edit
+from .app.generation import Generation, Steps, fill_zones
 from .app.notify import Message, Notice
 from .app.session import PluginSession, failure_text
 from .legacy_part_storage import retire_legacy_part_info
@@ -100,17 +101,13 @@ from .events import (
 )
 from .fabrication import Fabrication
 from .fabrication_archive import ArchiveEntry
-from .generate_hooks import format_hook_error, run_configured_hook
+from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
     Finding,
     drc_failed_finding,
     drc_findings,
-    empty_zone_findings,
     log_findings,
     needs_review,
-    passive_value_findings,
-    placeholder_findings,
-    value_mismatch_findings,
 )
 from .generation_review_dialog import GenerationReviewDialog
 from .helpers import (
@@ -1983,8 +1980,8 @@ class JLCPCBTools(wx.Frame):
         self.gauge.SetRange(100)
         self.gauge.SetValue(0)
 
-    def report_generation_step(self, text: str):
-        """Report fabrication generation progress to the log and gauge."""
+    def progress(self, text: str) -> None:
+        """Show how far a session operation is, in the log and the gauge."""
         self.logger.info("[Generate] %s", text)
         self.gauge.Pulse()
         self.flush_generation_ui()
@@ -2011,31 +2008,6 @@ class JLCPCBTools(wx.Frame):
         with suppress(Exception):
             self.Refresh()
             self.Update()
-
-    @contextmanager
-    def generation_step(self, description: str):
-        """Wrap a fabrication generation step with start/end feedback."""
-        self._current_generation_step = description
-        self.report_generation_step(f"{description}...")
-        start = time.perf_counter()
-        completed = False
-        try:
-            yield
-            completed = True
-        finally:
-            if completed:
-                elapsed = time.perf_counter() - start
-                self.report_generation_step(f"{description} done ({elapsed:.1f}s)")
-
-    def run_generation_step(
-        self,
-        description: str,
-        func,
-        *args,
-    ):
-        """Run a callable inside a timed generation step wrapper."""
-        with self.generation_step(description):
-            return func(*args)
 
     def download_started(self, *_):
         """Initialize the gauge."""
@@ -3094,67 +3066,19 @@ class JLCPCBTools(wx.Frame):
 
         return count
 
-    def build_generate_hook_env(
-        self, stage: str, placeholder_count: int, generation_count: int
-    ) -> dict[str, str]:
-        """Build environment variables for configured generation hooks."""
-        board_filename = self._legacy_board().GetFileName()
-        artifact_paths = self.fabrication.get_artifact_paths()
-        env = os.environ.copy()
-        env.update(
-            {
-                "JLCPCB_HOOK_STAGE": stage,
-                "JLCPCB_BOARD_PATH": board_filename,
-                "JLCPCB_PROJECT_DIR": self.project_path,
-                "JLCPCB_OUTPUT_DIR": self.fabrication.outputdir,
-                "JLCPCB_GERBER_DIR": self.fabrication.gerberdir,
-                "JLCPCB_GENERATION_COUNT": str(generation_count),
-                "JLCPCB_PLACEHOLDER_COUNT": str(placeholder_count),
-                "JLCPCB_ARTIFACT_GERBER_ZIP": artifact_paths["gerber_zip"],
-                "JLCPCB_ARTIFACT_BOM_CSV": artifact_paths["bom_csv"],
-                "JLCPCB_ARTIFACT_CPL_CSV": artifact_paths["cpl_csv"],
-            }
+    def _continue_after_hook(self, hook: HookRunResult) -> bool:
+        """Ask whether to generate although the pre-generate hook failed."""
+        dialog = wx.MessageDialog(
+            self,
+            f"The pre-generate hook failed.\n\n{format_hook_error(hook)}\n\n"
+            "Continue generation anyway?",
+            "Pre-generate hook failed",
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING | wx.CENTER,
         )
-        if controller := getattr(self, "_variant_controller", None):
-            env["JLCPCB_VARIANT"] = controller.session.output_variant
-            env["JLCPCB_VARIANT_LABEL"] = controller.output_name
-        return env
-
-    def run_generate_hook(self, stage, env, allow_continue):
-        """Run one configured generation hook and handle UI prompts on failures."""
-        hooks_settings = self.settings.get("hooks", {})
-        result = run_configured_hook(
-            stage=stage,
-            hooks_settings=hooks_settings,
-            env_updates=env,
-            working_dir=self.project_path,
-            logger=self.logger,
-        )
-        if not result.command:
-            return True
-
-        if result.succeeded:
-            return True
-
-        error_text = format_hook_error(result)
-        if allow_continue:
-            dialog = wx.MessageDialog(
-                self,
-                f"The {stage}-generate hook failed.\n\n{error_text}\n\nContinue generation anyway?",
-                "Pre-generate hook failed",
-                wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING | wx.CENTER,
-            )
-            dialog.SetYesNoLabels("Continue", "Cancel")
-            choice = dialog.ShowModal()
-            dialog.Destroy()
-            return choice == wx.ID_YES
-
-        wx.MessageBox(
-            f"The {stage}-generate hook failed after generation completed.\n\n{error_text}",
-            "Post-generate hook failed",
-            style=wx.ICON_WARNING,
-        )
-        return False
+        dialog.SetYesNoLabels("Continue", "Cancel")
+        choice = dialog.ShowModal()
+        dialog.Destroy()
+        return choice == wx.ID_YES
 
     def prepare_copper_zones(self) -> bool:
         """Prepare copper and locate empty pours before reviewing board images.
@@ -3162,12 +3086,8 @@ class JLCPCBTools(wx.Frame):
         Filling writes to the board, so a board the plugin refuses gets none.
         """
         try:
-            refill = self.settings.get("gerber", {}).get("fill_zones", True)
             board = self._legacy_board()
-            empty_pours = self.run_generation_step(
-                "Filling copper zones" if refill else "Checking copper zone fills",
-                self.fabrication.fill_zone_regions,
-            )
+            empty_pours = fill_zones(Steps(self), self.fabrication, self.settings)
             if not empty_pours:
                 return True
             operation = "review"
@@ -3194,9 +3114,7 @@ class JLCPCBTools(wx.Frame):
                 listed,
             )
             if result != wx.ID_YES:
-                self.report_generation_step(
-                    f"{operation.title()} stopped by empty copper zones"
-                )
+                self.progress(f"{operation.title()} stopped by empty copper zones")
                 return False
             return True
         finally:
@@ -3204,7 +3122,7 @@ class JLCPCBTools(wx.Frame):
             self.reset_gauge()
 
     def _impedance_plan_for_generation(
-        self, impedance_controls: Any, layer_count: Optional[int]
+        self, steps: Steps, impedance_controls: Any, layer_count: Optional[int]
     ) -> tuple[bool, Any]:
         """Check review after copper preparation; open Configure when approval is needed.
 
@@ -3215,7 +3133,7 @@ class JLCPCBTools(wx.Frame):
         try:
             return _read_impedance_for_generation(
                 impedance_controls,
-                lambda: self.run_generation_step(
+                lambda: steps.run(
                     "Checking controlled-impedance configuration",
                     impedance_controls.preflight,
                     layer_count,
@@ -3224,16 +3142,14 @@ class JLCPCBTools(wx.Frame):
             )
         except NeedsNewerKiCad as error:
             self.logger.warning("Fabrication generation stopped: %s", error)
-            self.report_generation_step("Stopped: controlled impedance needs KiCad 10")
+            self.progress("Stopped: controlled impedance needs KiCad 10")
             return False, None
         except ImpedanceValidationError as error:
             self.logger.info(
                 "Controlled-impedance review is required before generation: %s",
                 error,
             )
-            self.report_generation_step(
-                "Controlled-impedance review required; opening configuration"
-            )
+            self.progress("Controlled-impedance review required; opening configuration")
             prepared_source = impedance_controls.prepared_source_revision(
                 self._legacy_board()
             )
@@ -3246,14 +3162,12 @@ class JLCPCBTools(wx.Frame):
                     "Fabrication generation stopped: controlled-impedance "
                     "configuration was cancelled or could not finish. Generate again."
                 )
-                self.report_generation_step(
-                    "Stopped: controlled-impedance configuration incomplete"
-                )
+                self.progress("Stopped: controlled-impedance configuration incomplete")
                 return False, None
             try:
                 return _read_impedance_for_generation(
                     impedance_controls,
-                    lambda: self.run_generation_step(
+                    lambda: steps.run(
                         "Checking controlled-impedance configuration",
                         impedance_controls.preflight,
                         layer_count,
@@ -3266,332 +3180,229 @@ class JLCPCBTools(wx.Frame):
                     "incomplete (%s)",
                     still_incomplete,
                 )
-                self.report_generation_step(
-                    "Stopped: controlled-impedance review incomplete"
-                )
+                self.progress("Stopped: controlled-impedance review incomplete")
                 return False, None
 
     def generate_fabrication_data(self, *_: object) -> None:
-        """Generate fabrication data."""
+        """Generate the fabrication files, and show what stopped it if anything did."""
         if self._project_storage_unavailable:
             self.logger.warning(
                 "Cannot generate fabrication files while part assignments are unavailable."
             )
             return
+        controller = getattr(self, "_variant_controller", None)
+        run = self.session.open_generation(
+            self.fabrication,
+            controller.session if controller else None,
+            count_placeholders=self.count_order_number_placeholders,
+            run_drc=self.drc_review_findings,
+        )
         self._generating = True
         self.generate_button.Enable(False)
         self.reset_gauge()
         wx.BeginBusyCursor()
-        self._current_generation_step = "initialization"
         try:
-            corrections = self.run_generation_step(
-                "Validating corrections",
-                self.read_valid_corrections_for_generation,
-            )
-            if controller := getattr(self, "_variant_controller", None):
-                controller.begin_generation(corrections)
-                placements = self.run_generation_step(
-                    "Preparing placement data",
-                    self.fabrication.prepare_cpl,
-                    corrections,
-                )
-            else:
-                self._legacy_board()
-                self.session.generating = True
-                output = self.run_generation_step(
-                    "Preparing placement data",
-                    self.fabrication.begin_ordinary_generation,
-                    corrections,
-                )
-                placements = output.cpl_rows
-            layer_selection = self.layer_selection.GetSelection()
-            number = re.search(r"\d+", self.layer_selection.GetString(layer_selection))
-            layer_count = int(number.group(0)) if number else None
-            impedance_controls = getattr(self, "_impedance", None)
-            impedance_plan = None
-            reports = None
-            report_board = None
-
-            def verify_impedance(enabled_step: str, disabled_step: str) -> bool:
-                """Keep normal concurrency guards unless omission was explicitly chosen."""
-                nonlocal impedance_plan
-                if impedance_controls is None:
-                    return True
-                if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                    impedance_controls.verify_omission()
-                    return True
-                enabled = impedance_plan is not None
-                ready, result = _read_impedance_for_generation(
-                    impedance_controls,
-                    lambda: self.run_generation_step(
-                        enabled_step if enabled else disabled_step,
-                        impedance_controls.verify_current
-                        if enabled
-                        else impedance_controls.verify_disabled,
-                        *((impedance_plan, layer_count) if enabled else ()),
-                    ),
-                    self.logger,
-                )
-                if result is _OMIT_IMPEDANCE_REPORTS:
-                    impedance_plan = result
-                return ready
-
-            # Collect every fabrication finding before the export review, so
-            # one decision covers them all.
-            findings = value_mismatch_findings(
-                self.run_generation_step(
-                    "Checking part consistency",
-                    self.fabrication.get_part_consistency_warnings,
-                )
-            )
-            snapshot = self.fabrication.output_snapshot
-            if snapshot is not None:
-
-                def lookup(code: str) -> Optional[dict[str, Any]]:
-                    """Keep cached records usable while the catalog is updating."""
-                    details = self._catalog_get_part_details(code, refresh_rows=False)
-                    if not details and (
-                        not self.is_catalog_available()
-                        or self.library.is_download_running()
-                    ):
-                        return None
-                    return details
-
-                findings += self.run_generation_step(
-                    "Checking passive part values",
-                    passive_value_findings,
-                    snapshot.bom_groups,
-                    lookup,
-                )
-            order_number = self.settings.get("general", {}).get("order_number")
-            if order_number:
-                placeholder_count = self.run_generation_step(
-                    "Checking order/serial placeholders",
-                    self.count_order_number_placeholders,
-                )
-                findings += placeholder_findings(placeholder_count)
-            refill = self.settings.get("gerber", {}).get("fill_zones", True)
-            findings += empty_zone_findings(
-                self.run_generation_step(
-                    "Filling copper zones" if refill else "Checking copper zone fills",
-                    self.fabrication.fill_zone_regions,
-                )
-            )
-            # Match Configure: prepare copper before the review digest is checked.
-            if impedance_controls is not None:
-                ready, impedance_plan = self._impedance_plan_for_generation(
-                    impedance_controls, layer_count
-                )
-                if not ready:
-                    return
-
-            findings += self.run_generation_step(
-                "Running pre-export DRC check",
-                self.drc_review_findings,
-            )
-            # Named without a progress line, so a pane that fails to open is
-            # reported as the review rather than as the DRC step before it.
-            self._current_generation_step = "Reviewing findings"
-            if not self.review_generation_findings(findings):
-                self.report_generation_step("Cancelled at review")
-                return
-
-            if not order_number:
-                # Only the generation hooks need the count here, but a failure
-                # must still be attributed to this step rather than the last one.
-                placeholder_count = self.run_generation_step(
-                    "Counting order/serial placeholders",
-                    self.count_order_number_placeholders,
-                )
-
-            current_generation_count = self.store.get_generation_count()
-            pre_hook_env = self.build_generate_hook_env(
-                stage="pre",
-                placeholder_count=placeholder_count,
-                generation_count=current_generation_count,
-            )
-            if not self.run_generate_hook("pre", pre_hook_env, allow_continue=True):
-                return
-
-            self.fabrication.validate_generation()
-            if not verify_impedance(
-                "Validating controlled-impedance review after board preparation",
-                "Checking controlled impedance remains disabled after board preparation",
-            ):
-                return
-
-            self.run_generation_step(
-                "Plotting Gerbers",
-                self.fabrication.generate_geber,
-                layer_count,
-            )
-
-            self.run_generation_step(
-                "Generating Excellon drill/map files",
-                self.fabrication.generate_excellon,
-            )
-
-            if (
-                impedance_plan is not None
-                and impedance_plan is not _OMIT_IMPEDANCE_REPORTS
-            ):
-                report_board = self.pcbnew.GetBoard()
-                if getattr(self, "_variant_controller", None):
-                    report_board = self.run_generation_step(
-                        "Preparing controlled-impedance output board",
-                        self.fabrication.get_report_board,
-                    )
-                    self.run_generation_step(
-                        "Validating controlled-impedance output variant",
-                        impedance_controls.verify_output_board,
-                        impedance_plan,
-                        report_board,
-                        layer_count,
-                    )
-                with TemporaryDirectory(prefix="jlcpcb-impedance-export-") as scratch:
-                    capture_options = getattr(
-                        impedance_controls, "export_capture_options", None
-                    )
-
-                    def render_impedance_reports() -> Any:
-                        """Pass reuse options inside the existing timed callable contract."""
-                        return export_impedance_reports(
-                            impedance_plan,
-                            report_board,
-                            self.pcbnew,
-                            Path(scratch),
-                            **(
-                                capture_options(impedance_plan, report_board)
-                                if callable(capture_options)
-                                else {}
-                            ),
-                        )
-
-                    reports = self.run_generation_step(
-                        "Generating controlled-impedance workbook and HTML report",
-                        render_impedance_reports,
-                    )
-                    if not verify_impedance(
-                        "Validating controlled-impedance review after report rendering",
-                        "Checking controlled impedance remains disabled after report rendering",
-                    ):
-                        return
-                    if impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-                        self.run_generation_step(
-                            "Validating controlled-impedance captures before archive",
-                            impedance_controls.verify_report_captures,
-                            impedance_plan,
-                            reports,
-                            report_board,
-                        )
-                    entries = (
-                        ()
-                        if impedance_plan is _OMIT_IMPEDANCE_REPORTS
-                        else (
-                            ArchiveEntry(reports.workbook, reports.workbook.name),
-                            ArchiveEntry(reports.html_report, reports.html_report.name),
-                        )
-                    )
-                    self.run_generation_step(
-                        "Creating Gerber archive (.zip)",
-                        self.fabrication.zip_gerber_excellon,
-                        entries,
-                    )
-            else:
-                if not verify_impedance(
-                    "Validating controlled-impedance review before Gerber archive",
-                    "Checking controlled impedance remains disabled before Gerber archive",
-                ):
-                    return
-                self.run_generation_step(
-                    "Creating Gerber archive (.zip)",
-                    self.fabrication.zip_gerber_excellon,
-                )
-
-            self.run_generation_step(
-                "Generating placement file (CPL)",
-                self.fabrication.write_cpl,
-                placements,
-            )
-
-            self.run_generation_step(
-                "Generating BOM",
-                self.fabrication.generate_bom,
-            )
-
-            if getattr(self, "_variant_controller", None):
-                if (
-                    reports is not None
-                    and impedance_plan is not _OMIT_IMPEDANCE_REPORTS
-                ):
-                    if not verify_impedance(
-                        "Validating controlled-impedance review before publication",
-                        "Checking controlled impedance remains disabled before publication",
-                    ):
-                        return
-                    if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                        # The final choice must also change the already-staged ZIP.
-                        self.run_generation_step(
-                            "Rebuilding Gerber archive without impedance reports",
-                            self.fabrication.zip_gerber_excellon,
-                        )
-                    else:
-                        self.run_generation_step(
-                            "Validating controlled-impedance captures before publication",
-                            impedance_controls.verify_report_captures,
-                            impedance_plan,
-                            reports,
-                            report_board,
-                        )
-                if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                    self.run_generation_step(
-                        "Validating PCB identity after report omission",
-                        impedance_controls.verify_omission,
-                    )
-                self._current_generation_step = "Publishing fabrication files"
-                self.report_generation_step(self._current_generation_step)
-                with (
-                    self.store.generation_publication_lock(),
-                    ExitStack() as publication,
-                    self.store.generation_counter_transaction(
-                        expected_count=current_generation_count
-                    ) as generation_count,
-                ):
-                    publication.enter_context(self.fabrication.generation_publication())
-            else:
-                self.fabrication.validate_generation()
-                generation_count = self.store.increment_generation_count()
-            post_hook_env = self.build_generate_hook_env(
-                stage="post",
-                placeholder_count=placeholder_count,
-                generation_count=generation_count,
-            )
-            self.run_generate_hook("post", post_hook_env, allow_continue=False)
-
-            self.report_generation_step("Fabrication data generation complete")
-            self.reset_gauge()
+            if self._run_generation(run, controller):
+                self.progress("Fabrication data generation complete")
+                self.reset_gauge()
         except Exception as exc:
             self.logger.exception(
-                "Fabrication data generation failed during %s",
-                self._current_generation_step,
+                "Fabrication data generation failed during %s", run.steps.current
             )
             wx.MessageBox(
-                f"Fabrication data generation failed during: {self._current_generation_step}\n\n{exc}",
+                f"Fabrication data generation failed during: {run.steps.current}\n\n{exc}",
                 "Generate fabrication data",
                 wx.OK | wx.ICON_ERROR | wx.CENTER,
             )
         finally:
-            self._current_generation_step = "initialization"
             self._generating = False
             self.reset_gauge()
             if wx.IsBusy():
                 wx.EndBusyCursor()
-            if controller := getattr(self, "_variant_controller", None):
-                controller.end_generation()
-            else:
-                self.fabrication.end_ordinary_generation()
-                self.session.generating = False
-                self.generate_button.Enable(True)
+            try:
+                run.end()
+            finally:
+                if controller:
+                    controller.refresh()
+                else:
+                    self.generate_button.Enable(True)
+
+    def _run_generation(self, run: Generation, controller: Any) -> bool:
+        """Take a run through its steps, asking the user where it needs them.
+
+        Return whether it finished; False means that the user stopped it.
+        """
+        step = run.steps.run
+        run.begin(
+            step("Validating corrections", self.read_valid_corrections_for_generation)
+        )
+        if controller:
+            controller.generation_started()
+        layer_selection = self.layer_selection.GetSelection()
+        number = re.search(r"\d+", self.layer_selection.GetString(layer_selection))
+        layer_count = int(number.group(0)) if number else None
+        impedance_controls = getattr(self, "_impedance", None)
+        impedance_plan = None
+        reports = None
+        report_board = None
+
+        def verify_impedance(enabled_step: str, disabled_step: str) -> bool:
+            """Keep normal concurrency guards unless omission was explicitly chosen."""
+            nonlocal impedance_plan
+            if impedance_controls is None:
+                return True
+            if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
+                impedance_controls.verify_omission()
+                return True
+            enabled = impedance_plan is not None
+            ready, result = _read_impedance_for_generation(
+                impedance_controls,
+                lambda: step(
+                    enabled_step if enabled else disabled_step,
+                    impedance_controls.verify_current
+                    if enabled
+                    else impedance_controls.verify_disabled,
+                    *((impedance_plan, layer_count) if enabled else ()),
+                ),
+                self.logger,
+            )
+            if result is _OMIT_IMPEDANCE_REPORTS:
+                impedance_plan = result
+            return ready
+
+        run.check()
+        # Match Configure: prepare copper before the review digest is checked.
+        if impedance_controls is not None:
+            ready, impedance_plan = self._impedance_plan_for_generation(
+                run.steps, impedance_controls, layer_count
+            )
+            if not ready:
+                return False
+
+        findings = run.check_drc()
+        # Named without a progress line, so a pane that fails to open is
+        # reported as the review rather than as the DRC step before it.
+        run.steps.current = "Reviewing findings"
+        generate = self.review_generation_findings(findings)
+        if not generate:
+            self.progress("Cancelled at review")
+            return False
+        hook = run.run_pre_hook(generate_anyway=generate)
+        go_on = hook.succeeded or self._continue_after_hook(hook)
+        if not go_on:
+            return False
+        run.resume(ignore_failed_hook=go_on)
+        if not verify_impedance(
+            "Validating controlled-impedance review after board preparation",
+            "Checking controlled impedance remains disabled after board preparation",
+        ):
+            return False
+
+        run.plot(layer_count)
+        if impedance_plan is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
+            report_board = self.pcbnew.GetBoard()
+            if controller:
+                report_board = step(
+                    "Preparing controlled-impedance output board",
+                    self.fabrication.get_report_board,
+                )
+                step(
+                    "Validating controlled-impedance output variant",
+                    impedance_controls.verify_output_board,
+                    impedance_plan,
+                    report_board,
+                    layer_count,
+                )
+            with TemporaryDirectory(prefix="jlcpcb-impedance-export-") as scratch:
+                capture_options = getattr(
+                    impedance_controls, "export_capture_options", None
+                )
+
+                def render_impedance_reports() -> Any:
+                    """Pass reuse options inside the existing timed callable contract."""
+                    return export_impedance_reports(
+                        impedance_plan,
+                        report_board,
+                        self.pcbnew,
+                        Path(scratch),
+                        **(
+                            capture_options(impedance_plan, report_board)
+                            if callable(capture_options)
+                            else {}
+                        ),
+                    )
+
+                reports = step(
+                    "Generating controlled-impedance workbook and HTML report",
+                    render_impedance_reports,
+                )
+                if not verify_impedance(
+                    "Validating controlled-impedance review after report rendering",
+                    "Checking controlled impedance remains disabled after report rendering",
+                ):
+                    return False
+                if impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
+                    step(
+                        "Validating controlled-impedance captures before archive",
+                        impedance_controls.verify_report_captures,
+                        impedance_plan,
+                        reports,
+                        report_board,
+                    )
+                run.archive(
+                    ()
+                    if impedance_plan is _OMIT_IMPEDANCE_REPORTS
+                    else (
+                        ArchiveEntry(reports.workbook, reports.workbook.name),
+                        ArchiveEntry(reports.html_report, reports.html_report.name),
+                    )
+                )
+        else:
+            if not verify_impedance(
+                "Validating controlled-impedance review before Gerber archive",
+                "Checking controlled impedance remains disabled before Gerber archive",
+            ):
+                return False
+            run.archive()
+
+        run.write_parts()
+
+        if controller:
+            if reports is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
+                if not verify_impedance(
+                    "Validating controlled-impedance review before publication",
+                    "Checking controlled impedance remains disabled before publication",
+                ):
+                    return False
+                if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
+                    # The final choice must also change the already-staged ZIP.
+                    step(
+                        "Rebuilding Gerber archive without impedance reports",
+                        self.fabrication.zip_gerber_excellon,
+                    )
+                else:
+                    step(
+                        "Validating controlled-impedance captures before publication",
+                        impedance_controls.verify_report_captures,
+                        impedance_plan,
+                        reports,
+                        report_board,
+                    )
+            if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
+                step(
+                    "Validating PCB identity after report omission",
+                    impedance_controls.verify_omission,
+                )
+        run.publish()
+        hook = run.run_post_hook()
+        if not hook.succeeded:
+            wx.MessageBox(
+                "The post-generate hook failed after generation completed.\n\n"
+                f"{format_hook_error(hook)}",
+                "Post-generate hook failed",
+                style=wx.ICON_WARNING,
+            )
+        return True
 
     def review_generation_findings(self, findings: Sequence[Finding]) -> bool:
         """Ask once about the findings that need a decision; True means generate.

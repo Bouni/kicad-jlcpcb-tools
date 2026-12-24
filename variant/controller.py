@@ -169,9 +169,7 @@ class VariantMainController:
 
     def variant_label(self, name: str) -> str:
         """Preserve KiCad's distinct label for the base, including localization."""
-        return {item.name: item.label for item in self.session.snapshot.variants}.get(
-            name, name
-        )
+        return self.session.variant_label(name)
 
     def _error(self, error: BaseException) -> None:
         if self.closed:
@@ -248,7 +246,7 @@ class VariantMainController:
             self._presentation = None
             self.refresh()
         else:
-            # end_generation refreshes after releasing the captured native source.
+            # The window refreshes the matrix once generation has ended.
             self._update_enabled()
 
     def refresh(self, *, asked: bool = False) -> None:
@@ -716,29 +714,9 @@ class VariantMainController:
         if self.session.reliable:
             self.recompute()
 
-    def begin_generation(self, corrections: Any) -> None:
-        """Freeze the explicit output source before preparing any fabrication data.
-
-        As for an edit, the window's own session is asked first, so a board
-        it refuses produces no fabrication data either.
-        """
-        self.dialog.session.check_board()
-        snapshot, variant = self.session.begin_generation()
+    def generation_started(self) -> None:
+        """Show the variant being generated, with the matrix off until a refresh."""
         self._publish_output()
-        self.dialog.fabrication.begin_generation(
-            snapshot,
-            variant,
-            corrections,
-            self.session.validate_generation,
-        )
-
-    def end_generation(self) -> None:
-        """Clean private artifacts and release the matrix after every exit path."""
-        try:
-            self.dialog.fabrication.abort_generation()
-        finally:
-            self.session.end_generation()
-            self.refresh()
 
     def close(self) -> None:
         """Invalidate asynchronous callbacks before the wx controls are destroyed."""

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.generation_window_support import answer_hooks
 from tests.modal_test_support import review_pane
 from tests.test_stock_fabrication_recovery import (
     generation_window,
@@ -26,7 +27,7 @@ def prepare_output(context: SimpleNamespace) -> Any:
     del window.review_generation_findings
     window.drc_review_findings = MagicMock(return_value=[])
     window.count_order_number_placeholders = MagicMock(return_value=0)
-    window.run_generate_hook = MagicMock(return_value=True)
+    answer_hooks(context.module, window)
     window.fabrication.generate_geber = MagicMock()
     window.fabrication.generate_excellon = MagicMock()
     window.fabrication.zip_gerber_excellon = MagicMock()
@@ -98,7 +99,7 @@ def test_pre_hook_native_assignment_change_stops_export_then_retry_is_fresh(
     for path, content in previous.items():
         Path(path).write_bytes(content)
 
-    def edit_during_hook(stage: str, _env: dict[str, str], **_kwargs: Any) -> bool:
+    def edit_during_hook(stage: str, _env: dict[str, str]) -> bool:
         """Change actual native assignment fields after placement preflight."""
         if stage == "pre":
             footprint.SetField("LCSC", "C200")
@@ -171,6 +172,28 @@ def test_generation_stop_releases_snapshot_before_later_native_assignment(
     assert float(read_rows(window.fabrication.get_cpl_csv_path())[0]["Rotation"]) == 180
 
 
+def test_continue_after_a_failed_pre_hook_generates(
+    generation_window: Callable[[str], SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Continue goes on to the files, though the hook that ran first failed."""
+    context = generation_window("healthy")
+    window = prepare_output(context)
+    window.run_generate_hook.side_effect = lambda stage, _env: stage == "post"
+    dialog = MagicMock()
+    dialog.return_value.ShowModal.return_value = context.module.wx.ID_YES
+    monkeypatch.setattr(context.module.wx, "MessageDialog", dialog)
+
+    window.generate_fabrication_data()
+
+    dialog.assert_called_once()
+    assert "Continue generation anyway?" in dialog.call_args.args[1]
+    dialog.return_value.Destroy.assert_called_once_with()
+    assert window.store.get_generation_count() == 1
+    assert Path(window.fabrication.get_bom_csv_path()).exists()
+    context.message_box.assert_not_called()
+
+
 def test_generate_anyway_writes_what_a_clean_board_writes(
     generation_window: Callable[[str], SimpleNamespace],
     monkeypatch: pytest.MonkeyPatch,
@@ -208,7 +231,7 @@ def test_an_edit_asked_for_during_generation_waits_for_it(
     window = prepare_output(context)
     outcomes = []
 
-    def clear_during_hook(stage: str, _env: dict[str, str], **_kwargs: Any) -> bool:
+    def clear_during_hook(stage: str, _env: dict[str, str]) -> bool:
         if stage == "pre":
             outcomes.append(window.session.clear(["R1"]))
         return True

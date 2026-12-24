@@ -18,6 +18,7 @@ import pytest
 from copper_zones import EmptyCopperZone
 
 from .fabrication_test_support import modules as fabrication_modules
+from .generation_window_support import record_steps
 from .impedance_backend_support import WindowBackend
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
@@ -62,8 +63,11 @@ class Generation:
         return message
 
     def assert_released(self) -> None:
-        """Verify both the session guard and filesystem operation were released."""
+        """Verify the session, the files and the matrix were let go of."""
         assert not self.session.generating
+        refresh = self.window._variant_controller.refresh
+        refresh.assert_called_with()
+        refresh.reset_mock()
         assert self.exporter.output_snapshot is None
         assert not list(Path(self.exporter.outputdir).glob(".jlcpcb-generation-*"))
         assert not list(Path(self.exporter.outputdir).glob(".jlcpcb-recovery-*"))
@@ -110,32 +114,15 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
         destination.write_bytes(("previous " + key).encode())
     previous = {key: path.read_bytes() for key, path in paths.items()}
 
-    def begin(corrections: Any) -> None:
-        """Use the controller's production session/exporter call sequence."""
-        snapshot, name = session.begin_generation()
-        exporter.begin_generation(
-            snapshot,
-            name,
-            corrections,
-            session.validate_generation,
-        )
-
-    def end() -> None:
-        """Release real exporter/session state as the UI controller does."""
-        exporter.abort_generation()
-        session.end_generation()
-        session.refresh()
-
     window._variant_controller = SimpleNamespace(
-        begin_generation=begin, end_generation=end, session=session, output_name="A"
+        generation_started=MagicMock(),
+        refresh=MagicMock(side_effect=session.refresh),
+        session=session,
     )
     window.project_path = str(tmp_path)
     window.pcbnew = SimpleNamespace(GetBoard=lambda: board)
     window._variant_mode = True
     window._legacy_board = window_module.JLCPCBTools._legacy_board.__get__(window)
-    window.build_generate_hook_env = (
-        window_module.JLCPCBTools.build_generate_hook_env.__get__(window)
-    )
     exporter.fill_zone_regions = lambda: []
 
     def plot(*_args: Any) -> None:
@@ -150,7 +137,7 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
     exporter.generate_excellon = drill
     hooks: list[str] = []
 
-    def hook(stage: str, _env: Any, allow_continue: bool) -> bool:
+    def hook(stage: str, _env: Any) -> bool:
         """Observe the handler's hook boundary without executing shell commands."""
         hooks.append(stage)
         return True
@@ -425,7 +412,7 @@ def test_changed_counter_after_pre_hook_rejects_stale_generation(
 ) -> None:
     """Another completed generation invalidates this operation's captured count."""
 
-    def hook(stage: str, env: dict[str, str], allow_continue: bool) -> bool:
+    def hook(stage: str, env: dict[str, str]) -> bool:
         """Change the persistent count through an independent connection."""
         generation.hooks.append(stage)
         if stage == "pre":
@@ -450,7 +437,7 @@ def test_success_commits_once_and_releases_writer_before_post_hook(
 ) -> None:
     """The post hook observes published files, committed count and no writer lock."""
 
-    def hook(stage: str, env: dict[str, str], allow_continue: bool) -> bool:
+    def hook(stage: str, env: dict[str, str]) -> bool:
         """Inspect final artifacts and reserve a writer from a separate connection."""
         generation.hooks.append(stage)
         expected = "1" if stage == "pre" else "2"
@@ -472,6 +459,7 @@ def test_success_commits_once_and_releases_writer_before_post_hook(
     generation.assert_generated_outputs()
     assert generation.store.get_generation_count() == 2
     assert generation.hooks == ["pre", "post"]
+    generation.window._variant_controller.generation_started.assert_called_once_with()
     generation.assert_released()
 
 
@@ -497,7 +485,8 @@ def test_catalog_review_uses_the_output_variant_assignment(
 
     generation.run()
 
-    lookup.assert_called_once_with("C200", refresh_rows=False)
+    lookup.assert_called_once()
+    assert str(lookup.call_args.args[0]) == "C200"
     (shown,) = pane.instances
     (finding,) = shown.findings
     assert finding.references == ("R1",)
@@ -520,7 +509,7 @@ def test_cancel_at_review_writes_nothing_and_releases_publication(
 
     (shown,) = pane.instances
     assert [f.title for f in shown.findings] == ["Copper zone GND on B.Cu has no fill"]
-    generation.window.report_generation_step.assert_any_call("Cancelled at review")
+    generation.window.progress.assert_any_call("Cancelled at review")
     generation.wx.MessageBox.assert_not_called()
     generation.assert_previous_outputs()
     assert generation.store.get_generation_count() == 1
@@ -552,27 +541,16 @@ def test_generate_anyway_publishes_what_a_clean_board_publishes(
 
 
 def test_post_hook_failure_warns_after_committing_outputs(
-    generation: Generation, monkeypatch: pytest.MonkeyPatch
+    generation: Generation,
 ) -> None:
-    """Use the actual hook UI handler to distinguish post-hook and export errors."""
+    """A failed post hook is a warning; the files and the count stay."""
 
-    def configured_hook(**kwargs: Any) -> Any:
-        """Stand in for the subprocess result only; preserve the hook UI behavior."""
-        stage = kwargs["stage"]
+    def hook(stage: str, _env: Any) -> bool:
+        """Fail only the hook that runs once the files are published."""
         generation.hooks.append(stage)
-        return SimpleNamespace(
-            command=["example-hook"],
-            succeeded=stage == "pre",
-            returncode=7,
-            stdout="",
-            stderr="post-hook example failed",
-            error_message=None,
-        )
+        return stage == "pre"
 
-    monkeypatch.setattr(generation.module, "run_configured_hook", configured_hook)
-    generation.window.run_generate_hook = (
-        generation.module.JLCPCBTools.run_generate_hook.__get__(generation.window)
-    )
+    generation.window.run_generate_hook = hook
     generation.run()
     generation.wx.MessageBox.assert_called_once()
     message, title = generation.wx.MessageBox.call_args.args
@@ -645,6 +623,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         MagicMock(return_value=report_board),
         raising=False,
     )
+    steps = record_steps(generation.window)
     reads: list[tuple[Any, Any, Any]] = []
     read_stages: list[str] = []
     boundaries = {
@@ -656,7 +635,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     def read_snapshot(board: Any, pcbnew: Any, *, netclass_source: Any = None) -> Any:
         """Read output state separately from the saved approval and production verifier."""
         reads.append((board, pcbnew, netclass_source))
-        stage = generation.window._current_generation_step
+        stage = steps[-1]
         read_stages.append(stage)
         assert board is report_board
         assert netclass_source is generation.window.pcbnew.GetBoard()

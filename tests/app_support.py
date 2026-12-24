@@ -7,7 +7,9 @@ below.
 """
 
 from collections.abc import Iterator, Sequence
+import importlib
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -17,11 +19,22 @@ from .wx_harness import load_siblings, module
 
 
 class Notices(list):
-    """The view's notifier: every notice the session sends, in order."""
+    """The view's notifier: every notice the session sends, in order.
+
+    ``steps`` lists the progress it reports, without the times.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.steps: list[str] = []
 
     def notice(self, notice: Any) -> None:
         """Record a notice."""
         self.append(notice)
+
+    def progress(self, text: str) -> None:
+        """Record a step that starts or ends."""
+        self.steps.append(re.sub(r" done \(\d+\.\ds\)$", " done", text))
 
     @property
     def texts(self) -> list[str]:
@@ -138,6 +151,7 @@ def app(tmp_path: Path) -> Iterator[SimpleNamespace]:
             notify=modules["app.notify"],
             session=session,
             Catalog=Catalog,
+            load=lambda name: importlib.import_module(f"{package}.{name}"),
         )
 
 

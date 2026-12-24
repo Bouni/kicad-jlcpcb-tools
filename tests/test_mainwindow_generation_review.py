@@ -59,12 +59,14 @@ def test_clean_board_generates_straight_through_without_extra_work(
         "Creating Gerber archive (.zip)",
         "Generating placement file (CPL)",
         "Generating BOM",
+        "Updating the generation count",
     ]
     window.save_board_for_drc.assert_not_called()
     counter.assert_not_called()
     window.count_order_number_placeholders.assert_called_once_with()
     window.logger.warning.assert_not_called()
     window.store.increment_generation_count.assert_called_once_with()
+    window.progress.assert_called_with("Fabrication data generation complete")
     wx.MessageBox.assert_not_called()
     wx.MessageDialog.assert_not_called()
 
@@ -118,7 +120,7 @@ def test_findings_from_every_check_arrive_in_one_pane(mainwindow_module, monkeyp
     assert shown.findings[0].references == ("C3", "C4", "C7")
     assert shown.lifecycle == ["show", "end modal", "exit hook", "destroy"]
     assert steps[-1] == "Running pre-export DRC check"
-    window.report_generation_step.assert_any_call("Cancelled at review")
+    window.progress.assert_called_with("Cancelled at review")
     wx.MessageBox.assert_not_called()
     wx.MessageDialog.assert_not_called()
     window.fabrication.generate_geber.assert_not_called()
@@ -143,9 +145,9 @@ def test_order_number_count_is_checked_once_and_reused_for_the_hooks(
     assert "Checking order/serial placeholders" in steps
     assert "Counting order/serial placeholders" not in steps
     assert [
-        c.kwargs["placeholder_count"]
-        for c in window.build_generate_hook_env.call_args_list
-    ] == [2, 2]
+        (hook.args[0], hook.args[1]["JLCPCB_PLACEHOLDER_COUNT"])
+        for hook in window.run_generate_hook.call_args_list
+    ] == [("pre", "2"), ("post", "2")]
     window.store.increment_generation_count.assert_called_once_with()
 
 
