@@ -1,10 +1,11 @@
 """Resolve the plugin's runtime settings from its shipped defaults.
 
 The plugin ships ``default_settings.json`` and keeps the user's own choices
-next to it in ``settings.json``.  Only the defaults file is tracked in git and
-packaged into the PCM archive, so toggling a checkbox while developing no
-longer dirties the repository, and an installed archive carries no settings
-file of its own to write over the choices the user made.
+in ``settings.json``, in the folder ``user_data`` finds for it.  Only the
+defaults file is tracked in git and packaged into the PCM archive, so toggling
+a checkbox while developing no longer dirties the repository, and an installed
+archive carries no settings file of its own to write over the choices the user
+made.
 
 The two files are merged rather than swapped: the defaults supply every key,
 the stored settings override the ones the user has actually changed.  A
@@ -35,9 +36,9 @@ def defaults_path(plugin_path) -> str:
     return os.path.join(plugin_path, DEFAULTS_FILENAME)
 
 
-def settings_path(plugin_path) -> str:
+def settings_path(settings_folder) -> str:
     """Return the path of the user's settings file."""
-    return os.path.join(plugin_path, SETTINGS_FILENAME)
+    return os.path.join(settings_folder, SETTINGS_FILENAME)
 
 
 def read_settings_file(path: str) -> Optional[dict[str, Any]]:  # noqa: UP045
@@ -126,15 +127,18 @@ def quarantine_settings_file(path: str) -> None:
     logger.warning("Moved damaged settings to %s, continuing with defaults", damaged)
 
 
-def resolve_settings(plugin_path) -> tuple[dict[str, Any], bool]:
+def resolve_settings(plugin_path, settings_folder=None) -> tuple[dict[str, Any], bool]:
     """Return the settings to run with and whether they must be written back.
+
+    ``settings_folder`` holds the user's file where that is not the plugin's
+    folder, which holds the defaults.
 
     The second element is ``True`` whenever the resolved settings differ from
     what is on disk -- a first run with no settings file, a newly added default,
     a migrated key, or a repaired combination -- so the caller can persist them
     and leave the file complete for the next launch.
     """
-    path = settings_path(plugin_path)
+    path = settings_path(settings_folder or plugin_path)
     stored = read_settings_file(path)
     if stored is None and os.path.exists(path):
         quarantine_settings_file(path)

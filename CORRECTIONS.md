@@ -147,11 +147,12 @@ storage incompatibility before retrying.
 Older versions did not record whether a missing pattern was never imported,
 deleted, or renamed. If an old archive remains, a missing pattern can be
 restored during its first migration. Completed migrations do not replay that
-archive over later repairs or deletions. Records restored after a source was
-already examined can be imported explicitly using the supported CSV formats.
-An interrupted initial default download resumes after recovery. Failure to start
-that optional download warns without disabling healthy corrections. Reopening
-does not refill corrections that were deliberately deleted.
+archive over later repairs or deletions, even if the data folder has moved.
+Records restored after a source was already examined can be imported explicitly
+using the supported CSV formats. An interrupted initial default download resumes
+after recovery. Failure to start that optional download warns without disabling
+healthy corrections. Reopening does not refill corrections that were
+deliberately deleted.
 
 The legacy `corrections/cpl_rotations_db.csv` file is no longer imported
 automatically. Existing CSV files and their `.backup` archives are left untouched.

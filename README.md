@@ -102,6 +102,23 @@ In order to get it working you can run the following 3 commands:
 
 See [issue #94](https://github.com/Bouni/kicad-jlcpcb-tools/issues/94) for more info.
 
+### Where your settings and databases are
+
+A plugin installed with the Plugin and Content Manager keeps its `settings.json` and its data folder `jlcpcb` (parts database, global corrections and part preferences) in KiCad's settings, in the folder `plugins/com.github.bouni.kicad-jlcpcb-tools` below:
+
+- Windows: `%APPDATA%\kicad\<version>`
+- macOS: `~/Library/Preferences/kicad/<version>`
+- Linux: `~/.config/kicad/<version>`, or `~/.var/app/org.kicad.KiCad/config/kicad/<version>` with Flatpak
+
+A git checkout keeps both in its own folder instead.
+
+What this means for you:
+
+- **Updating** the plugin does not touch that folder. Older versions kept everything in the plugin's own folder, and the first start after the update moves it. Close all other KiCad windows before that: one that still runs the older version would look for its files in the old place. If another KiCad version uses these databases through its "Database directory", choose the new folder there.
+- **Uninstalling** the plugin leaves it behind. If you no longer need your settings and databases, delete it afterwards. The parts database takes up about 800 MB, or 5 GB with all parts.
+- **A new KiCad version**, such as 11.0 after 10.0, starts with a new folder. To keep your settings and databases, close KiCad and copy the old folder to the new place.
+- **To keep the databases somewhere else**, choose a "Database directory" in the plugin's settings.
+
 ## Usage 🥳
 
 To access the plugin choose `Tools → External Plugins → JLCPCB Tools` from the *PCB Editor* menus
@@ -362,6 +379,7 @@ Going back to an older version, or using two versions side by side, is not somet
 - **Global corrections and part preferences** are kept in `global.db` in the data folder since version 2026.12.10, and in `corrections.db` and `mappings.db` before that. A newer version imports an older version's files once, and only into lists that are still empty in `global.db`. The default corrections, downloaded at the first start, already fill the list of corrections. After that, neither version sees what you add in the other.
 - **To restore an older `corrections.db` or `mappings.db`** from a backup, close KiCad, move `global.db` out of the data folder, put the old files in and start the plugin again. This replaces both lists, so export them first if you want to keep anything.
 - **To carry entries over**, export them as CSV in one version and import that file in the other. Corrections are exported from and imported into the list that is active, so do this on a board without its own corrections. Imported entries replace those for the same footprint pattern, or the same footprint and value. An export from an older version includes the default corrections it downloaded. Corrections for a single LCSC part number are not in the CSV, and older versions do not have them.
+- **The databases** stay in KiCad's settings. Version 2026.12.10 finds them through "Database directory", which the move sets in the old `settings.json`. Versions 2026.04.01 to 2026.04.03 bring their own `settings.json`, so choose the folder there yourself. Older versions have no such setting and start with empty databases.
 - **Fabrication files** made with an older version do not use the global corrections you entered in a newer one. Check part numbers and rotations before you order.
 
 ### Generate fabrication data
@@ -652,6 +670,8 @@ two-part versions belong to nightlies:
       files an update must not delete (`KEEP_ON_UPDATE`), and updates repository.json
 1. The plugin should now be visible to users via the plugin manager.
 
+An installed plugin keeps the user's files in KiCad's settings (core/user_data.py). The list is for an update from a
+version that kept them in the plugin's folder, so that they are still there for the new version to move.
 An update deletes the plugin's folder except for the files that list matches: settings.json and everything in jlcpcb/.
 (If KiCad fails to unpack the update, or the user cancels it, KiCad deletes those as well.)
 KiCad reads the list from packages.json for an update from the repository, and from the zip's metadata.json only for

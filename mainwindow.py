@@ -68,6 +68,7 @@ from .core.settings_persistence import (
     load_settings_document,
     save_settings_document,
 )
+from .core.user_data import UserData
 from .correction_data import Correction, match_correction
 from .corrections import CorrectionManagerDialog
 from .copper_zone_dialog import EmptyCopperZonesDialog
@@ -364,7 +365,12 @@ class JLCPCBTools(wx.Frame):
         self.hide_bom_parts = False
         self.hide_pos_parts = False
         self.settings = {}
-        self.load_settings()
+        try:
+            self.load_settings()
+        except Exception:
+            # Hidden, this frame would keep KiCad running.
+            self.Destroy()
+            raise
         # Normalize and write-back BOM-estimator settings into the in-memory
         # dict so subsequent reads see canonical values. The on-disk JSON is
         # not rewritten here; the next settings change or window close saves it.
@@ -1408,6 +1414,15 @@ class JLCPCBTools(wx.Frame):
         """Initialize the parts library and start a new catalog snapshot."""
         self._catalog_ready = False
         self._invalidate_catalog_details()
+        user_data = self.user_data
+        if user_data.waiting:
+            # load_settings() tried before there was a log to show this in.
+            self.logger.warning(
+                "Not all settings and databases in %s are in %s yet. The next start "
+                "tries again. Close any other program that uses them first.",
+                user_data.plugin,
+                user_data.home,
+            )
         self.library = Library(self)
         try:
             if (
@@ -2973,9 +2988,22 @@ class JLCPCBTools(wx.Frame):
         """Write text to the logbox."""
         self.logbox.WriteText(e.msg)
 
+    @property
+    def user_data(self) -> UserData:
+        """Where this copy of the plugin keeps the user's settings and databases."""
+        return UserData.find(PLUGIN_PATH, lambda: self.session.backend.settings_dir())
+
     def load_settings(self) -> None:
-        """Load settings, seeding anything unset from default_settings.json."""
-        self.settings = load_settings_document(PLUGIN_PATH)
+        """Load settings, seeding anything unset from default_settings.json.
+
+        An earlier version kept them and the databases in the plugin's folder.
+        This is the first thing to need either, so move them here.
+        """
+        user_data = self.user_data
+        if user_data.waiting:
+            with wx.BusyInfo("Moving the settings and databases of JLCPCB Tools..."):
+                user_data.move()
+        self.settings = load_settings_document(PLUGIN_PATH, user_data.settings)
 
     def decode_mainwindow_highlight_value(self, value: str) -> tuple[str, list[str]]:
         """Decode params cell text, optionally disabling highlight terms by setting."""
@@ -2988,7 +3016,9 @@ class JLCPCBTools(wx.Frame):
         self, variant_patch: Optional[VariantPreferencePatch] = None
     ) -> None:
         """Merge explicit variant changes without overwriting other windows' choices."""
-        saved = save_settings_document(PLUGIN_PATH, self.settings, variant_patch)
+        saved = save_settings_document(
+            self.user_data.settings, self.settings, variant_patch
+        )
         # Modeless children share this dictionary with the main window.
         self.settings.clear()
         self.settings.update(saved)
