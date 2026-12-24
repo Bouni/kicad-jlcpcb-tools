@@ -53,6 +53,47 @@ def test_a_view_tells_when_the_open_board_was_edited(
     view.close()
 
 
+class _NoLongerMine(Exception):
+    """What a caller's guard raises once it may not read the board any more."""
+
+
+def test_a_guard_can_stop_a_view_at_every_read(variant_board: MakeBoard) -> None:
+    """It is asked before the first read and after the last, and nothing hides its no."""
+    backend = variant_board(_PARTS, _VARIANTS).backend
+    asked = 0
+    refuse_at = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked == refuse_at:
+            raise _NoLongerMine
+
+    backend.board_view("Lite", guard).close()
+    times = asked
+    assert times >= 2
+    for refusal in range(1, times + 1):
+        asked, refuse_at = 0, refusal
+        with pytest.raises(_NoLongerMine):
+            backend.board_view("Lite", guard)
+        assert asked == refusal
+    backend.board_view("Lite").close()
+
+
+def test_a_guard_refuses_a_view_before_a_missing_board_is_noticed(
+    variant_board: MakeBoard,
+) -> None:
+    """The caller hears its own reason, whichever backend it asks."""
+    made = variant_board(_PARTS, _VARIANTS)
+    made.close()
+
+    def refuse() -> None:
+        raise _NoLongerMine
+
+    with pytest.raises(_NoLongerMine):
+        made.backend.board_view("Lite", refuse)
+
+
 def test_a_view_needs_a_variant_the_board_has(
     variant_board: MakeBoard, backend_modules: SimpleNamespace
 ) -> None:

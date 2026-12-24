@@ -78,11 +78,15 @@ class SwigBackend:
         """
         return read_snapshot(self._board(), self._dialect)
 
-    def board_view(self, variant: str) -> SwigBoardView:
+    def board_view(
+        self,
+        variant: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> SwigBoardView:
         """Copy the open board and switch the copy to one of its design variants."""
         if not self._dialect.holds_variants:
             raise Unsupported(f"KiCad {self._dialect.major} has no design variants")
-        return SwigBoardView(self._board, self._pcbnew, variant)
+        return SwigBoardView(self._board, self._pcbnew, variant, guard or unguarded)
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""

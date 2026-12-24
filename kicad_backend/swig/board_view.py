@@ -11,7 +11,7 @@ from typing import Any, Optional
 import weakref
 
 from .. import BOARD_REPLACED, BackendError, BoardChanged
-from .read import board_identity
+from .read import board_identity, unguarded
 
 
 def _digest(content: str) -> str:
@@ -50,8 +50,13 @@ def _parse_board(content: str, name: str, pcbnew: Any) -> Any:
     return board
 
 
-def _board_content(board: Any, pcbnew: Any) -> str:
-    """Format a board without synchronizing its project or font files."""
+def _board_content(
+    board: Any, pcbnew: Any, guard: Callable[[], None] = unguarded
+) -> str:
+    """Format a board without synchronizing its project or font files.
+
+    ``guard`` runs before every read of the board.
+    """
     header = (
         f"(kicad_pcb (version {int(pcbnew.SEXPR_BOARD_FILE_VERSION)}) "
         f'(generator "pcbnew") (generator_version "{pcbnew.GetMajorMinorVersion()}")'
@@ -59,9 +64,15 @@ def _board_content(board: Any, pcbnew: Any) -> str:
     # BOARD() creates/replaces scripting projects and is unavailable inside
     # PCB Editor. Parse a trusted empty board instead; it has no project.
     context = _parse_board(header + ")", "empty formatting context", pcbnew)
+    guard()
     context.SetCopperLayerCount(board.GetCopperLayerCount())
-    context.SetEnabledLayers(board.GetEnabledLayers())
-    for layer in board.GetEnabledLayers().Seq():
+    guard()
+    enabled = board.GetEnabledLayers()  # The board's own set, not a copy of it.
+    guard()
+    context.SetEnabledLayers(enabled)
+    guard()
+    for layer in enabled.Seq():
+        guard()
         context.SetLayerName(layer, board.GetLayerName(layer))
 
     # KiCad 10's formatter retains a board for layer names/copper count and
@@ -73,6 +84,7 @@ def _board_content(board: Any, pcbnew: Any) -> str:
     writer.FormatBoardToFormatter(discarded, context)
     formatter = pcbnew.STRING_FORMATTER()
     writer.SetOutputFormatter(formatter)
+    guard()
     writer.Format(board)
     return header + formatter.GetString() + ")"
 
@@ -87,15 +99,24 @@ def _text_variables(clone: Any) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _copy_board(source: Any, content: str, pcbnew: Any, variant: str) -> Any:
-    """Parse a board's content into a copy of it switched to ``variant``."""
+def _copy_board(
+    source: Any, content: str, pcbnew: Any, variant: str, guard: Callable[[], None]
+) -> Any:
+    """Parse a board's content into a copy of it switched to ``variant``.
+
+    ``guard`` runs before every read of the source, and before the copy is
+    given its project.
+    """
     clone = _parse_board(content, "copy of the board", pcbnew)
     try:
         clone.SetCurrentVariant(variant)
         if str(clone.GetCurrentVariant()) != variant:
             raise BackendError(f"KiCad could not select design variant {variant!r}")
+        guard()
         clone.SetFileName(source.GetFileName())
+        guard()
         project = source.GetProject()
+        guard()
         if project is not None:
             # Reference-only attachment preserves native variant/project text
             # without replacing shared project settings. Never reattach.
@@ -110,21 +131,31 @@ class SwigBoardView:
     """The open board as it was when the view was made, showing one design variant.
 
     The copy borrows the open board's project, which KiCad frees with that
-    board. So the two checks refuse once the editor has another board or none.
+    board. So the two checks refuse once the editor has another board or none,
+    and so does making the view.
+
+    ``guard`` runs before every read of the open board and after the last.
     """
 
     def __init__(
-        self, open_board: Callable[[], Any], pcbnew: Any, variant: str
+        self,
+        open_board: Callable[[], Any],
+        pcbnew: Any,
+        variant: str,
+        guard: Callable[[], None],
     ) -> None:
         self._open_board = open_board
         self._pcbnew = pcbnew
+        guard()
         source = open_board()
-        self._source_identity = board_identity(source)
-        content = _board_content(source, pcbnew)
+        self._source_identity = board_identity(source, guard)
+        content = _board_content(source, pcbnew, guard)
         self._source_digest = _digest(content)
-        clone = _copy_board(source, content, pcbnew, variant)
+        clone = _copy_board(source, content, pcbnew, variant, guard)
         try:
+            self._source(guard)
             self._shown_variables = _text_variables(clone)
+            guard()
         except BaseException:
             _release(clone)
             raise
@@ -148,10 +179,11 @@ class SwigBoardView:
         if clone is not None:
             _release(clone)
 
-    def _source(self) -> Any:
+    def _source(self, guard: Callable[[], None] = unguarded) -> Any:
         """Return the board the view copied; raise BoardChanged if it is not open."""
+        guard()
         board = self._open_board()
-        if board_identity(board) != self._source_identity:
+        if board_identity(board, guard) != self._source_identity:
             raise BoardChanged(BOARD_REPLACED)
         return board
 

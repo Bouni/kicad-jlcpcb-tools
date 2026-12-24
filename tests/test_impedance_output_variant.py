@@ -68,7 +68,7 @@ def _variant_controls(
     monkeypatch.setattr(adapter, "snapshot_board", snapshot)
 
     class Owner:
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: Any = None) -> None:
             self.board = board(name)
             self.closed = False
             self.close_calls = 0
@@ -226,7 +226,7 @@ def test_saved_approval_rejects_selection_change_even_without_variant_text(
     state.live.drawings = ()
     original_factory = harness.backend.board_view
 
-    def without_text(name: str) -> Any:
+    def without_text(name: str, _guard: Any) -> Any:
         owner = original_factory(name)
         owner.board.drawings = ()
         return owner
@@ -468,7 +468,7 @@ def test_variant_copy_changed_during_creation_is_not_adopted(
     controls, state = _variant_controls(harness, monkeypatch)
     original = harness.backend.board_view
 
-    def changing_copy(name: str) -> Any:
+    def changing_copy(name: str, _guard: Any) -> Any:
         owner = original(name)
         if change == "selection":
             state.session.output_variant = "B"

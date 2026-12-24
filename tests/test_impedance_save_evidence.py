@@ -83,7 +83,7 @@ def save_api(
     class Owner:
         """Retain a detached output board until the real session releases it."""
 
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: object = None) -> None:
             self.board = SimpleNamespace(variant=name)
             self.closed = False
             state.owners.append(self)

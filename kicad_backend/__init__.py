@@ -263,11 +263,19 @@ class BoardBackend(Protocol):
         """
         ...
 
-    def board_view(self, variant: str) -> BoardView:
+    def board_view(
+        self,
+        variant: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardView:
         """Show the open board as ``variant`` has it, "" being the Default variant.
 
         Default is a view of its own as well, since the editor may be showing
         another variant.
+
+        ``guard`` is the caller's, as for ``info``: it is called before every
+        read of the open board and after the last. A view it refuses is not
+        made.
 
         Raise BoardChanged when no board is open, Unsupported on a KiCad
         without design variants, and BackendError when the board has no such

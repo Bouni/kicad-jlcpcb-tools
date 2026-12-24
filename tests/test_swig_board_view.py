@@ -1,5 +1,6 @@
 """The SWIG backend's view of a design variant, over stand-ins for KiCad's objects."""
 
+from collections.abc import Callable
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -72,7 +73,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(
         board_view,
         "_board_content",
-        lambda board, _pcbnew: json.dumps(board.properties),
+        lambda board, *_args: json.dumps(board.properties),
     )
 
     class IO:
@@ -130,6 +131,167 @@ def test_a_view_that_cannot_be_made_releases_its_copy(
     assert not native.clones[0]._jlcpcb_release.alive
     assert native.source.variant == "B"
     assert native.project.settings == "source"
+
+
+_BOARD_READS = frozenset(
+    {
+        "this",
+        "m_Uuid",
+        "GetFileName",
+        "GetProject",
+        "GetCopperLayerCount",
+        "GetEnabledLayers",
+        "GetLayerName",
+        "Format",
+    }
+)
+
+
+class _Source:
+    """An open board whose every read is announced before it is answered."""
+
+    def __init__(self, on_read: Callable[[str], None]) -> None:
+        self.on_read = on_read
+        self.this = 7
+        self.m_Uuid = SimpleNamespace(AsString=lambda: "board-uuid")
+
+    def __getattribute__(self, name: str) -> Any:
+        if name in _BOARD_READS:
+            object.__getattribute__(self, "on_read")(name)
+        return object.__getattribute__(self, name)
+
+    def GetFileName(self) -> str:
+        return "board.kicad_pcb"
+
+    def GetProject(self) -> object:
+        return SimpleNamespace()
+
+    def GetCopperLayerCount(self) -> int:
+        return 2
+
+    def GetEnabledLayers(self) -> SimpleNamespace:
+        """Return the board's own set, as KiCad does, so using it reads the board."""
+        on_read = self.on_read
+        return SimpleNamespace(
+            read=lambda: on_read("enabled layers"),
+            Seq=lambda: on_read("Seq") or [0, 2],
+        )
+
+    def GetLayerName(self, layer: int) -> str:
+        return f"layer {layer}"
+
+    def Format(self) -> None:
+        """Stand for all that KiCad's writer reads."""
+
+
+def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
+    """Make a view whose board closes in native call ``stop``, counted from one.
+
+    Return the calls and the copies KiCad parsed. Reading the board after it
+    closed fails the test; using a copy or the writer then does not.
+    """
+    calls: list[str] = []
+    copies: list[MagicMock] = []
+
+    def closed() -> bool:
+        return 0 < stop <= len(calls)
+
+    def read(name: str) -> None:
+        assert not closed(), f"{name} after the board closed in {calls[stop - 1]}"
+        calls.append(name)
+
+    def guard() -> None:
+        if closed():
+            raise PermissionError
+
+    def announce(owner: MagicMock, *names: str) -> None:
+        for name in names:
+            getattr(owner, name).side_effect = lambda *_args, name=name: calls.append(
+                name
+            )
+
+    source = _Source(read)
+
+    def get_board() -> _Source:
+        read("GetBoard")
+        return source
+
+    def parse(*_args: Any) -> MagicMock:
+        calls.append("DoLoad")
+        copy = MagicMock()
+        announce(
+            copy,
+            "SetCopperLayerCount",
+            "SetLayerName",
+            "SetCurrentVariant",
+            "SetFileName",
+        )
+        copy.SetProject.side_effect = lambda *_args: read("SetProject")
+        copy.SetEnabledLayers.side_effect = lambda layers: layers.read()
+        copy.GetCurrentVariant.side_effect = lambda: (
+            calls.append("GetCurrentVariant") or "A"
+        )
+        copy.SynchronizeProperties.side_effect = lambda: read("project variables")
+        copy.GetProperties.side_effect = lambda: calls.append("GetProperties") or {}
+        copies.append(copy)
+        return copy
+
+    writer = MagicMock()
+    announce(writer, "FormatBoardToFormatter", "SetOutputFormatter")
+    writer.DoLoad.side_effect = parse
+    writer.Format.side_effect = lambda board: board.Format()
+    pcbnew = SimpleNamespace(
+        SEXPR_BOARD_FILE_VERSION=20250000,
+        GetMajorMinorVersion=lambda: "10.0",
+        PCB_IO_KICAD_SEXPR=lambda: writer,
+        STRING_LINE_READER=MagicMock(),
+        STRING_FORMATTER=lambda: SimpleNamespace(GetString=lambda: ""),
+    )
+    if stop:
+        with pytest.raises(PermissionError):
+            board_view.SwigBoardView(get_board, pcbnew, "A", guard)
+    else:
+        board_view.SwigBoardView(get_board, pcbnew, "A", guard)
+    return calls, copies
+
+
+_NATIVE_CALLS = _view_closing_in(0)[0]
+
+
+@pytest.mark.parametrize(
+    "stop",
+    range(1, len(_NATIVE_CALLS) + 1),
+    ids=[f"{number}-{name}" for number, name in enumerate(_NATIVE_CALLS, 1)],
+)
+def test_a_board_closed_while_a_view_is_made_is_not_read_again(stop: int) -> None:
+    """Nor is its project, whichever call it closes in; a copy made is released."""
+    _calls, copies = _view_closing_in(stop)
+    for copy in copies[1:]:  # The first one only gives the writer its layers.
+        copy._jlcpcb_release.assert_called_once_with()
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["closed", "replaced"])
+def test_a_board_gone_while_it_is_copied_gives_no_view(
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """KiCad frees the project the copy has just borrowed, so it is not read."""
+    board = type(native.source)
+    attach = board.SetProject
+    after = board() if replaced else None
+
+    def closing(clone: Any, project: Any, reference_only: bool) -> None:
+        attach(clone, project, reference_only)
+        native.pcbnew.GetBoard = lambda: after
+
+    freed = MagicMock(side_effect=AssertionError("Read the freed project"))
+    monkeypatch.setattr(board, "SetProject", closing)
+    monkeypatch.setattr(board, "SynchronizeProperties", freed)
+
+    with pytest.raises(BoardChanged):
+        native.backend.board_view("A")
+
+    freed.assert_not_called()
+    assert native.destroyed == [native.clones[0].this]
 
 
 def test_a_view_tells_edits_of_the_board_from_edits_of_the_project_text(

@@ -129,11 +129,14 @@ class OutputBoardSession:
             source, variant = revision
             if variant is None:
                 return source
-            view = self.controls.backend.board_view(variant)
+            guard: Optional[Callable[[], None]] = None
             published_guard: Optional[Callable[[], None]] = None
+            reader = getattr(self.controls, "_output_source_reader", None)
+            if isinstance(reader, SourceSnapshotReader):
+                guard = reader.lifetime_guard()
+            view = self.controls.backend.board_view(variant, guard)
             try:
                 current = self.controls.snapshot_output_board(view.board)
-                reader = getattr(self.controls, "_output_source_reader", None)
                 if isinstance(reader, SourceSnapshotReader):
                     published_guard = reader.lifetime_guard()
                 if self.controls._source_revision() != revision:

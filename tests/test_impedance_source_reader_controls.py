@@ -7,10 +7,12 @@ import importlib
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
-from kicad_backend.swig import SwigBackend
+from kicad_backend import BoardChanged
+from kicad_backend.swig import SwigBackend, board_view
 
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_mainwindow_impedance_flow import runtime
@@ -404,7 +406,7 @@ def test_output_owner_close_invalidates_reader_before_native_release(
     class Owner:
         """Expose native lifetime ordering independently of its Python wrapper."""
 
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: Any = None) -> None:
             self.board = SimpleNamespace(
                 version="output",
                 this=303,
@@ -449,7 +451,7 @@ def test_failed_output_preparation_clears_only_its_own_published_slot(
     class Owner:
         """Observe reader ownership at the exact native destruction boundary."""
 
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: Any = None) -> None:
             self.board = SimpleNamespace(
                 version="output",
                 this=303 + len(owners),
@@ -515,6 +517,7 @@ class _FreeableBoard:
             "m_Uuid",
             "version",
             "GetFileName",
+            "GetProject",
             "GetCurrentVariant",
             "GetVariantNamesForUI",
         }
@@ -530,6 +533,9 @@ class _FreeableBoard:
     def GetFileName(self) -> str:
         self.while_reading()
         return self.path
+
+    def GetProject(self) -> Any:
+        return SimpleNamespace()
 
     def GetCurrentVariant(self) -> str:
         return self.name
@@ -548,7 +554,7 @@ def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
     class Owner:
         """Invalidate the allocation while leaving the borrowed Python wrapper alive."""
 
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: Any = None) -> None:
             allocations.append(303 + len(allocations))
             self.board = _FreeableBoard(
                 name, allocations[-1], api.native.board_path, dead_reads
@@ -621,6 +627,74 @@ def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
 
     assert board.closed
     assert dead_reads == [] and api.state.proofs == []
+
+
+def _output_over_the_live_board(
+    api: SimpleNamespace,
+) -> tuple[Any, _FreeableBoard, list[str]]:
+    """Review output variant A over the SWIG backend's view of a live board."""
+    _output(api)
+    dead_reads: list[str] = []
+    board = _FreeableBoard("", 101, api.native.board_path, dead_reads)
+    api.native.board = board
+    api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
+    api.controls.backend = SwigBackend(api.native.pcbnew)
+    output = api.native.integration.OutputBoardSession(api.controls, lambda: None)
+    return output, board, dead_reads
+
+
+def test_a_live_board_closed_as_its_output_view_is_made_is_not_read_again(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The view asks the controls' guard after its first read of the board."""
+    api = reader_api
+    output, board, dead_reads = _output_over_the_live_board(api)
+    make_view = api.controls.backend.board_view
+
+    def close() -> None:
+        api.controls.close()
+        board.closed = True
+
+    def view(*args: Any) -> Any:
+        board.while_naming = _on_call(1, close)
+        return make_view(*args)
+
+    monkeypatch.setattr(api.controls.backend, "board_view", view)
+    evidence = importlib.import_module(
+        api.native.integration.__package__ + ".source_evidence"
+    )
+    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+        output.snapshot()
+
+    assert board.closed
+    assert dead_reads == []
+    assert output.view is None
+
+
+def test_an_output_view_reads_no_text_from_a_project_kicad_freed(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad frees the project with its board, even while the copy borrows it."""
+    api = reader_api
+    output, board, dead_reads = _output_over_the_live_board(api)
+    clone = MagicMock()
+    clone.GetCurrentVariant.return_value = "A"
+
+    def close(_project: Any, _reference_only: bool) -> None:
+        board.closed = True
+        api.native.pcbnew.GetBoard = lambda: None
+
+    clone.SetProject.side_effect = close
+    monkeypatch.setattr(board_view, "_board_content", lambda *_args: "content")
+    monkeypatch.setattr(board_view, "_parse_board", lambda *_args: clone)
+
+    with pytest.raises(BoardChanged):
+        output.snapshot()
+
+    clone.SynchronizeProperties.assert_not_called()
+    clone._jlcpcb_release.assert_called_once_with()
+    assert dead_reads == []
+    assert output.view is None
 
 
 def _through_the_window(api: SimpleNamespace, runtime: Any) -> Any:

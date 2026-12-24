@@ -310,12 +310,20 @@ class FakeBackend:
             self.current_variant,
         )
 
-    def board_view(self, variant: str) -> FakeBoardView:
+    def board_view(
+        self,
+        variant: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> FakeBoardView:
         """Show the board as one of its design variants has it."""
         major = int(self.capabilities.kicad_version.partition(".")[0])
         if major < 10:
             raise Unsupported(f"KiCad {major} has no design variants")
+        if guard is not None:
+            guard()
         view = FakeBoardView(self, variant)
+        if guard is not None:
+            guard()
         if variant not in {definition.name for definition in view.board.variants}:
             raise BackendError(f"The board has no design variant {variant!r}")
         return view
