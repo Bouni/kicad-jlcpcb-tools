@@ -2022,11 +2022,15 @@ class Library:
         target = self.globalcorrectionsdb_file
         if not Path(target).exists():
             return
-        archives = {
-            Path(path).name: (key, path)
-            for key, (path, _) in self._legacy_archives().items()
-            if Path(path).exists()
-        }
+        folder = Path(self.datadir).resolve()
+        archives: dict[tuple[str, ...], tuple[str, str]] = {}
+        for key, (path, _) in self._legacy_archives().items():
+            if Path(path).exists():
+                archives[(Path(path).name,)] = (key, path)
+                # The record of a link has the path of the file it leads to.
+                file = Path(path).resolve()
+                if folder in file.parents:
+                    archives.setdefault(file.relative_to(folder).parts, (key, path))
 
         def here(key: object) -> Optional[tuple[str, str]]:  # noqa: UP045
             """Return the archive's key and path in this folder, if it moved here.
@@ -2035,8 +2039,16 @@ class Library:
             keys as they are stored, which is how a transfer looks for them.
             """
             record = _LEGACY_KEY.fullmatch(key) if isinstance(key, str) else None
-            archive = archives.get(PureWindowsPath(record[1]).name) if record else None
-            return archive if archive and archive[0] != key else None
+            if not record or any(key == current for current, _ in archives.values()):
+                return None
+            file = Path(record[1])
+            if folder in file.parents and file.exists():
+                # Still here, so another file with its name is not the same one.
+                return archives.get(file.relative_to(folder).parts)
+            parts = PureWindowsPath(record[1]).parts
+            places = [place for place in archives if parts[-len(place) :] == place]
+            # A file in a subfolder can have the name of an archive.
+            return archives[max(places, key=len)] if places else None
 
         with contextlib.closing(self._read_database(target)) as con:
             completed, states = self._correction_metadata(con)
