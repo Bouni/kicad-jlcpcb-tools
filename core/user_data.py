@@ -15,6 +15,7 @@ Nothing here imports wx or pcbnew.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
 import errno
@@ -23,9 +24,9 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Optional, Union
+from typing import IO, Any, Optional, Union
 
-from .file_lock import file_lock
+from .file_lock import file_lock, hold_file
 from .settings_defaults import SETTINGS_FILENAME, read_settings_file
 from .settings_persistence import write_settings_document
 
@@ -33,12 +34,22 @@ PACKAGE_ID = "com.github.bouni.kicad-jlcpcb-tools"
 # KiCad names the folder it installs a package in after its identifier.
 _INSTALLED_FOLDER = PACKAGE_ID.replace(".", "_")
 _DATABASES = "jlcpcb"
+_HOLD_PREFIX = ".in-use-"
 _COPY_PREFIX = _DATABASES + ".copy-"
-# Only a folder with this file in it is an unfinished copy, and can be deleted.
+# A folder of the prefix above can be deleted only with this file in it. With the
+# file in the old and the new databases, the new ones are a copy not in use yet.
 _COPY_MARKER = ".unfinished-copy-of-jlcpcb-tools"
 _LOCK_TIMEOUT_SECONDS = 5.0
 
 logger = logging.getLogger(__name__)
+
+
+def release_databases(held: Optional[IO[bytes]]) -> None:
+    """Let the next window move the databases that ``hold_databases`` kept here."""
+    if held is not None:
+        # The user can have deleted the folder in the meantime.
+        with suppress(OSError):
+            held.close()
 
 
 @dataclass(frozen=True)
@@ -81,7 +92,9 @@ class UserData:
     @property
     def waiting(self) -> bool:
         """Whether there is something left to do for ``move``."""
-        if any(
+        if self.home == self.plugin:
+            return False
+        if self._is_marked(self.home) or any(
             self._folder_of(name) != self.home
             for name in (SETTINGS_FILENAME, _DATABASES)
         ):
@@ -96,15 +109,41 @@ class UserData:
 
         That includes a link to a drive that is not there at the moment.
         """
-        waits = os.path.lexists(self.plugin / name) and not (self.home / name).exists()
+        moved = (self.home / name).exists() and not (
+            name == _DATABASES and self._cut_off
+        )
+        waits = os.path.lexists(self.plugin / name) and not moved
         return self.plugin if waits else self.home
 
-    def move(self) -> None:
+    @staticmethod
+    def _is_marked(folder: Path) -> bool:
+        """Whether the databases in a folder are part of an unfinished copy."""
+        return (folder / _DATABASES / _COPY_MARKER).exists()
+
+    @property
+    def _cut_off(self) -> bool:
+        """Whether a move ended between its copy and the removal of the original."""
+        old, new = self.plugin / _DATABASES, self.home / _DATABASES
+        return (
+            self._is_marked(self.plugin)
+            and self._is_marked(self.home)
+            # The user can have made one a link to the other since. And another
+            # window can finish the move at any time, so this must not fail then.
+            and os.path.realpath(old) != os.path.realpath(new)
+        )
+
+    def move(self) -> Optional[IO[bytes]]:
         """Move the files home. What cannot move stays in use where it is.
 
-        The next start tries again. Raise TimeoutError while another KiCad is
-        moving them: files opened now would be gone, or old, in a moment.
+        The next start tries again. Return what ``hold_databases`` does, to keep
+        until the window closes. No other window moves anything until then: this
+        one could not read its databases any more.
+
+        Raise TimeoutError while another KiCad is moving them: files opened now
+        would be gone, or old, in a moment.
         """
+        if not self.waiting:
+            return self.hold_databases()
         try:
             self.home.mkdir(parents=True, exist_ok=True)
             with file_lock(
@@ -115,18 +154,55 @@ class UserData:
                     "JLCPCB Tools. Try again in a minute."
                 ),
             ):
-                self._move_settings()
-                self._move_databases()
-                self._update_old_settings()
+                try:
+                    self._require_unused_databases()
+                    self._move_settings()
+                    self._move_databases()
+                    self._update_old_settings()
+                except OSError as error:
+                    self._log_failure(error)
+                return self.hold_databases()
         except TimeoutError:
             raise
         except OSError as error:
-            logger.warning(
-                "Could not move everything from %s to %s: %s",
-                self.plugin,
-                self.home,
-                error,
-            )
+            self._log_failure(error)
+            return self.hold_databases()
+
+    def _log_failure(self, error: OSError) -> None:
+        """Say why some of the files are still in the plugin's folder."""
+        logger.warning(
+            "Could not move everything from %s to %s: %s", self.plugin, self.home, error
+        )
+
+    def hold_databases(self) -> Optional[IO[bytes]]:
+        """Lock a file beside the databases if another window could move them."""
+        folder = self.databases
+        if self.plugin.name != _INSTALLED_FOLDER or folder.parent != self.plugin:
+            return None
+        try:
+            # A window that does not know where they belong makes them here.
+            folder.mkdir(exist_ok=True)
+            # KiCad spares this folder, so an update can go on with the file open.
+            held = tempfile.NamedTemporaryFile(prefix=_HOLD_PREFIX, dir=folder)
+            hold_file(held)
+        except OSError:
+            # Nothing can move from a folder that takes no files, or is not there.
+            return None
+        return held
+
+    def _require_unused_databases(self) -> None:
+        """Raise OSError if another window uses the databases where they are."""
+        for path in (self.plugin / _DATABASES).glob(_HOLD_PREFIX + "*"):
+            try:
+                # Windows refuses to open it already.
+                with path.open("r+b") as handle:
+                    hold_file(handle)
+            except OSError as error:
+                raise OSError(
+                    f"another window of the plugin is using the databases ({error})"
+                ) from error
+            # Its window has crashed.
+            path.unlink()
 
     def _move_settings(self) -> None:
         """Copy the settings; the old file stays for an older version to read."""
@@ -141,8 +217,21 @@ class UserData:
     def _move_databases(self) -> None:
         """Move the databases, leaving no folder for KiCad to complain about."""
         source, target = self.plugin / _DATABASES, self.home / _DATABASES
+        for leftover in self.home.glob(_COPY_PREFIX + "*"):
+            if (leftover / _COPY_MARKER).is_file():
+                self._discard_copy(leftover)
+        if self._cut_off:
+            # Only the old folder has been in use since, by an older version.
+            unused = self._new_copy_folder()
+            os.rename(target, unused / _DATABASES)
+            self._discard_copy(unused)
+        elif self._is_marked(self.home):
+            (target / _COPY_MARKER).unlink()
         if not source.is_dir() or target.exists():
             return
+        if self._is_marked(self.plugin):
+            # An earlier copy was cut off before it was whole.
+            (source / _COPY_MARKER).unlink()
         try:
             if source.is_symlink():
                 # The user's link. A relative one would lead nowhere from here.
@@ -182,22 +271,32 @@ class UserData:
                 os.symlink(leads_to, new, target_is_directory=file.is_dir())
                 os.replace(new, link)
 
-    def _copy_databases(self, source: Path, target: Path) -> None:
-        """Move the databases to another drive, using the copy once it is whole.
+    def _new_copy_folder(self) -> Path:
+        """Make a folder for an unfinished copy.
 
-        Any other folder here can be one the user chose for databases. So each
-        folder this makes has a new name, and only those are deleted.
+        Any folder that is here already can be one the user chose for databases.
+        So this has a new name, and only a folder made here is ever deleted.
         """
-        for leftover in target.parent.glob(_COPY_PREFIX + "*"):
-            if (leftover / _COPY_MARKER).is_file():
-                shutil.rmtree(leftover, ignore_errors=True)
-        copying = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX, dir=target.parent))
+        folder = Path(tempfile.mkdtemp(prefix=_COPY_PREFIX, dir=self.home))
+        (folder / _COPY_MARKER).touch()
+        return folder
+
+    @staticmethod
+    def _discard_copy(folder: Path) -> None:
+        """Delete an unfinished copy, and what marks it as one only at the end."""
+        shutil.rmtree(folder / _DATABASES, ignore_errors=True)
+        if not (folder / _DATABASES).exists():
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _copy_databases(self, source: Path, target: Path) -> None:
+        """Move the databases to another drive, using the copy once it is whole."""
+        copying = self._new_copy_folder()
         copy = copying / _DATABASES
         try:
-            (copying / _COPY_MARKER).touch()
             for link in self._links_in(source)[:1]:
                 # If this is not allowed, find out before copying gigabytes.
                 os.symlink(os.readlink(link), copying / "link")
+            (source / _COPY_MARKER).touch()
             # A link stays one: the user shares or backs up the file it leads to.
             shutil.copytree(source, copy, symlinks=True)
             os.rename(copy, target)
@@ -214,7 +313,10 @@ class UserData:
                 os.rename(target, copy)
                 raise
         finally:
-            shutil.rmtree(copying, ignore_errors=True)
+            if self._is_marked(self.plugin) and not self._is_marked(self.home):
+                (source / _COPY_MARKER).unlink()
+            self._discard_copy(copying)
+        (target / _COPY_MARKER).unlink()
         shutil.rmtree(old, ignore_errors=True)
 
     def _update_old_settings(self) -> None:
@@ -224,19 +326,24 @@ class UserData:
             write_settings_document(self.plugin, settings)
 
     def _outdated_old_settings(self) -> Optional[dict[str, Any]]:
-        """Return what the old settings file should say, or None if it does.
+        """Return what the old settings file should say, or None if it does."""
+        settings = read_settings_file(str(self.plugin / SETTINGS_FILENAME))
+        if settings is None:
+            return None
+        updated = self.for_older_version(settings)
+        return updated if updated != settings else None
+
+    def for_older_version(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Return settings for the old file, naming the databases' new folder.
 
         An older version would otherwise start over with empty databases. If it
         already has, those are in the plugin's folder and stay in its use.
         """
         target = self.home / _DATABASES
-        if os.path.lexists(self.plugin / _DATABASES) or not target.is_dir():
-            return None
-        settings = read_settings_file(str(self.plugin / SETTINGS_FILENAME))
         updated = deepcopy(settings)
-        if updated is not None:
+        if not os.path.lexists(self.plugin / _DATABASES) and target.is_dir():
             self._set_default_folder(updated, str(target))
-        return updated if updated != settings else None
+        return updated
 
     def _set_default_folder(self, settings: dict[str, Any], value: str) -> None:
         """Set "Database directory", unless the user chose a folder of their own."""

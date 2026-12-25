@@ -58,20 +58,31 @@ def test_plugin_reports_startup_error_without_showing_partial_window(
     assert window_ui.messages == [str(error)]
 
 
-@pytest.mark.parametrize("step", ["load_settings", "init_data"])
+@pytest.mark.parametrize(
+    "step", ["load_settings", "load_settings_document", "init_data"]
+)
 def test_failed_start_leaves_no_hidden_frame(
     window_ui: Any, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
-    """A frame nobody sees would keep KiCad running after its last window closes."""
+    """A frame nobody sees would keep KiCad running after its last window closes.
+
+    It must not keep the next window from moving the databases either.
+    """
     ui = window_ui
     error = TimeoutError("Another KiCad window is moving the files")
-    monkeypatch.setattr(ui.mainwindow.JLCPCBTools, step, Mock(side_effect=error))
+    held = Mock()
+    monkeypatch.setattr(ui.mainwindow.UserData, "move", lambda _data: held)
+    fails = ui.mainwindow.JLCPCBTools
+    if step == "load_settings_document":
+        fails = ui.mainwindow
+    monkeypatch.setattr(fails, step, Mock(side_effect=error))
 
     def check(host: Any, wx: Any) -> None:
         before = set(wx.GetTopLevelWindows())
         with pytest.raises(TimeoutError):
             ui.mainwindow.JLCPCBTools(host, ui.provider)
         wait_until(wx, lambda: set(wx.GetTopLevelWindows()) == before)
+        assert held.close.called == (step != "load_settings")
 
     run_native(check)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -61,6 +62,7 @@ def download_context(
         parent = SimpleNamespace(
             settings={"library": {"data_path": str(tmp_path / "first")}},
             project_path=str(tmp_path / "project"),
+            user_data=SimpleNamespace(hold_databases=lambda: None),
         )
         library = modules.library.Library(parent)
         yield SimpleNamespace(
@@ -104,6 +106,54 @@ def test_duplicate_update_cannot_start_worker_after_public_state_changes(
     assert len(workers) == 1
     assert context.library.is_download_running()
     assert context.library.download_attempt == 1
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_the_folder_cannot_move_away_from_a_running_download(
+    download_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, closed: bool
+) -> None:
+    """Its worker can outlast the window, and then has nobody to send events to."""
+    context = download_context
+    workers = hold_workers(context, monkeypatch)
+    held = Mock()
+    context.parent.user_data.hold_databases = lambda: held
+    context.library.update()
+
+    def download() -> bool:
+        held.close.assert_not_called()
+        return False
+
+    monkeypatch.setattr(context.library, "download", download)
+    if closed:
+        context.modules.wx.PostEvent.side_effect = RuntimeError("window deleted")
+    with pytest.raises(RuntimeError) if closed else contextlib.nullcontext():
+        workers[0]()
+
+    held.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("fails", ["folder", "thread"])
+def test_a_download_that_cannot_start_leaves_nothing_behind(
+    download_context: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The next click starts one, and another window can move the databases."""
+    context = download_context
+    held = Mock()
+    hold = Mock(return_value=held)
+    context.parent.user_data.hold_databases = hold
+    thread = Mock()
+    monkeypatch.setattr(context.modules.library, "Thread", thread)
+    broken = hold if fails == "folder" else thread
+    broken.side_effect = PermissionError
+    with pytest.raises(PermissionError):
+        context.library.update()
+
+    assert not context.library.is_download_running()
+    assert held.close.call_count == (fails == "thread")
+
+    broken.side_effect = None
+    context.library.update()
+    thread.return_value.start.assert_called_once_with()
 
 
 def test_settings_cannot_rewire_a_running_download(

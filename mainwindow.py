@@ -6,13 +6,13 @@ from __future__ import annotations
 # ruff: noqa: I001, UP045
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from copy import deepcopy
 from datetime import datetime as dt
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import IO, TYPE_CHECKING, Any, Optional, Union
 import logging
 import os
 import re
@@ -69,7 +69,7 @@ from .core.settings_persistence import (
     load_settings_document,
     save_settings_document,
 )
-from .core.user_data import UserData
+from .core.user_data import UserData, release_databases
 from .correction_data import Correction, match_correction
 from .corrections import CorrectionManagerDialog
 from .copper_zone_dialog import EmptyCopperZonesDialog
@@ -296,6 +296,9 @@ class _WindowCatalog:
 class JLCPCBTools(wx.Frame):
     """JLCPCBTools main application window."""
 
+    # Keeps other windows from moving the databases while this one uses them.
+    _held_databases: Optional[IO[bytes]] = None
+
     def __init__(
         self,
         parent: Optional[wx.Window],
@@ -370,6 +373,7 @@ class JLCPCBTools(wx.Frame):
             self.load_settings()
         except Exception:
             # Hidden, this frame would keep KiCad running.
+            release_databases(self._held_databases)
             self.Destroy()
             raise
         # Normalize and write-back BOM-estimator settings into the in-memory
@@ -965,6 +969,7 @@ class JLCPCBTools(wx.Frame):
                 handler = getattr(self, name, None)
                 if handler is not None:
                     root.removeHandler(handler)
+            release_databases(self._held_databases)
             self.Destroy()
             raise
         self.Bind(wx.EVT_ACTIVATE, self.on_window_activated)
@@ -1409,6 +1414,7 @@ class JLCPCBTools(wx.Frame):
                         root.removeHandler(self.logging_handler1)
                     with suppress(AttributeError):
                         root.removeHandler(self.logging_handler2)
+                    release_databases(getattr(self, "_held_databases", None))
                     self.Destroy()
 
     def init_library(self) -> None:
@@ -3015,9 +3021,12 @@ class JLCPCBTools(wx.Frame):
         This is the first thing to need either, so move them here.
         """
         user_data = self.user_data
-        if user_data.waiting:
-            with wx.BusyInfo("Moving the settings and databases of JLCPCB Tools..."):
-                user_data.move()
+        with (
+            wx.BusyInfo("Moving the settings and databases of JLCPCB Tools...")
+            if user_data.waiting
+            else nullcontext()
+        ):
+            self._held_databases = user_data.move()
         self.settings = load_settings_document(PLUGIN_PATH, self.settings_folder)
 
     def decode_mainwindow_highlight_value(self, value: str) -> tuple[str, list[str]]:
@@ -3031,9 +3040,10 @@ class JLCPCBTools(wx.Frame):
         self, variant_patch: Optional[VariantPreferencePatch] = None
     ) -> None:
         """Merge explicit variant changes without overwriting other windows' choices."""
-        saved = save_settings_document(
-            self.settings_folder, self.settings, variant_patch
-        )
+        settings = self.settings
+        if self.settings_folder != self.user_data.home:
+            settings = self.user_data.for_older_version(settings)
+        saved = save_settings_document(self.settings_folder, settings, variant_patch)
         # Modeless children share this dictionary with the main window.
         self.settings.clear()
         self.settings.update(saved)

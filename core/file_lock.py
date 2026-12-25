@@ -40,6 +40,14 @@ def _unlock_file(handle: BinaryIO) -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def hold_file(handle: BinaryIO) -> None:
+    """Lock an open file until it is closed. Raise OSError if another has it.
+
+    The system releases it as well when the process ends, however that happens.
+    """
+    _try_file_lock(handle)
+
+
 @contextmanager
 def file_lock(
     path: Union[str, Path],

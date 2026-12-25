@@ -18,6 +18,7 @@ import requests  # pylint: disable=import-error
 import wx  # pylint: disable=import-error
 
 from .bom_estimation.pricing import price_sort_collation
+from .core.user_data import release_databases
 from .correction_data import (
     KIND_FOOTPRINT,
     KIND_LCSC,
@@ -1706,13 +1707,21 @@ class Library:
             self.state = LibraryState.DOWNLOAD_RUNNING
             source = (self.selected_library, self.partsdb_file)
 
+        held = None
+
         def run_download() -> None:
             """Retain the accepted attempt identity until its worker terminates."""
-            self._download_wrapper(source, attempt)
+            try:
+                self._download_wrapper(source, attempt)
+            finally:
+                release_databases(held)
 
         try:
+            # The worker can outlast the window, and still needs the folder then.
+            held = self.parent.user_data.hold_databases()
             Thread(target=run_download).start()
         except Exception:
+            release_databases(held)
             self._finish_download(source, attempt, False, check_integrity=False)
             raise
 
