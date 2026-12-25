@@ -1,7 +1,7 @@
 """Review the selected fabrication variant without switching the PCB editor."""
 
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 import importlib
@@ -68,7 +68,7 @@ def _variant_controls(
     monkeypatch.setattr(adapter, "snapshot_board", snapshot)
 
     class Owner:
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: Any = None) -> None:
             self.board = board(name)
             self.closed = False
             self.close_calls = 0
@@ -83,13 +83,7 @@ def _variant_controls(
             )
             self.closed = True
 
-        def __enter__(self) -> Any:
-            return self.board
-
-        def __exit__(self, *_args: Any) -> None:
-            self.close()
-
-    harness.parent.fabrication = SimpleNamespace(copy_variant_board=Owner)
+    harness.backend.board_view = Owner
     controls = harness.integration.ImpedanceControls(
         harness.parent, harness.toolbar, harness.backend
     )
@@ -230,14 +224,14 @@ def test_saved_approval_rejects_selection_change_even_without_variant_text(
     assert plan is not None
     # Both copies now have no rendered text. Selection still belongs to approval.
     state.live.drawings = ()
-    original_factory = harness.parent.fabrication.copy_variant_board
+    original_factory = harness.backend.board_view
 
-    def without_text(name: str) -> Any:
+    def without_text(name: str, _guard: Any) -> Any:
         owner = original_factory(name)
         owner.board.drawings = ()
         return owner
 
-    harness.parent.fabrication.copy_variant_board = without_text
+    harness.backend.board_view = without_text
     harness.modal_action = lambda dialog: _approve(harness, dialog)
     controls.on_configure(None)
     plan = controls.preflight(2)
@@ -293,11 +287,9 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     source_bytes = Path(harness.board_path).read_bytes()
     source_text = deepcopy(state.live.drawings[0].__dict__)
     window, _steps = _window(runtime)
-    copy_board = harness.parent.fabrication.copy_variant_board
     window.pcbnew = harness.pcbnew
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
-    window.fabrication.copy_variant_board = copy_board
     window._variant_controller = harness.parent._variant_controller
     window._variant_controller.begin_generation = MagicMock()
     window._variant_controller.end_generation = MagicMock()
@@ -388,8 +380,8 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     window.store.generation_publication_lock = nullcontext
     window.store.generation_counter_transaction = generation_counter
     window.store.get_generation_count.side_effect = lambda: counter[0]
-    with copy_board("A") as output_board:
-        window.fabrication.get_report_board = lambda: output_board
+    with closing(harness.backend.board_view("A")) as view:
+        window.fabrication.get_report_board = lambda: view.board
         runtime.JLCPCBTools.generate_fabrication_data(window)
     assert state.live.variant == "B"
     assert Path(harness.board_path).read_bytes() == source_bytes
@@ -474,9 +466,9 @@ def test_variant_copy_changed_during_creation_is_not_adopted(
     harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     controls, state = _variant_controls(harness, monkeypatch)
-    original = harness.parent.fabrication.copy_variant_board
+    original = harness.backend.board_view
 
-    def changing_copy(name: str) -> Any:
+    def changing_copy(name: str, _guard: Any) -> Any:
         owner = original(name)
         if change == "selection":
             state.session.output_variant = "B"
@@ -484,7 +476,7 @@ def test_variant_copy_changed_during_creation_is_not_adopted(
             state.version = "changed during native parse"
         return owner
 
-    harness.parent.fabrication.copy_variant_board = changing_copy
+    harness.backend.board_view = changing_copy
     controls.on_configure(None)
     assert harness.errors
     assert not harness.dialogs

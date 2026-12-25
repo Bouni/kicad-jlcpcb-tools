@@ -120,7 +120,11 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
         """Use the controller's production session/exporter call sequence."""
         snapshot, name = session.begin_generation()
         exporter.begin_generation(
-            snapshot, name, corrections, session.validate_generation
+            snapshot,
+            name,
+            corrections,
+            session.validate_generation,
+            session.board_session.backend.board_view,
         )
 
     def end() -> None:
@@ -336,14 +340,15 @@ def test_board_copy_error_releases_generation_and_allows_retry(
     def plot_before_validation(*args: Any) -> None:
         """Finish plotting and require the real publication path to check its source."""
         plot(*args)
-        generation.exporter._generation.plot_source_digest = "captured source"
+        generation.exporter._generation.view = SimpleNamespace(
+            board_changed=fail_copy, close=lambda: None
+        )
 
     with monkeypatch.context() as patch:
         if stage == "plot":
             patch.setattr(generation.exporter, "generate_geber", fail_copy)
         else:
             patch.setattr(generation.exporter, "generate_geber", plot_before_validation)
-            patch.setattr(generation.exporter, "_serialize_board", fail_copy)
         generation.run()
 
     generation.wx.MessageBox.assert_called_once()

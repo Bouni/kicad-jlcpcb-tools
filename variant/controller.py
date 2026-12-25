@@ -726,7 +726,11 @@ class VariantMainController:
         snapshot, variant = self.session.begin_generation()
         self._publish_output()
         self.dialog.fabrication.begin_generation(
-            snapshot, variant, corrections, self.session.validate_generation
+            snapshot,
+            variant,
+            corrections,
+            self.session.validate_generation,
+            self.dialog.session.backend.board_view,
         )
 
     def end_generation(self) -> None:

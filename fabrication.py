@@ -4,7 +4,6 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
-import hashlib
 from importlib import import_module
 import logging
 import math
@@ -16,7 +15,6 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 import unicodedata
-import weakref
 
 from pcbnew import (  # pylint: disable=import-error
     DRILL_MARKS_NO_DRILL_SHAPE,
@@ -62,7 +60,7 @@ from .footprint_helpers import get_is_dnp
 from .lcsc import is_lcsc_part, normalize_lcsc
 
 if TYPE_CHECKING:
-    from .impedance.board_copy import NativeBoardOwner
+    from .kicad_backend import BoardView
 
 
 @dataclass(frozen=True)
@@ -83,16 +81,15 @@ class _OrdinaryGeneration:
 
 @dataclass
 class _Generation:
-    """Own the captured source, isolated plot board, and staging directory together."""
+    """Own the captured source, the view it is plotted from, and staging together."""
 
     directory: TemporaryDirectory
     output: OutputAssemblySnapshot
     validate_source: Callable[[], None]
+    board_view: Callable[[str], "BoardView"]
     geometry: tuple[Any, ...]
     original_gerberdir: str
-    plot_board: Any = None
-    plot_source_digest: Optional[str] = None  # noqa: UP045
-    plot_project_properties: tuple[tuple[str, str], ...] = ()
+    view: Optional["BoardView"] = None  # noqa: UP045
 
 
 def _variant_filename_label(name: str) -> str:
@@ -294,10 +291,12 @@ class Fabrication:
         variant_name: str,
         corrections: tuple[AnyCorrection, ...],
         validate_source: Callable[[], None],
+        board_view: Callable[[str], "BoardView"],
     ) -> OutputAssemblySnapshot:
         """Freeze native assembly rows and allocate isolated output staging.
 
-        The caller owns the native snapshot and its validation callback. Matrix
+        The caller owns the native snapshot and its validation callback, and
+        gives the backend's ``board_view`` to plot the variant from. Matrix
         selection and cache contents are deliberately absent from this API.
         """
         if self.output_snapshot is not None:
@@ -381,7 +380,7 @@ class Fabrication:
             raise
         output = OutputAssemblySnapshot(bom, tuple(placements))
         self._generation = _Generation(
-            directory, output, validate_source, geometry, self.gerberdir
+            directory, output, validate_source, board_view, geometry, self.gerberdir
         )
         self.gerberdir = gerberdir
         self.variant_name = variant_name
@@ -416,18 +415,12 @@ class Fabrication:
         if operation is None:
             raise RuntimeError("No staged fabrication generation is in progress")
         self.validate_generation()
-        if operation.plot_source_digest is not None:
-            validation_path = (
-                Path(operation.directory.name) / "validation-source.kicad_pcb"
-            )
-            if self._serialize_board(validation_path) != operation.plot_source_digest:
+        if operation.view is not None:
+            if operation.view.board_changed():
                 raise RuntimeError(
                     "Board manufacturing data changed after plotting; generate again"
                 )
-            if (
-                self._capture_plot_project_properties(operation.plot_board)
-                != operation.plot_project_properties
-            ):
+            if operation.view.text_variables_changed():
                 raise RuntimeError(
                     "Project text variables changed after plotting; generate again"
                 )
@@ -453,161 +446,32 @@ class Fabrication:
         operation, self._generation = self._generation, None
         if operation is not None:
             self.gerberdir = operation.original_gerberdir
-            self._cleanup_directory(operation.directory)
-
-    def _board_content(self) -> bytes:
-        """Format the live board without synchronizing its project or font files."""
-        pcbnew = import_module("pcbnew")
-        header = (
-            f"(kicad_pcb (version {int(pcbnew.SEXPR_BOARD_FILE_VERSION)}) "
-            f'(generator "pcbnew") (generator_version "{pcbnew.GetMajorMinorVersion()}")'
-        )
-        # BOARD() creates/replaces scripting projects and is unavailable inside
-        # PCB Editor. Parse a trusted empty board instead; it has no project.
-        reader = pcbnew.STRING_LINE_READER(header + ")", "empty formatting context")
-        context = pcbnew.PCB_IO_KICAD_SEXPR().DoLoad(reader, None, None, None, 0)
-        self._own_board_copy(context)
-        context.SetCopperLayerCount(self.board.GetCopperLayerCount())
-        context.SetEnabledLayers(self.board.GetEnabledLayers())
-        for layer in self.board.GetEnabledLayers().Seq():
-            context.SetLayerName(layer, self.board.GetLayerName(layer))
-
-        # KiCad 10's formatter retains a board for layer names/copper count and
-        # group validation. Initialize it on the disposable context because
-        # FormatBoardToFormatter also adds/removes embedded fonts. Format then
-        # writes the actual source, rebuilding group membership from that source.
-        writer = pcbnew.PCB_IO_KICAD_SEXPR()
-        discarded = pcbnew.STRING_FORMATTER()
-        writer.FormatBoardToFormatter(discarded, context)
-        formatter = pcbnew.STRING_FORMATTER()
-        writer.SetOutputFormatter(formatter)
-        writer.Format(self.board)
-        return (header + formatter.GetString() + ")").encode("utf-8")
-
-    def _serialize_board(self, destination: Path) -> str:
-        """Capture the loaded board with catchable Python filesystem errors."""
-        # KiCad's raw file APIs can abort on an untranslated IO_ERROR.
-        content = self._board_content()
-        digest = hashlib.sha256(content).hexdigest()
-        destination.write_bytes(content)
-        return digest
-
-    @staticmethod
-    def _own_board_copy(board: Any) -> None:
-        """Release a borrowed native board exactly once with its Python proxy."""
-        if board.thisown or hasattr(board, "_jlcpcb_release"):
-            return
-        # SWIG 4's borrowed-to-owned promotion does not retain its type registry,
-        # but destruction decrements it. Repeated thisown=True copies eventually
-        # break all native wrappers. Keep thisown false and call native deletion
-        # explicitly; the callback retains the pointer, never the proxy itself.
-        board._jlcpcb_release = weakref.finalize(
-            board, type(board).__swig_destroy__, board.this
-        )
-
-    @staticmethod
-    def _load_board_copy(source: Path, expected_digest: str) -> Any:
-        """Parse only the unchanged bytes emitted by this KiCad instance."""
-        # Read once so replacement/removal after this check cannot change what
-        # the native parser sees. Raw Load also aborts on malformed input; never
-        # feed it a damaged temporary file or use this for arbitrary user files.
-        content = source.read_bytes()
-        if hashlib.sha256(content).hexdigest() != expected_digest:
-            raise RuntimeError("Temporary board changed before loading; generate again")
-        pcbnew = import_module("pcbnew")
-        reader = pcbnew.STRING_LINE_READER(content.decode("utf-8"), str(source))
-        plugin = pcbnew.PCB_IO_KICAD_SEXPR()
-        clone = plugin.DoLoad(reader, None, None, None, 0)
-        if clone is not None:
-            Fabrication._own_board_copy(clone)
-        return clone
-
-    @staticmethod
-    def _capture_plot_project_properties(clone: Any) -> tuple[tuple[str, str], ...]:
-        """Read live project variables through the clone without changing the source."""
-        clone.SynchronizeProperties()
-        return tuple(
-            sorted(
-                (str(key), str(value))
-                for key, value in dict(clone.GetProperties()).items()
-            )
-        )
+            try:
+                if operation.view is not None:
+                    operation.view.close()
+            finally:
+                self._cleanup_directory(operation.directory)
 
     def get_report_board(self) -> Any:
         """Use the same explicit variant and board copy for reports and plotting."""
         return self._get_plot_board()
 
-    @staticmethod
-    def _release_board_copy(board: Any) -> None:
-        """Release a parser-owned borrowed allocation through its existing owner."""
-        release = getattr(board, "_jlcpcb_release", None)
-        if callable(release):
-            release()
-
-    def _copy_variant_board(
-        self, variant_name: str, temporary_path: Path
-    ) -> tuple[Any, str]:
-        """Use one verified parser/project path for plotting and impedance review."""
-        source_digest = self._serialize_board(temporary_path)
-        clone = self._load_board_copy(temporary_path, source_digest)
-        try:
-            if clone is None or not hasattr(clone, "SetCurrentVariant"):
-                raise RuntimeError("Installed KiCad cannot isolate variant plotting")
-            clone.SetCurrentVariant(variant_name)
-            if str(clone.GetCurrentVariant()) != variant_name:
-                raise RuntimeError(
-                    f"KiCad could not select plot variant {variant_name!r}"
-                )
-            clone.SetFileName(self.board.GetFileName())
-            project = self.board.GetProject()
-            if project is not None:
-                # Reference-only attachment preserves native variant/project text
-                # without replacing shared project settings. Never reattach.
-                clone.SetProject(project, True)
-            return clone, source_digest
-        except BaseException:
-            if clone is not None:
-                self._release_board_copy(clone)
-            raise
-
-    def copy_variant_board(self, variant_name: str) -> "NativeBoardOwner":
-        """Own a read-only review copy without starting generation or writing settings."""
-        from .impedance.board_copy import NativeBoardOwner
-
-        with TemporaryDirectory(prefix="jlcpcb-variant-review-") as directory:
-            clone, _digest = self._copy_variant_board(
-                variant_name, Path(directory) / "review-source.kicad_pcb"
-            )
-        owner = NativeBoardOwner(clone, self._release_board_copy)
-        try:
-            self._capture_plot_project_properties(clone)
-            return owner
-        except BaseException:
-            owner.close()
-            raise
-
     def _get_plot_board(self) -> Any:
-        """Plot a serialized copy in the explicit variant without switching the editor."""
+        """Plot the explicit variant from a view without switching the editor."""
         self._require_output_snapshot()
         self.validate_generation()
         operation = getattr(self, "_generation", None)
         if operation is None:
             return self.board
-        if operation.plot_board is None:
-            temporary_path = Path(operation.directory.name) / "plot-source.kicad_pcb"
-            clone, source_digest = self._copy_variant_board(
-                self.variant_name, temporary_path
-            )
+        if operation.view is None:
+            view = operation.board_view(self.variant_name)
             try:
                 self.validate_generation()
-                properties = self._capture_plot_project_properties(clone)
             except BaseException:
-                self._release_board_copy(clone)
+                view.close()
                 raise
-            operation.plot_board = clone
-            operation.plot_source_digest = source_digest
-            operation.plot_project_properties = properties
-        return operation.plot_board
+            operation.view = view
+        return operation.view.board
 
     def fill_zones(self, board: Any = None) -> list[str]:
         """Prepare zones and return labels for empty copper requiring review."""

@@ -91,6 +91,11 @@ def snapshot(
     )
 
 
+def _no_view(variant: str) -> Any:
+    """Fail a test that plots without saying from which view."""
+    pytest.fail(f"Variant {variant!r} was plotted")
+
+
 def begin(
     runtime: SimpleNamespace, *parts: assembly.ComponentVariantState, **kwargs: Any
 ) -> None:
@@ -104,6 +109,7 @@ def begin(
         kwargs.pop("variant_name", "A"),
         kwargs.pop("corrections", ()),
         kwargs.pop("validate_source", lambda: None),
+        kwargs.pop("board_view", _no_view),
     )
 
 
@@ -193,7 +199,9 @@ def test_output_lcsc_correction_is_frozen_with_variant_bom_and_cpl(
     )
     before_components = source.components
     before_rules = tuple(rule.db_row() for rule in corrections)
-    runtime.exporter.begin_generation(source, variant_name, corrections, lambda: None)
+    runtime.exporter.begin_generation(
+        source, variant_name, corrections, lambda: None, _no_view
+    )
     runtime.footprints[0].GetValue = lambda: "Changed after capture"
     runtime.exporter.generate_cpl()
     runtime.exporter.generate_bom()
@@ -805,133 +813,75 @@ def test_expired_named_context_never_falls_back_to_base(
         getattr(runtime.exporter, method)()
 
 
-@pytest.fixture
-def plotted_source(
-    runtime: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> SimpleNamespace:
-    """Exercise snapshot orchestration with simulated board I/O and project state."""
-    begin(runtime)
-    live = runtime.exporter.board
-    live.current_variant = "B"
-    live.GetProject = lambda: "live project"
-    source = SimpleNamespace(
-        data=b"serialized native board", properties={"REVISION": "1"}
-    )
-    clone = SimpleNamespace(current_variant="", filename="temporary", project=None)
-    clone.SetCurrentVariant = lambda name: setattr(clone, "current_variant", name)
-    clone.GetCurrentVariant = lambda: clone.current_variant
-    clone.SetFileName = lambda name: setattr(clone, "filename", name)
-
-    def set_project(project: Any, reference_only: bool) -> None:
-        assert reference_only is True
-        clone.project = project
-
-    clone.SetProject = set_project
-    clone.SynchronizeProperties = lambda: setattr(
-        clone, "properties", dict(source.properties)
-    )
-    clone.GetProperties = lambda: clone.properties
-
-    monkeypatch.setattr(runtime.exporter, "_board_content", lambda: source.data)
-    source.owner = MagicMock()
-    monkeypatch.setattr(
-        runtime.modules.fabrication.Fabrication, "_own_board_copy", source.owner
-    )
-    pcbnew = SimpleNamespace(
-        PCB_IO_KICAD_SEXPR=lambda: SimpleNamespace(
-            DoLoad=lambda *_args: clone,
-        ),
-        STRING_LINE_READER=lambda content, path: (content, path),
-    )
-    monkeypatch.setattr(
-        runtime.modules.fabrication, "import_module", lambda _name: pcbnew
-    )
-    assert runtime.exporter._get_plot_board() is clone
-    source.clone = clone
-    return source
+def _view(**changes: bool) -> MagicMock:
+    """Stand for the backend's view of a board that has, or has not, changed since."""
+    view = MagicMock(spec=["board", "close", "board_changed", "text_variables_changed"])
+    view.board_changed.return_value = changes.get("board", False)
+    view.text_variables_changed.return_value = changes.get("text_variables", False)
+    return view
 
 
-def test_plot_clone_preserves_live_variant_and_project_context(
-    runtime: SimpleNamespace, plotted_source: SimpleNamespace
+def test_plots_and_reports_share_one_view_of_the_output_variant(
+    runtime: SimpleNamespace,
 ) -> None:
-    """Serialization plots the explicit output while the live editor stays on B."""
-    clone = plotted_source.clone
-    live = runtime.exporter.board
-    plotted_source.owner.assert_called_once_with(clone)
-    assert clone.current_variant == "A"
-    assert clone.filename == live.GetFileName()
-    assert clone.project == "live project"
-    assert clone.GetProperties() == {"REVISION": "1"}
-    assert live.current_variant == "B"
+    """The view is made for the first plot, and closed when the generation ends."""
+    exporter = runtime.exporter
+    board_view = MagicMock(return_value=_view())
+    assert exporter._get_plot_board() is exporter.board
+    begin(runtime, board_view=board_view)
+    board_view.assert_not_called()
+
+    plotted = exporter._get_plot_board()
+
+    assert plotted is board_view.return_value.board
+    assert exporter.get_report_board() is plotted
+    board_view.assert_called_once_with("A")
+    board_view.return_value.close.assert_not_called()
+    staging = Path(exporter._generation.directory.name)
+    board_view.return_value.close.side_effect = RuntimeError("KiCad failed")
+    with pytest.raises(RuntimeError, match="KiCad failed"):
+        exporter.abort_generation()
+    board_view.return_value.close.assert_called_once_with()
+    assert exporter._generation is None
+    assert not staging.exists()
+
+
+def test_a_board_that_changed_while_it_was_copied_is_not_plotted(
+    runtime: SimpleNamespace,
+) -> None:
+    """The view is closed at once, not when the failure's traceback lets go of it."""
+    view = _view()
+
+    def board_view(_variant: str) -> MagicMock:
+        validate.side_effect = RuntimeError("source changed while it was copied")
+        return view
+
+    validate = MagicMock()
+    begin(runtime, validate_source=validate, board_view=board_view)
+    with pytest.raises(RuntimeError, match="source changed"):
+        runtime.exporter._get_plot_board()
+    view.close.assert_called_once_with()
+    assert runtime.exporter._generation.view is None
     runtime.exporter.abort_generation()
-
-
-def test_modified_write_is_rejected_before_native_parsing(
-    runtime: SimpleNamespace,
-    plotted_source: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The expected hash comes from the formatter, not a damaged file on disk."""
-    destination = tmp_path / "copy.kicad_pcb"
-    write = Path.write_bytes
-
-    def corrupt_write(path: Path, content: bytes) -> int:
-        return write(path, content + b"corruption")
-
-    monkeypatch.setattr(Path, "write_bytes", corrupt_write)
-    digest = runtime.exporter._serialize_board(destination)
-    parser = MagicMock(side_effect=AssertionError("Damaged bytes reached KiCad"))
-    monkeypatch.setattr(runtime.modules.fabrication, "import_module", parser)
-    with pytest.raises(RuntimeError, match="Temporary board changed"):
-        runtime.exporter._load_board_copy(destination, digest)
-    parser.assert_not_called()
-
-
-def test_native_parser_receives_the_verified_buffer_after_file_replacement(
-    runtime: SimpleNamespace,
-    plotted_source: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Replacing the path after verification cannot swap the parser's input."""
-    destination = tmp_path / "copy.kicad_pcb"
-    plotted_source.data = "board with Unicode µΩ".encode()
-    digest = runtime.exporter._serialize_board(destination)
-    pcbnew = runtime.modules.fabrication.import_module("pcbnew")
-
-    def make_reader(content: str, path: str) -> str:
-        Path(path).write_bytes(b"invalid replacement")
-        return content
-
-    parser = MagicMock(return_value=plotted_source.clone)
-    pcbnew.STRING_LINE_READER = make_reader
-    pcbnew.PCB_IO_KICAD_SEXPR = lambda: SimpleNamespace(DoLoad=parser)
-    runtime.exporter._load_board_copy(destination, digest)
-    parser.assert_called_once_with(
-        plotted_source.data.decode("utf-8"), None, None, None, 0
-    )
 
 
 @pytest.mark.parametrize(
     "change,error",
     [
-        ("routing", "manufacturing data changed after plotting"),
-        ("variables", "Project text variables changed"),
+        ("board", "manufacturing data changed after plotting"),
+        ("text_variables", "Project text variables changed"),
     ],
 )
 def test_changed_plot_source_preserves_previous_artifacts(
-    runtime: SimpleNamespace, plotted_source: SimpleNamespace, change: str, error: str
+    runtime: SimpleNamespace, change: str, error: str
 ) -> None:
-    """Publication checks live serialization and project substitutions against capture."""
+    """Publication asks the plotted view about the board and the project's text."""
+    begin(runtime, board_view=lambda _variant: _view(**{change: True}))
+    runtime.exporter._get_plot_board()
     public = runtime.exporter.get_artifact_paths()
     for path in public.values():
         Path(path).write_bytes(b"previous")
     stage_artifacts(runtime.exporter)
-    if change == "routing":
-        plotted_source.data = b"updated routing"
-    else:
-        plotted_source.properties = {"REVISION": "2"}
     with pytest.raises(RuntimeError, match=error):
         runtime.exporter.publish_generation()
     assert {Path(path).read_bytes() for path in public.values()} == {b"previous"}
@@ -1150,7 +1100,13 @@ def test_native_serialization_and_production_plot_clone_preserve_rendering(
         SimpleNamespace(settings={}), board
     )
     try:
-        exporter.begin_generation(snapshot, name, (), session.validate_generation)
+        exporter.begin_generation(
+            snapshot,
+            name,
+            (),
+            session.validate_generation,
+            session.board_session.backend.board_view,
+        )
         clone = exporter._get_plot_board()
         assert str(clone.GetCurrentVariant()) == "A"
         assert str(board.GetCurrentVariant()) == "B"
@@ -1198,7 +1154,11 @@ def test_native_exports_publish_each_variant_with_shared_physical_corrections(
             session.set_output_variant(name)
             snapshot, output_name = session.begin_generation()
             exporter.begin_generation(
-                snapshot, output_name, corrections, session.validate_generation
+                snapshot,
+                output_name,
+                corrections,
+                session.validate_generation,
+                session.board_session.backend.board_view,
             )
             exporter.generate_geber(2)
             exporter.generate_excellon()

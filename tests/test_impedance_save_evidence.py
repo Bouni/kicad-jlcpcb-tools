@@ -83,7 +83,7 @@ def save_api(
     class Owner:
         """Retain a detached output board until the real session releases it."""
 
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str, _guard: object = None) -> None:
             self.board = SimpleNamespace(variant=name)
             self.closed = False
             state.owners.append(self)
@@ -155,9 +155,9 @@ def save_api(
         backend=FakeBackend(),
         parent=SimpleNamespace(
             pcbnew=SimpleNamespace(GetBoard=lambda: object()),
-            fabrication=SimpleNamespace(copy_variant_board=Owner),
         ),
     )
+    controls.backend.board_view = Owner
     captures = integration.CaptureSession(controls, tmp_path)
 
     def preview(section: Section, *, refresh: bool = False) -> CapturedImage:

@@ -8,8 +8,9 @@ from collections.abc import Callable, Sequence
 import logging
 from typing import Any, Optional
 
-from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread
+from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread, Unsupported
 from ..records import BoardInfo, BoardSnapshot, Capabilities, ComponentEdit
+from .board_view import SwigBoardView
 from .dialects import select
 from .read import board_identity, read_info, read_snapshot, unguarded
 from .settings import settings_dir
@@ -76,6 +77,16 @@ class SwigBackend:
         Raise BoardChanged when no board is open.
         """
         return read_snapshot(self._board(), self._dialect)
+
+    def board_view(
+        self,
+        variant: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> SwigBoardView:
+        """Copy the open board and switch the copy to one of its design variants."""
+        if not self._dialect.holds_variants:
+            raise Unsupported(f"KiCad {self._dialect.major} has no design variants")
+        return SwigBoardView(self._board, self._pcbnew, variant, guard or unguarded)
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""
