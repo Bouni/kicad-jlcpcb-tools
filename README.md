@@ -490,7 +490,7 @@ See [testing instructions](docs/testing.md) for architecture and output options.
 ### Settings
 
 `default_settings.json` holds the settings a fresh install starts from and is the only
-settings file tracked in git. The plugin writes the settings you actually use to
+settings file tracked in git. A checkout writes the settings you actually use to
 `settings.json` beside it, which is git-ignored, so toggling a checkbox while developing
 no longer shows up as a change to commit.
 

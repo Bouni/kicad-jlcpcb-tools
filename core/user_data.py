@@ -19,7 +19,7 @@ Nothing here imports wx or pcbnew.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -50,6 +50,25 @@ _PATH_SETTINGS = (
     ("hooks", "post_script"),
 )
 _OTHER_DRIVE = "KiCad's settings are on another drive"
+_NOT_FINISHED = (
+    "Moving the settings and databases from {plugin} to {home} is not finished. The "
+    "next start tries again. If another program uses them, close it first. ({error})"
+)
+_STAYS = (
+    "Your parts database, corrections and part preferences are still in the plugin's "
+    "folder, because {reason}. They work there, but KiCad will say after every update "
+    "that it couldn't delete that folder. To stop that, close all KiCad windows and "
+    "move the folder\n  {old}\nto\n  {new}\n"
+    "Or move it to any place outside the plugin's folder, and choose that as "
+    '"Database directory" in the settings. Dragging it to another drive only copies '
+    "it, so delete the old folder afterwards. Links that lead into the folder have to "
+    "be made again."
+)
+_LEFT_OVER = (
+    "The plugin does not use the folder\n  {old}\nany more, but KiCad will say after "
+    "every update that it couldn't delete it. Delete it if there is nothing in it that "
+    "you need. An older version of the plugin can have used it since."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +96,29 @@ def _can_be_in(path: Path, folder: Path) -> bool:
             if parent.samefile(folder):
                 return True
     return False
+
+
+def _is_read_only(folder: Path) -> bool:
+    """Whether nothing can be added to a folder, or moved out of it.
+
+    Windows has no other way to tell: ``os.access`` allows it for every folder.
+    """
+    probe = folder / f".jlcpcb-tools-{os.getpid()}"
+    try:
+        probe.mkdir()
+        probe.rmdir()
+    except OSError as error:
+        return error.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    return False
+
+
+def _paths_in(settings: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str, Path]]:
+    """Yield a section, a name and a path for each of the settings that hold one."""
+    for section, name in _PATH_SETTINGS:
+        values = settings.get(section)
+        path = values.get(name) if isinstance(values, dict) else None
+        if isinstance(path, str) and path.strip():
+            yield values, name, _real(path)
 
 
 def _end_of_databases(parts: tuple[str, ...]) -> Optional[int]:
@@ -231,14 +273,10 @@ class UserData:
             return "there are links in it"
         for folder in (self.home, self.plugin):
             file = folder / SETTINGS_FILENAME
-            settings = read_settings_file(str(file)) or {}
-            for section, name in _PATH_SETTINGS:
-                values = settings.get(section)
-                path = values.get(name) if isinstance(values, dict) else None
-                if isinstance(path, str) and path.strip():
-                    # The folder itself is no choice of the user's: it is the default.
-                    if _real(path) != _real(old) and _can_be_in(_real(path), old):
-                        return f'"{name}" in {file} leads into it'
+            for _, name, path in _paths_in(read_settings_file(str(file)) or {}):
+                # The folder itself is no choice of the user's: it is the default.
+                if path != _real(old) and _can_be_in(path, old):
+                    return f'"{name}" in {file} leads into it'
         above = (path for path in (self.home, *self.home.parents) if path.exists())
         home = next(above, self.plugin)
         return _OTHER_DRIVE if old.stat().st_dev != home.stat().st_dev else None
@@ -290,23 +328,23 @@ class UserData:
         problems = []
         if error is not None:
             problems.append(
-                f"Moving the settings and databases from {self.plugin} to {self.home} "
-                "is not finished. The next start tries again. If another program uses "
-                f"them, close it first. ({error})"
+                _NOT_FINISHED.format(plugin=self.plugin, home=self.home, error=error)
             )
-        if reason is not None:
-            problems.append(
-                "Your parts database, corrections and part preferences are still in "
-                f"the plugin's folder, because {reason}. They work there, but KiCad "
-                "will say after every update that it couldn't delete that folder. To "
-                "stop that, close all KiCad windows and move the folder\n"
-                f"  {old}\nto\n  {new}\n"
-                "Or move it to any place outside the plugin's folder, and choose that "
-                'as "Database directory" in the settings. Dragging it to another drive '
-                "only copies it, so delete the old folder afterwards. Links and "
-                "settings that lead into the folder have to be changed by hand."
-            )
+        both = os.path.lexists(old) and self.databases != old
+        if self._uses(old):
+            if reason is not None:
+                problems.append(_STAYS.format(reason=reason, old=old, new=new))
+        elif reason is not None or (both and _real(old) != _real(new)):
+            problems.append(_LEFT_OVER.format(old=old))
         return "\n".join(problems)
+
+    def _uses(self, old: Path) -> bool:
+        """Whether something in the databases' old folder is in use."""
+        settings = read_settings_file(str(self.settings / SETTINGS_FILENAME)) or {}
+        paths = {name: path for _, name, path in _paths_in(settings)}
+        if any(_can_be_in(path, old) for path in paths.values()):
+            return True
+        return self.databases == old and "data_path" not in paths
 
     def hold_databases(self) -> Optional[IO[bytes]]:
         """Keep other windows from moving the databases until the result is closed.
@@ -333,7 +371,7 @@ class UserData:
             # Then no window can lock it to move them either.
             return None
         except OSError as error:
-            if not os.access(self.plugin, os.W_OK):
+            if _is_read_only(self.plugin):
                 # Nothing can move out of a folder that is read-only.
                 return None
             raise OSError(
@@ -379,7 +417,7 @@ class UserData:
         # The loader sets a damaged file aside, and does so where it finds it.
         if settings is None:
             return
-        updated = self._with_default_folder(settings, "")
+        updated = self._follow_databases(settings, "")
         if source != self.home or updated != settings:
             write_settings_document(self.home, updated)
 
@@ -398,29 +436,35 @@ class UserData:
         old, new = self.plugin / _DATABASES, self.home / _DATABASES
         if os.path.lexists(old) or not new.is_dir():
             return settings
-        return self._with_default_folder(settings, str(new))
+        return self._follow_databases(settings, str(new))
 
     def for_this_version(self, settings: dict[str, Any]) -> dict[str, Any]:
-        """Return settings that do not name the databases' old folder once it is gone.
+        """Return settings that do not lead to the databases' old folder once it is gone.
 
         The library would make a new one there, and that would be empty.
         """
         if os.path.lexists(self.plugin / _DATABASES):
             return settings
-        return self._with_default_folder(settings, "")
+        return self._follow_databases(settings, "")
 
-    def _with_default_folder(
-        self, settings: dict[str, Any], value: str
+    def _follow_databases(
+        self, settings: dict[str, Any], default: str
     ) -> dict[str, Any]:
-        """Set "Database directory", unless the user chose a folder of their own."""
+        """Return settings that lead to the databases' new folder, not to the old one.
+
+        ``default`` is for "Database directory", unless the user chose a folder of
+        their own. Only a user who moves the old one leaves others to change.
+        """
+        old, new = self.plugin / _DATABASES, self.home / _DATABASES
         updated = deepcopy(settings)
         library = updated.setdefault("library", {})
-        if not isinstance(library, dict):
-            return settings
-        chosen = library.get("data_path")
-        if isinstance(chosen, str) and chosen.strip():
-            own = (self.plugin / _DATABASES, self.home / _DATABASES)
-            if _real(chosen) not in [_real(path) for path in own]:
-                return settings
-        library["data_path"] = value
+        chosen = {name: path for _, name, path in _paths_in(updated)}.get("data_path")
+        if isinstance(library, dict) and chosen in (None, _real(old), _real(new)):
+            library["data_path"] = default
+        if not os.path.lexists(old):
+            for values, name, path in _paths_in(updated):
+                if _real(old) in path.parents:
+                    moved = new / path.relative_to(_real(old))
+                    if moved.exists():
+                        values[name] = str(moved)
         return updated

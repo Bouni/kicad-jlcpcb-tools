@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing, nullcontext
+from copy import deepcopy
 import errno
 import functools
 import json
@@ -341,7 +342,13 @@ def test_a_setting_in_the_old_file_alone_keeps_the_databases_too(
     settings["library"]["data_path"] = str(chosen)
     write_json(install.plugin / "settings.json", settings)
 
-    stays(install, f'"data_path" in {install.plugin / "settings.json"} leads into it')
+    before = contents(install.plugin)
+    data = install.data()
+    assert data.move() is not None
+    assert not data.waiting
+    assert contents(install.plugin) == before
+    # This version has no use for them.
+    assert f"does not use the folder\n  {install.plugin / 'jlcpcb'}\n" in data.problem
 
 
 def test_databases_stay_if_a_drive_cannot_tell_its_files_apart(
@@ -403,23 +410,63 @@ def test_a_choice_that_leads_nowhere_changes_nothing(
     assert settings["library"]["data_path"] == chosen
 
 
-def test_a_folder_moved_by_hand_is_found_if_the_settings_still_name_the_old_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("writable", [True, False])
+@pytest.mark.parametrize("chosen", ["", "mine"])
+def test_settings_follow_a_folder_the_user_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chosen: str, writable: bool
 ) -> None:
-    """They may be read-only just then. The library would make an empty folder."""
+    """The library would make an empty one in the old place."""
     install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    (old / "mine").mkdir()
+    (old / "mine" / "pre.py").touch()
+    settings = read_json(install.plugin / "settings.json")
+    settings["library"]["data_path"] = str(old / chosen)
+    settings["hooks"]["pre_script"] = str(old / "mine" / "pre.py")
+    settings["hooks"]["post_script"] = str(old / "gone.py")
+    write_json(install.plugin / "settings.json", settings)
     install.data().move()
-    settings = read_json(install.home / "settings.json")
-    settings["library"]["data_path"] = str(install.plugin / "jlcpcb")
-    write_json(install.home / "settings.json", settings)
-    monkeypatch.setattr(os, "replace", MagicMock(side_effect=PermissionError))
+    assert old.exists()
+    old.rename(new)
+    before = read_json(install.home / "settings.json")
+    if not writable:
+        monkeypatch.setattr(os, "replace", MagicMock(side_effect=PermissionError))
 
     window = window_for(install, monkeypatch)
     window.load_settings()
 
-    assert window.settings["library"]["data_path"] == ""
-    assert window.user_data.databases == install.home / "jlcpcb"
-    assert read_json(install.home / "settings.json") == settings
+    expected = deepcopy(settings)
+    expected["library"]["data_path"] = str(new / "mine") if chosen else ""
+    expected["hooks"]["pre_script"] = str(new / "mine" / "pre.py")
+    assert window.settings["library"] == expected["library"]
+    assert window.settings["hooks"] == expected["hooks"]
+    assert bool(window.user_data.problem) is not writable
+    if not writable:
+        assert read_json(install.home / "settings.json") == before
+        return
+    assert read_json(install.home / "settings.json") == expected
+    # An older version finds them too.
+    expected["library"]["data_path"] = str(new / chosen)
+    assert read_json(install.plugin / "settings.json") == expected
+    assert not install.data().waiting
+
+
+def test_a_setting_keeps_naming_the_old_folder_while_it_is_there(
+    tmp_path: Path,
+) -> None:
+    """What has the same name in the new one can be of another installation."""
+    chosen = tmp_path / "3rdparty" / "plugins" / INSTALLED / "jlcpcb" / "mine"
+    install = Install(tmp_path).used(data_path=str(chosen))
+    for folder in (chosen, install.home / "jlcpcb" / "mine"):
+        folder.mkdir(parents=True)
+
+    data = install.data()
+    data.move()
+
+    settings = read_json(install.home / "settings.json")
+    assert data.for_this_version(settings) == settings
+    assert settings["library"]["data_path"] == str(chosen)
+    assert not data.problem
 
 
 @pytest.mark.parametrize("folder", ["plugin", "home"])
@@ -546,7 +593,9 @@ def test_the_user_can_move_the_databases_by_hand(
         assert folder == old
         folder = new
     assert folder == place
-    assert bool(data.problem) is (chosen and copied)
+    left_over = copied and (chosen or named != "old")
+    assert ("does not use the folder" in data.problem) is left_over
+    assert bool(data.problem) is left_over
     user_data_module.release_databases(held)
     user_data_module.follow_moved_archives(place / "global.db", place)
     finished, waiting = import_records(place / "global.db")
@@ -606,7 +655,8 @@ def test_a_folder_an_older_version_made_replaces_nothing(tmp_path: Path) -> None
     assert contents(data.databases) == databases
     assert contents(older) == {"corrections.db": b"older"}
     assert read_json(install.plugin / "settings.json") == settings
-    assert not data.problem
+    # KiCad complains about it after every update.
+    assert f"does not use the folder\n  {older}\n" in data.problem
 
 
 def test_a_folder_an_older_version_made_can_be_chosen(tmp_path: Path) -> None:
@@ -1063,6 +1113,7 @@ def test_one_folder_in_both_places_stays_as_it_is(tmp_path: Path, link: str) -> 
     assert other.is_symlink()
     assert contents(folder) == databases
     assert not data.waiting
+    assert not data.problem
 
 
 def test_a_window_that_crashed_holds_nothing_back(tmp_path: Path) -> None:
@@ -1127,9 +1178,10 @@ def not_root() -> None:
         pytest.skip("everybody can open every file here")
 
 
+@pytest.mark.parametrize("full", [False, True])
 @pytest.mark.parametrize("knows_home", [True, False])
 def test_no_window_opens_what_another_could_move_unnoticed(
-    tmp_path: Path, knows_home: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, knows_home: bool, full: bool
 ) -> None:
     """Without the lock, neither would know about the other."""
     install = Install(tmp_path).used()
@@ -1137,8 +1189,13 @@ def test_no_window_opens_what_another_could_move_unnoticed(
     data = install.data() if knows_home else UserData(install.plugin, install.plugin)
     data._lock.mkdir()
 
-    with pytest.raises(OSError, match="Allow access to that file") as raised:
-        data.move()
+    with monkeypatch.context() as patch:
+        if full:
+            # A full drive has room again later.
+            error = OSError(errno.ENOSPC, "full")
+            patch.setattr(Path, "mkdir", MagicMock(side_effect=error))
+        with pytest.raises(OSError, match="Allow access to that file") as raised:
+            data.move()
     assert str(data._lock) in str(raised.value)
     assert contents(install.plugin) == before
 
@@ -1167,9 +1224,13 @@ def test_a_lock_file_of_another_account_still_keeps_windows_apart(
         assert not install.data().waiting
 
 
-def test_a_plugin_in_a_folder_that_is_read_only_still_opens(tmp_path: Path) -> None:
+def test_a_plugin_in_a_folder_that_is_read_only_still_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Nothing can move out of it, so there is nothing to lock."""
     not_root()
+    # What Windows says about every folder.
+    monkeypatch.setattr(os, "access", lambda _path, _mode: True)
     install = Install(tmp_path).used()
     before = contents(install.plugin)
     for folder in (install.plugin, install.plugin.parent):
