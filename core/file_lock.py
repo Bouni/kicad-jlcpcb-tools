@@ -62,6 +62,21 @@ def _try_shared_lock(handle: BinaryIO, shared: bool) -> None:
             return
 
 
+class NoLocksHere(OSError):
+    """The drive has no file locks, so no other process can have one there either."""
+
+
+def _open_to_lock(path: Path) -> BinaryIO:
+    """Open a lock file, which another account can have made for itself only."""
+    try:
+        return path.open("a+b", buffering=0)
+    except OSError:
+        # Reading it is enough to lock it.
+        with suppress(OSError):
+            return path.open("rb", buffering=0)
+        raise
+
+
 def _wait_for_lock(attempt: Callable[[], None], deadline: float, message: str) -> None:
     """Repeat an attempt to lock a file for as long as another has it."""
     while True:
@@ -83,15 +98,18 @@ def lock_file(
     """Lock a file until the returned handle is closed, or the process ends.
 
     Many can share a lock, and nobody can have one alone in the meantime. Raise
-    TimeoutError with ``message`` if it is not to be had. Never use this for a file
-    that ``file_lock`` locks, or remove that file.
+    TimeoutError with ``message`` if it is not to be had, NoLocksHere if nobody can
+    have it, and another OSError if the file cannot be opened. Never use this for a
+    file that ``file_lock`` locks, or remove that file.
     """
     deadline = time.monotonic() + timeout
-    handle = Path(path).open("a+b", buffering=0)
+    handle = _open_to_lock(Path(path))
     try:
         _wait_for_lock(lambda: _try_shared_lock(handle, shared), deadline, message)
-    except BaseException:
+    except BaseException as error:
         handle.close()
+        if isinstance(error, OSError) and not isinstance(error, TimeoutError):
+            raise NoLocksHere(error.errno, error.strerror, str(path)) from error
         raise
     return handle
 

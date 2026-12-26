@@ -6,7 +6,7 @@ from __future__ import annotations
 # ruff: noqa: I001, UP045
 
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime as dt
 from functools import cached_property
@@ -1421,16 +1421,9 @@ class JLCPCBTools(wx.Frame):
         """Initialize the parts library and start a new catalog snapshot."""
         self._catalog_ready = False
         self._invalidate_catalog_details()
-        user_data = self.user_data
-        if user_data.waiting:
-            # load_settings() tried before there was a log to show this in.
-            self.logger.warning(
-                "Moving the settings and databases from %s to %s is not finished. "
-                "The next start tries again. If another program uses them, close it "
-                "first.",
-                user_data.plugin,
-                user_data.home,
-            )
+        if self.user_data.problem:
+            # load_settings() found it before there was a log to show it in.
+            self.logger.warning("%s", self.user_data.problem)
         self.library = Library(self)
         try:
             if (
@@ -3020,14 +3013,10 @@ class JLCPCBTools(wx.Frame):
         An earlier version kept them and the databases in the plugin's folder.
         This is the first thing to need either, so move them here.
         """
-        user_data = self.user_data
-        with (
-            wx.BusyInfo("Moving the settings and databases of JLCPCB Tools...")
-            if user_data.waiting
-            else nullcontext()
-        ):
-            self._held_databases = user_data.move()
-        self.settings = load_settings_document(PLUGIN_PATH, self.settings_folder)
+        self._held_databases = self.user_data.move()
+        self.settings = self.user_data.for_this_version(
+            load_settings_document(PLUGIN_PATH, self.settings_folder)
+        )
 
     def decode_mainwindow_highlight_value(self, value: str) -> tuple[str, list[str]]:
         """Decode params cell text, optionally disabling highlight terms by setting."""

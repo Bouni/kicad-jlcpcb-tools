@@ -115,6 +115,7 @@ A git checkout keeps both in its own folder instead.
 What this means for you:
 
 - **Updating** the plugin does not touch that folder. Older versions kept everything in the plugin's own folder, and the first start after the update moves it. Close all other KiCad windows before that: one that still runs the older version would look for its files in the old place. If another KiCad version uses these databases through its "Database directory", choose the new folder there.
+- **The databases stay in the plugin's folder** if KiCad's settings are on another drive, if there are links in `jlcpcb`, or if one of the plugin's settings leads into it. They work there, and updates keep them, but KiCad says after every update that it couldn't delete the folder. To stop that, close all KiCad windows and move `jlcpcb` to the folder above, or move it anywhere else and choose it as "Database directory". Delete the old `jlcpcb` if it is still there afterwards. The plugin's log names the reason and both folders.
 - **Uninstalling** the plugin leaves it behind. If you no longer need your settings and databases, delete it afterwards. The parts database takes up about 800 MB, or 5 GB with all parts.
 - **A new KiCad version**, such as 11.0 after 10.0, starts with a new folder. To keep your settings and databases, close KiCad and copy the old folder to the new place.
 - **To keep the databases somewhere else**, choose a "Database directory" in the plugin's settings.

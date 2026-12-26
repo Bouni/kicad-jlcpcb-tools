@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from core import file_lock as locking
-from core.file_lock import lock_file
+from core.file_lock import NoLocksHere, lock_file
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -117,7 +117,7 @@ def test_a_file_that_is_not_locked_is_closed(
         raise OSError(error, "no")
 
     monkeypatch.setattr(locking, "_try_shared_lock", refuse)
-    expected = TimeoutError if error == errno.EACCES else OSError
+    expected = TimeoutError if error == errno.EACCES else NoLocksHere
     with pytest.raises(OSError) as raised:
         lock_file(tmp_path / "lock", "wait", timeout=0.1)
     assert type(raised.value) is expected
