@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 import errno
 import os
@@ -18,6 +18,8 @@ else:
 
 _LOCKS: dict[str, Lock] = {}
 _REGISTRY_LOCK = Lock()
+# How many can share a lock on Windows.
+_SHARES = 100
 
 
 def _try_file_lock(handle: BinaryIO) -> None:
@@ -40,12 +42,58 @@ def _unlock_file(handle: BinaryIO) -> None:
         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def hold_file(handle: BinaryIO) -> None:
-    """Lock an open file until it is closed. Raise OSError if another has it.
+def _try_shared_lock(handle: BinaryIO, shared: bool) -> None:
+    """Acquire a lock that many can share, or that nobody else has, without waiting."""
+    if os.name != "nt":
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(handle.fileno(), mode | fcntl.LOCK_NB)
+        return
+    # locking() knows no shared locks. So whoever shares this one locks a byte of
+    # their own, and it takes all of them to have it alone.
+    size = 1 if shared else _SHARES
+    for start in range(0, _SHARES, size):
+        os.lseek(handle.fileno(), start, os.SEEK_SET)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, size)
+        except OSError:
+            if start + size == _SHARES:
+                raise
+        else:
+            return
 
-    The system releases it as well when the process ends, however that happens.
+
+def _wait_for_lock(attempt: Callable[[], None], deadline: float, message: str) -> None:
+    """Repeat an attempt to lock a file for as long as another has it."""
+    while True:
+        try:
+            attempt()
+            return
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(message) from error
+            time.sleep(min(0.05, remaining))
+
+
+def lock_file(
+    path: Union[str, Path], message: str, shared: bool = False, timeout: float = 0.0
+) -> BinaryIO:
+    """Lock a file until the returned handle is closed, or the process ends.
+
+    Many can share a lock, and nobody can have one alone in the meantime. Raise
+    TimeoutError with ``message`` if it is not to be had. Never use this for a file
+    that ``file_lock`` locks, or remove that file.
     """
-    _try_file_lock(handle)
+    deadline = time.monotonic() + timeout
+    handle = Path(path).open("a+b", buffering=0)
+    try:
+        _wait_for_lock(lambda: _try_shared_lock(handle, shared), deadline, message)
+    except BaseException:
+        handle.close()
+        raise
+    return handle
 
 
 @contextmanager
@@ -71,17 +119,7 @@ def file_lock(
         raise TimeoutError(message)
     try:
         with path.open("a+b") as handle:
-            while True:
-                try:
-                    _try_file_lock(handle)
-                    break
-                except OSError as error:
-                    if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                        raise
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(message) from error
-                    time.sleep(min(0.05, remaining))
+            _wait_for_lock(lambda: _try_file_lock(handle), deadline, message)
             try:
                 yield
             finally:

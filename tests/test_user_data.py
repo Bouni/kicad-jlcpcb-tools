@@ -11,14 +11,15 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from core import user_data as user_data_module
-from core.file_lock import file_lock
+from core import file_lock as locking, user_data as user_data_module
+from core.file_lock import lock_file
 from core.settings_persistence import load_settings_document
 from core.user_data import PACKAGE_ID, UserData
 
@@ -817,22 +818,48 @@ def test_a_home_that_cannot_be_made_leaves_the_data(
     assert contents(install.plugin) == before
 
 
+@pytest.mark.parametrize("knows_home", [True, False])
+@pytest.mark.parametrize("other_drive", [False, True])
 def test_a_second_kicad_waits_for_the_move(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_drive: bool, knows_home: bool
 ) -> None:
-    """Opening on files another process is moving would lose what it writes next."""
+    """What it writes in the old place meanwhile would be lost, copied or not."""
     install = Install(tmp_path).used()
-    before = contents(install.plugin)
-    install.home.mkdir(parents=True)
+    second = UserData(install.plugin, install.home if knows_home else install.plugin)
+    source = install.plugin / "jlcpcb"
+    if other_drive:
+        fail_rename(monkeypatch, source, OSError(errno.EXDEV, "other drive"))
     monkeypatch.setattr(user_data_module, "_LOCK_TIMEOUT_SECONDS", 0.0)
+    real, refused = UserData._follow_moved_archives, []
 
-    with (
-        file_lock(install.home / "settings.json.lock"),
-        pytest.raises(TimeoutError, match="Try again"),
-    ):
-        install.data().move()
+    def move_second(self: UserData, databases: Path) -> None:
+        for step in (second.move, second.hold_databases):
+            with pytest.raises(TimeoutError, match="Try again"):
+                step()
+        refused.append(databases)
+        real(self, databases)
 
-    assert contents(install.plugin) == before
+    monkeypatch.setattr(UserData, "_follow_moved_archives", move_second)
+    install.data().move()
+
+    assert refused == [source, install.home / "jlcpcb"]
+    assert not install.data().waiting
+
+
+def test_a_second_kicad_opens_once_the_move_is_done(tmp_path: Path) -> None:
+    """It waits for a moment, and then finds everything in the new place."""
+    install = Install(tmp_path).used()
+    install.data().move()
+    write_json(install.plugin / "settings.json", shipped_defaults())
+    moving = lock_file(install.data()._lock, "")
+    timer = threading.Timer(0.2, moving.close)
+    timer.start()
+
+    held = install.data().move()
+
+    timer.join()
+    assert install.data().databases == install.home / "jlcpcb"
+    user_data_module.release_databases(held)
 
 
 def record_key(folder: Path, name: str) -> str:
@@ -1128,7 +1155,10 @@ def test_a_window_without_kicads_folder_keeps_its_databases_too(
     window = window_for(install, monkeypatch)
     monkeypatch.setattr(window.session.backend, "settings_dir", lambda: "")
     window.load_settings()
-    (install.plugin / "jlcpcb" / "global.db").touch()
+    if new:
+        # As the library does.
+        (install.plugin / "jlcpcb").mkdir()
+        (install.plugin / "jlcpcb" / "global.db").touch()
 
     install.data().move()
     assert (install.plugin / "jlcpcb" / "global.db").exists()
@@ -1167,13 +1197,68 @@ def test_one_folder_in_both_places_is_never_an_unused_copy(
 def test_a_window_that_crashed_holds_nothing_back(tmp_path: Path) -> None:
     """Its file stays, but the system has released the lock."""
     install = Install(tmp_path).used()
-    databases = contents(install.plugin / "jlcpcb")
-    (install.plugin / "jlcpcb" / (user_data_module._HOLD_PREFIX + "gone")).touch()
+    install.data()._lock.touch()
+
+    install.data().move()
+
+    assert not install.data().waiting
+
+
+def test_the_lock_is_not_in_a_folder_of_the_user_or_of_an_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update would delete it, and the user can have linked the databases."""
+    install = Install(tmp_path).used()
+    before = {*tmp_path.rglob("*")}
+    window = window_for(install, monkeypatch)
+    monkeypatch.setattr(window.session.backend, "settings_dir", lambda: "")
+    window.load_settings()
+
+    lock = install.plugin.parent / f".{INSTALLED}.lock"
+    assert {*tmp_path.rglob("*")} - before == {lock}
+    window._held_databases.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("linked", [False, True])
+def test_every_file_of_the_user_survives_the_move(tmp_path: Path, linked: bool) -> None:
+    """Whatever its name, and even if it is in a folder the user shares."""
+    install = Install(tmp_path).used()
+    folder = install.plugin / "jlcpcb"
+    (folder / ".in-use-inventory.db").write_bytes(b"the user's own")
+    (folder / f".{INSTALLED}.lock").write_bytes(b"the user's own")
+    (folder / ".in-use-rotations.db").write_bytes(b"rules")
+    (folder / "rotations.db").symlink_to(".in-use-rotations.db")
+    before = contents(folder)
+    if linked:
+        folder.symlink_to(folder.rename(tmp_path / "shared"))
+
+    install.data().move()
+
+    assert contents(install.home / "jlcpcb") == before
+    assert before["rotations.db"] == b"rules"
+
+
+@pytest.mark.parametrize("cause", ["folder", "file system"])
+def test_nothing_moves_without_a_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """Another window could be using it, and the old place still works."""
+    install = Install(tmp_path).used()
+    before = contents(install.plugin)
+    if cause == "folder":
+        install.data()._lock.mkdir()
+    else:
+        monkeypatch.setattr(
+            locking, "_try_shared_lock", MagicMock(side_effect=OSError(errno.ENOTSUP))
+        )
 
     data = install.data()
-    data.move()
+    assert data.move() is None
 
-    assert contents(data.databases) == databases
+    assert contents(install.plugin) == before
+    assert data.databases == install.plugin / "jlcpcb"
+    assert data.waiting
 
 
 @pytest.mark.parametrize("name", [INSTALLED, "kicad-jlcpcb-tools"])
@@ -1190,27 +1275,20 @@ def test_databases_that_nobody_would_move_are_not_held(
     assert contents(tmp_path) == before
 
 
-def test_an_older_version_finds_the_databases_after_a_late_save(
+def test_an_older_version_finds_the_databases_after_damaged_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A window that loaded the old settings has not read where the databases went."""
+    """The window starts over with the old file, which says nothing about them."""
     install = Install(tmp_path).used()
-    away = (install.plugin / "jlcpcb").rename(tmp_path / "away")
+    (install.plugin / "settings.json").write_text("{", encoding="utf-8")
     window = window_for(install, monkeypatch)
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "replace", MagicMock(side_effect=PermissionError))
-        window.load_settings()
+    window.load_settings()
     assert window.settings_folder == install.plugin
-    away.rename(install.home / "jlcpcb")
-    install.data().move()
-    newer = read_json(install.home / "settings.json")
-    newer["hooks"]["pre_script"] = "/home/me/newer.py"
-    write_json(install.home / "settings.json", newer)
+    assert window.user_data.databases == install.home / "jlcpcb"
 
     window.settings["general"]["lcsc_priority"] = "changed"
     window.save_settings()
 
-    assert read_json(install.home / "settings.json") == newer
     left = read_json(install.plugin / "settings.json")
     assert left["general"]["lcsc_priority"] == "changed"
     assert left["library"]["data_path"] == str(install.home / "jlcpcb")

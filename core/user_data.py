@@ -28,7 +28,7 @@ import sqlite3
 import tempfile
 from typing import IO, Any, Optional, Union
 
-from .file_lock import file_lock, hold_file
+from .file_lock import file_lock, lock_file
 from .settings_defaults import SETTINGS_FILENAME, read_settings_file
 from .settings_persistence import write_settings_document
 
@@ -36,7 +36,6 @@ PACKAGE_ID = "com.github.bouni.kicad-jlcpcb-tools"
 # KiCad names the folder it installs a package in after its identifier.
 _INSTALLED_FOLDER = PACKAGE_ID.replace(".", "_")
 _DATABASES = "jlcpcb"
-_HOLD_PREFIX = ".in-use-"
 _COPY_PREFIX = _DATABASES + ".copy-"
 # A folder of the prefix above can be deleted only with this file in it. With the
 # file in the old and the new databases, the new ones are a copy not in use yet.
@@ -211,78 +210,72 @@ class UserData:
             and os.path.realpath(old) != os.path.realpath(new)
         )
 
+    @property
+    def _lock(self) -> Path:
+        """The file that says whether a window uses the databases, or moves them.
+
+        Every window of this plugin finds it, even if KiCad does not tell it where
+        the databases belong. An update clears the plugin's folder, so it is beside
+        it. KiCad takes no notice of it there.
+        """
+        return self.plugin.with_name(f".{self.plugin.name}.lock")
+
     def move(self) -> Optional[IO[bytes]]:
         """Move the files home. What cannot move stays in use where it is.
 
         The next start tries again. Return what ``hold_databases`` does, to keep
         until the window closes. No other window moves anything until then: this
         one could not read its databases any more.
-
-        Raise TimeoutError while another KiCad is moving them: files opened now
-        would be gone, or old, in a moment.
         """
-        if not self.waiting:
-            return self.hold_databases()
-        try:
-            self.home.mkdir(parents=True, exist_ok=True)
-            with file_lock(
-                self.home / (SETTINGS_FILENAME + ".lock"),
-                timeout=_LOCK_TIMEOUT_SECONDS,
-                timeout_message=(
-                    "Another KiCad window is moving the settings and databases of "
-                    "JLCPCB Tools. Try again in a minute."
-                ),
-            ):
-                try:
-                    self._require_unused_databases()
-                    self._move_settings()
-                    self._move_databases()
-                    self._follow_moved_archives(self.home / _DATABASES)
-                    self._update_old_settings()
-                except OSError as error:
-                    self._log_failure(error)
-                return self.hold_databases()
-        except TimeoutError:
-            raise
-        except OSError as error:
-            self._log_failure(error)
-            return self.hold_databases()
-
-    def _log_failure(self, error: OSError) -> None:
-        """Say why some of the files are still in the plugin's folder."""
-        logger.warning(
-            "Could not move everything from %s to %s: %s", self.plugin, self.home, error
-        )
+        if self.waiting:
+            try:
+                with lock_file(
+                    self._lock, "another window of the plugin is using them"
+                ):
+                    self._move_all()
+            except OSError as error:
+                logger.warning(
+                    "Could not move everything from %s to %s: %s",
+                    self.plugin,
+                    self.home,
+                    error,
+                )
+        return self.hold_databases()
 
     def hold_databases(self) -> Optional[IO[bytes]]:
-        """Lock a file beside the databases if another window could move them."""
-        folder = self.databases
-        if self.plugin.name != _INSTALLED_FOLDER or folder.parent != self.plugin:
+        """Keep other windows from moving the databases until the result is closed.
+
+        Raise TimeoutError while another window is moving them: files opened now
+        would be gone, or old, in a moment.
+        """
+        moves = self.home == self.plugin or self.waiting
+        if self.plugin.name != _INSTALLED_FOLDER or not moves:
             return None
         try:
-            # A window that does not know where they belong makes them here.
-            folder.mkdir(exist_ok=True)
-            # KiCad spares this folder, so an update can go on with the file open.
-            held = tempfile.NamedTemporaryFile(prefix=_HOLD_PREFIX, dir=folder)
-            hold_file(held)
+            return lock_file(
+                self._lock,
+                "Another KiCad window is moving the settings and databases of JLCPCB "
+                "Tools. Try again in a minute.",
+                shared=True,
+                timeout=_LOCK_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            raise
         except OSError:
-            # Nothing can move from a folder that takes no files, or is not there.
+            # Then no window can lock it to move them either.
             return None
-        return held
 
-    def _require_unused_databases(self) -> None:
-        """Raise OSError if another window uses the databases where they are."""
-        for path in (self.plugin / _DATABASES).glob(_HOLD_PREFIX + "*"):
-            try:
-                # Windows refuses to open it already.
-                with path.open("r+b") as handle:
-                    hold_file(handle)
-            except OSError as error:
-                raise OSError(
-                    f"another window of the plugin is using the databases ({error})"
-                ) from error
-            # Its window has crashed.
-            path.unlink()
+    def _move_all(self) -> None:
+        """Move the files while no window uses them."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        # A plugin installed elsewhere can have the same home.
+        with file_lock(
+            self.home / (SETTINGS_FILENAME + ".lock"), timeout=_LOCK_TIMEOUT_SECONDS
+        ):
+            self._move_settings()
+            self._move_databases()
+            self._follow_moved_archives(self.home / _DATABASES)
+            self._update_old_settings()
 
     def _follow_moved_archives(self, databases: Path) -> None:
         """Update the records in databases that are home, or about to go there."""
