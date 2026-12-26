@@ -739,16 +739,21 @@ def test_a_plugin_installed_elsewhere_can_be_moving_its_own_files_there(
 def test_a_second_kicad_opens_once_the_move_is_done(tmp_path: Path) -> None:
     """It waits for a moment, and then finds everything in the new place."""
     install = Install(tmp_path).used()
-    install.data().move()
-    write_json(install.plugin / "settings.json", shipped_defaults())
     moving = lock_file(install.data()._lock, "")
-    timer = threading.Timer(0.2, moving.close)
+
+    def finish() -> None:
+        install.data()._move_all()
+        moving.close()
+
+    timer = threading.Timer(0.2, finish)
     timer.start()
 
-    held = install.data().move()
+    data = install.data()
+    held = data.move()
 
     timer.join()
-    assert install.data().databases == install.home / "jlcpcb"
+    assert data.databases == install.home / "jlcpcb"
+    assert not data.problem
     user_data_module.release_databases(held)
 
 

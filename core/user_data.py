@@ -169,12 +169,11 @@ class UserData:
 
     ``plugin`` is the folder with the plugin's code, ``home`` the one the files
     belong in. The two are the same for a copy that keeps its files beside it.
-    ``problem`` says what ``move`` left behind, for when there is a log to show it.
     """
 
     plugin: Path
     home: Path
-    problem: str = field(default="", compare=False)
+    _error: Optional[OSError] = field(default=None, init=False, compare=False)
 
     @classmethod
     def find(
@@ -261,24 +260,25 @@ class UserData:
         until the window closes. No other window moves anything until then: this
         one could not read its databases any more.
         """
-        error = None
+        self._error = None
         if self.waiting:
             try:
                 with lock_file(
                     self._lock, "another window of the plugin is using them"
                 ):
                     self._move_all()
-            except OSError as caught:
-                error = caught
-        self.problem = self._explain(error)
+            except OSError as error:
+                self._error = error
         return self.hold_databases()
 
-    def _explain(self, error: Optional[OSError]) -> str:
-        """Tell the user what is still in the plugin's folder, and what to do."""
+    @property
+    def problem(self) -> str:
+        """What the user should know about files that ``move`` left behind, or ""."""
         if self.home == self.plugin:
             return ""
         old, new = self.plugin / _DATABASES, self.home / _DATABASES
-        reason = None
+        # Another window can have finished it by now.
+        error, reason = self._error if self.waiting else None, None
         # Two mounts can be of one drive, so only trying shows that.
         if error is not None and error.errno == errno.EXDEV:
             reason, error = _OTHER_DRIVE, None
