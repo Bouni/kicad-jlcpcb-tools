@@ -44,6 +44,13 @@ _LOCK_TIMEOUT_SECONDS = 5.0
 # These record which old archives of rotations the plugin has imported.
 _IMPORT_RECORDS = ("global.db", "corrections.db")
 _IMPORT_KEY = re.compile("rotation:(.*):rotation", re.DOTALL)
+# These settings can name something in the databases' folder.
+_DATABASE_DIRECTORY = ("library", "data_path")
+_PATH_SETTINGS = (
+    _DATABASE_DIRECTORY,
+    ("hooks", "pre_script"),
+    ("hooks", "post_script"),
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,22 +63,30 @@ def release_databases(held: Optional[IO[bytes]]) -> None:
             held.close()
 
 
+def _end_of_databases(parts: tuple[str, ...]) -> Optional[int]:
+    """Return how many parts of a path lead to the databases of an installed plugin.
+
+    None if it does not lead there. This knows the folder before and after the move.
+    """
+    for end in range(2, len(parts) + 1):
+        plugin, databases = parts[end - 2 : end]
+        if plugin in (_INSTALLED_FOLDER, PACKAGE_ID) and databases == _DATABASES:
+            return end
+    return None
+
+
 def _new_place(path: str, folder: Path) -> Optional[Path]:
     """Return where a file in the databases' old folder is once they are in another.
 
     None for a file that is there already, and unless the old one is an installed
-    plugin's, before or after the move. Only then does the path itself say which
-    part of it was the folder.
+    plugin's. Only then does the path itself say which part of it was the folder.
     """
     if folder in Path(path).parents:
         return None
     # This reads both kinds of path: the files can come from another computer.
     parts = PureWindowsPath(path).parts
-    for end in range(2, len(parts)):
-        plugin, databases = parts[end - 2 : end]
-        if plugin in (_INSTALLED_FOLDER, PACKAGE_ID) and databases == _DATABASES:
-            return folder.joinpath(*parts[end:])
-    return None
+    end = _end_of_databases(parts)
+    return folder.joinpath(*parts[end:]) if end else None
 
 
 def follow_moved_archives(database: Path, folder: Path) -> None:
@@ -83,8 +98,10 @@ def follow_moved_archives(database: Path, folder: Path) -> None:
     finished one stays recorded by the old path too, in case nothing moves after
     all, or the user moves it back.
 
+    ``folder`` can also be one inside the databases' folder, which moves with it.
     Raise sqlite3.Error if the records cannot be read, OSError if not written.
     """
+    folder = Path(*folder.parts[: _end_of_databases(folder.parts)]).resolve()
 
     def new_record(key: object) -> Optional[tuple[str, str]]:
         """Return the key and the path of an archive in the new folder."""
@@ -107,20 +124,20 @@ def follow_moved_archives(database: Path, folder: Path) -> None:
             for key in waiting
             if (record := new_record(key)) and os.path.exists(record[1])
         ]
+        if not finished and not unfinished:
+            return
         try:
             with con:
-                if finished:
-                    con.executemany(
-                        "INSERT OR IGNORE INTO correction_migrations VALUES (?, ?)",
-                        finished,
-                    )
-                if unfinished:
+                con.executemany(
+                    "INSERT OR IGNORE INTO correction_migrations VALUES (?, ?)",
+                    finished,
+                )
+                if waiting:
                     con.executemany(
                         "UPDATE OR REPLACE correction_migration_state "
                         "SET migration_key=?, source=? WHERE migration_key=?",
                         unfinished,
                     )
-                if waiting and done and (finished or unfinished):
                     # Finished in one of the folders is finished.
                     con.execute(
                         "DELETE FROM correction_migration_state WHERE migration_key IN "
@@ -178,7 +195,10 @@ class UserData:
         ):
             return True
         try:
-            return self._outdated_old_settings() is not None
+            return any(
+                self._outdated_settings(folder) is not None
+                for folder in (self.home, self.plugin)
+            )
         except OSError:
             return True
 
@@ -275,21 +295,23 @@ class UserData:
             self._move_settings()
             self._move_databases()
             self._follow_moved_archives(self.home / _DATABASES)
-            self._update_old_settings()
+            self._update_settings()
 
     def _follow_moved_archives(self, databases: Path) -> None:
         """Update the records in databases that are home, or about to go there."""
-        folder = self.home / _DATABASES
-        if databases.is_symlink():
-            folder = databases
-        for name in _IMPORT_RECORDS:
-            if (databases / name).is_file():
+        settings = read_settings_file(str(self.home / SETTINGS_FILENAME)) or {}
+        chosen = self._place_in_old_folder(settings, *_DATABASE_DIRECTORY)
+        folders = {databases, databases / (chosen or "")}
+        for database in [
+            folder / name for folder in folders for name in _IMPORT_RECORDS
+        ]:
+            if database.is_file():
                 try:
-                    follow_moved_archives(databases / name, folder.resolve())
+                    follow_moved_archives(database, self.home / _DATABASES)
                 except sqlite3.OperationalError as error:
-                    raise OSError(f"cannot read {databases / name}: {error}") from error
+                    raise OSError(f"cannot read {database}: {error}") from error
                 except sqlite3.DatabaseError as error:
-                    logger.warning("%s is damaged: %s", databases / name, error)
+                    logger.warning("%s is damaged: %s", database, error)
 
     def _move_settings(self) -> None:
         """Copy the settings; the old file stays for an older version to read."""
@@ -319,14 +341,14 @@ class UserData:
         if self._is_marked(self.plugin):
             # An earlier copy was cut off before it was whole.
             (source / _COPY_MARKER).unlink()
-        # First, so that no stop from here on can bring deleted rules back.
-        self._follow_moved_archives(source)
         try:
             if source.is_symlink():
                 # The user's link. A relative one would lead nowhere from here.
                 os.symlink(source.resolve(), target, target_is_directory=True)
                 source.unlink()
             else:
+                # First, so that no stop from here on can bring deleted rules back.
+                self._follow_moved_archives(source)
                 self._free_links(source)
                 os.rename(source, target)
         except OSError as error:
@@ -348,12 +370,18 @@ class UserData:
         """
         inside = Path(os.path.realpath(folder))
         for link in self._links_in(folder):
-            file = Path(os.path.realpath(link))
-            moves_along = inside in (file, *file.parents)
-            if os.path.isabs(os.readlink(link)) != moves_along:
+            path = Path(os.readlink(link))
+            if os.path.isabs(path):
+                # It can enter the folder and leave it again, through another link.
+                way = [Path(os.path.realpath(part)) for part in (path, *path.parents)]
+                lasts = not any(inside in (part, *part.parents) for part in way)
+            else:
+                lasts = ".." not in path.parts
+            if lasts:
                 continue
+            file = Path(os.path.realpath(link))
             leads_to = str(file)
-            if moves_along:
+            if inside in (file, *file.parents):
                 leads_to = os.path.relpath(file, os.path.realpath(link.parent))
             with tempfile.TemporaryDirectory(dir=link.parent) as made:
                 new = os.path.join(made, link.name)
@@ -408,18 +436,22 @@ class UserData:
         (target / _COPY_MARKER).unlink()
         shutil.rmtree(old, ignore_errors=True)
 
-    def _update_old_settings(self) -> None:
-        """Tell an older version, which reads the old file, about the new folder."""
-        settings = self._outdated_old_settings()
-        if settings is not None:
-            write_settings_document(self.plugin, settings)
+    def _update_settings(self) -> None:
+        """Name the new folder in the settings, also in those of an older version."""
+        for folder in (self.home, self.plugin):
+            settings = self._outdated_settings(folder)
+            if settings is not None:
+                write_settings_document(folder, settings)
 
-    def _outdated_old_settings(self) -> Optional[dict[str, Any]]:
-        """Return what the old settings file should say, or None if it does."""
-        settings = read_settings_file(str(self.plugin / SETTINGS_FILENAME))
+    def _outdated_settings(self, folder: Path) -> Optional[dict[str, Any]]:
+        """Return what a folder's settings file should say, or None if it does."""
+        settings = read_settings_file(str(folder / SETTINGS_FILENAME))
         if settings is None:
             return None
-        updated = self.for_older_version(settings)
+        if folder == self.home:
+            updated = self._follow_databases(settings)
+        else:
+            updated = self.for_older_version(settings)
         return updated if updated != settings else None
 
     def for_older_version(self, settings: dict[str, Any]) -> dict[str, Any]:
@@ -428,11 +460,41 @@ class UserData:
         An older version would otherwise start over with empty databases. If it
         already has, those are in the plugin's folder and stay in its use.
         """
-        target = self.home / _DATABASES
-        updated = deepcopy(settings)
-        if not os.path.lexists(self.plugin / _DATABASES) and target.is_dir():
-            self._set_default_folder(updated, str(target))
+        updated = self._follow_databases(settings)
+        if self._databases_have_moved:
+            self._set_default_folder(updated, str(self.home / _DATABASES))
         return updated
+
+    @property
+    def _databases_have_moved(self) -> bool:
+        """Whether the new folder is the only one."""
+        old, new = self.plugin / _DATABASES, self.home / _DATABASES
+        return not os.path.lexists(old) and new.is_dir()
+
+    def _follow_databases(self, settings: dict[str, Any]) -> dict[str, Any]:
+        """Return settings without paths into the old folder, once that has moved."""
+        updated = deepcopy(settings)
+        if self._databases_have_moved:
+            for section, name in _PATH_SETTINGS:
+                place = self._place_in_old_folder(settings, section, name)
+                if place is not None:
+                    updated[section][name] = str(self.home / _DATABASES / place)
+        return updated
+
+    def _place_in_old_folder(
+        self, settings: dict[str, Any], section: str, name: str
+    ) -> Optional[Path]:
+        """Return the way from the databases' old folder to what a setting names.
+
+        None if that is not in there.
+        """
+        values = settings.get(section)
+        path = values.get(name) if isinstance(values, dict) else None
+        if not isinstance(path, str) or not path.strip():
+            return None
+        file = Path(os.path.realpath(os.path.expanduser(path.strip())))
+        old = os.path.realpath(self.plugin / _DATABASES)
+        return file.relative_to(old) if Path(old) in (file, *file.parents) else None
 
     def _set_default_folder(self, settings: dict[str, Any], value: str) -> None:
         """Set "Database directory", unless the user chose a folder of their own."""

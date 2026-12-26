@@ -291,18 +291,25 @@ def test_a_finished_transfer_stays_finished_when_the_folder_moves(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
-def test_a_finished_transfer_stays_finished_when_the_old_folder_is_a_link(
-    installed: Any, new: Path
+@pytest.mark.parametrize("link", ["old", "new"])
+def test_a_finished_transfer_stays_finished_when_a_folder_is_a_link(
+    installed: Any, new: Path, tmp_path: Path, link: str
 ) -> None:
-    """The old path leads to the new one then, but the record still has the old."""
+    """Records have the path of the folder itself, at the time they were made."""
     seed_legacy(installed.rotationsdb_file, [("deleted", 90)])
     assert installed.migrate_corrections() == ()
     execute(installed.correctionsdb_file, "DELETE FROM correction")
+    # A database from an earlier version can lack it.
+    execute(installed.correctionsdb_file, "DROP TABLE correction_migration_state")
 
     moved = moved_library(installed, new)
-    Path(installed.datadir).symlink_to(moved.datadir)
+    if link == "old":
+        Path(installed.datadir).symlink_to(new)
+    else:
+        new.symlink_to(new.rename(tmp_path / "drive"))
 
     assert moved.migrate_corrections() == ()
+    assert moved.read_correction_data().warnings == ()
     assert correction_values(moved) == []
 
 
@@ -442,6 +449,26 @@ def test_an_archive_left_behind_is_still_transferred(installed: Any, new: Path) 
     assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_finished_transfer_stays_finished_in_a_folder_inside_the_moved_one(
+    library: Any, tmp_path: Path, linked: bool
+) -> None:
+    """The user can have chosen a folder among the plugin's own databases."""
+    inside = moved_library(library, tmp_path / INSTALLED / "jlcpcb" / "mine")
+    seed_legacy(inside.rotationsdb_file, [("deleted", 90)])
+    assert inside.migrate_corrections() == ()
+    execute(inside.correctionsdb_file, "DELETE FROM correction")
+
+    new = tmp_path / "plugins" / PACKAGE_ID / "jlcpcb"
+    moved = moved_library(inside, new / "mine")
+    if linked:
+        new.symlink_to(new.rename(tmp_path / "drive"))
+
+    assert moved.migrate_corrections() == ()
+    assert correction_values(moved) == []
+
+
 def test_a_chosen_folder_inside_the_plugins_own_gains_no_records(
     library: Any, tmp_path: Path
 ) -> None:
@@ -524,6 +551,7 @@ def test_records_of_both_folders_become_one(
         "/backup/rotations.db",
         "/backup/jlcpcb/rotations.db",
         f"/3rdparty/plugins/{INSTALLED}/rotations.db",
+        f"/3rdparty/plugins/{INSTALLED}/backup/rotations.db",
         f"/3rdparty/plugins/{INSTALLED}/jlcpcb/old/rotations.db",
     ],
 )

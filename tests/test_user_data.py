@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from core import file_lock as locking, user_data as user_data_module
-from core.file_lock import lock_file
+from core.file_lock import file_lock, lock_file
 from core.settings_persistence import load_settings_document
 from core.user_data import PACKAGE_ID, UserData
 
@@ -266,6 +266,73 @@ def test_a_database_directory_the_user_chose_stays_theirs(tmp_path: Path) -> Non
     for folder in (install.plugin, install.home):
         assert read_json(folder / "settings.json")["library"]["data_path"] == chosen
     assert not (install.plugin / "jlcpcb").exists()
+
+
+@pytest.mark.parametrize("other_drive", [False, True])
+@pytest.mark.parametrize("short", [False, True])
+def test_settings_that_name_something_in_the_old_folder_follow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_drive: bool, short: bool
+) -> None:
+    """The databases would seem to be gone, and the scripts would not run."""
+    install = Install(tmp_path)
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    chosen = old / "mine"
+    if short:
+        for variable in ("HOME", "USERPROFILE"):
+            monkeypatch.setenv(variable, str(tmp_path))
+        chosen = Path("~") / chosen.relative_to(tmp_path)
+    install.used(data_path=str(chosen))
+    (old / "mine").mkdir()
+    for place in ("", "mine"):
+        add_import_records(old / place / "global.db")
+    settings = read_json(install.plugin / "settings.json")
+    settings["hooks"]["post_script"] = str(old / "post.py")
+    write_json(install.plugin / "settings.json", settings)
+    if other_drive:
+        fail_rename(monkeypatch, old, OSError(errno.EXDEV, "other drive"))
+
+    install.data().move()
+
+    for folder in (install.plugin, install.home):
+        moved = read_json(folder / "settings.json")
+        assert moved["library"]["data_path"] == str(new / "mine")
+        assert moved["hooks"]["post_script"] == str(new / "post.py")
+        assert moved["hooks"]["pre_script"] == settings["hooks"]["pre_script"]
+    assert not old.exists()
+    assert not install.data().waiting
+    for place in ("", "mine"):
+        assert import_records(new / place / "global.db") == (
+            {record_key(folder / place, "rotations.db") for folder in (old, new)},
+            [(record_key(new / place, "waiting.db"), str(new / place / "waiting.db"))],
+        )
+
+
+@pytest.mark.parametrize("place", ["", "mine"])
+@pytest.mark.parametrize("stop", ["move", "settings"])
+def test_a_choice_made_before_the_databases_could_move_follows_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str, stop: str
+) -> None:
+    """The settings are in their new place by then, naming the old folder."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    with monkeypatch.context() as patch:
+        fail_rename(patch, old, PermissionError(errno.EACCES, "in use"))
+        install.data().move()
+        settings = read_json(install.home / "settings.json")
+        settings["library"]["data_path"] = str(old / place)
+        write_json(install.home / "settings.json", settings)
+        install.data().move()
+        assert read_json(install.home / "settings.json") == settings
+
+    if stop == "settings":
+        old.rename(new)
+        (install.plugin / "settings.json").unlink()
+        assert install.data().waiting
+    install.data().move()
+
+    assert not install.data().waiting
+    settings["library"]["data_path"] = str(new / place)
+    assert read_json(install.home / "settings.json") == settings
 
 
 @pytest.mark.parametrize("folder", ["plugin", "home"])
@@ -571,6 +638,54 @@ def test_a_linked_file_stays_the_users_link(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("other_drive", [False, True])
+def test_every_way_for_a_link_to_reach_a_file_still_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_drive: bool
+) -> None:
+    """A path can lead to another link first, and that one can be on either side."""
+    install = Install(tmp_path).used()
+    source, outside = install.plugin / "jlcpcb", tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file.db").write_bytes(b"outside")
+    (outside / "back.db").symlink_to(source / "global.db")
+    links = {
+        "a.db": source / "outside.db",
+        "outside.db": outside / "file.db",
+        "b.db": "outside.db",
+        "back.db": outside / "back.db",
+        "up and back.db": os.path.relpath(outside / "back.db", source),
+        "folder": outside,
+        "c.db": "folder/file.db",
+        "d.db": source / "folder" / "file.db",
+        "here": ".",
+        "plugin": "..",
+        "all": source,
+    }
+    for name, path in links.items():
+        (source / name).symlink_to(path)
+
+    def files(folder: Path) -> dict[str, Path]:
+        """Return where the links lead, by the way from the databases' folder."""
+        return {name: (folder / name).resolve() for name in links}
+
+    before = files(source)
+    if other_drive:
+        fail_rename(monkeypatch, source, OSError(errno.EXDEV, "other drive"))
+
+    install.data().move()
+
+    old, new = source.resolve(), (install.home / "jlcpcb").resolve()
+    assert files(new) == {
+        name: new / file.relative_to(old) if old in (file, *file.parents) else file
+        for name, file in before.items()
+    }
+    assert not source.exists()
+    # Some work as they are. Windows would not let most users make them again.
+    for name in ("outside.db", "b.db", "folder", "c.db", "here"):
+        assert os.readlink(new / name) == str(links[name])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
 def test_a_linked_file_is_found_from_a_linked_documents_folder(tmp_path: Path) -> None:
     """The way up from the plugin's folder differs from the one its path shows."""
     (tmp_path / "other" / "drive").mkdir(parents=True)
@@ -754,6 +869,22 @@ def test_a_folder_an_older_version_made_replaces_nothing(
     assert not caplog.records
 
 
+def test_a_folder_an_older_version_made_can_be_chosen(tmp_path: Path) -> None:
+    """The user may want what the older version has saved since."""
+    install = Install(tmp_path).used()
+    install.data().move()
+    (install.plugin / "jlcpcb").mkdir()
+    settings = read_json(install.home / "settings.json")
+    settings["library"]["data_path"] = str(install.plugin / "jlcpcb")
+    write_json(install.home / "settings.json", settings)
+
+    data = install.data()
+    assert not data.waiting
+    data.move()
+
+    assert read_json(install.home / "settings.json") == settings
+
+
 def test_a_damaged_settings_file_is_recovered_where_it_is(tmp_path: Path) -> None:
     """The loader sets a damaged file aside, so moving must not hide it."""
     install = Install(tmp_path).used()
@@ -843,6 +974,25 @@ def test_a_second_kicad_waits_for_the_move(
     install.data().move()
 
     assert refused == [source, install.home / "jlcpcb"]
+    assert not install.data().waiting
+
+
+def test_a_plugin_installed_elsewhere_can_be_moving_its_own_files_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It has a lock of its own. But nothing touches the files of this one."""
+    install = Install(tmp_path).used()
+    before = contents(install.plugin)
+    install.home.mkdir(parents=True)
+    monkeypatch.setattr(user_data_module, "_LOCK_TIMEOUT_SECONDS", 0.0)
+
+    with file_lock(install.home / "settings.json.lock"):
+        held = install.data().move()
+
+    assert contents(install.plugin) == before
+    assert install.data().settings == install.plugin
+    user_data_module.release_databases(held)
+    install.data().move()
     assert not install.data().waiting
 
 
@@ -937,7 +1087,7 @@ def test_no_stop_makes_a_finished_import_run_again(
         if stop == "after":
             patch.setattr(
                 UserData,
-                "_update_old_settings",
+                "_update_settings",
                 MagicMock(side_effect=KeyboardInterrupt),
             )
         with pytest.raises(KeyboardInterrupt) if stop != "never" else nullcontext():

@@ -2244,7 +2244,7 @@ class Library:
             sources = current_sources[:1]
             if Path(self.globalcorrectionsdb_file).exists():
                 try:
-                    follow_moved_archives(Path(target), Path(self.datadir).resolve())
+                    follow_moved_archives(Path(target), Path(self.datadir))
                 except OSError as error:
                     # The stored rules are good. Only reading an archive again
                     # could add to them, so leave that to the next retry.
