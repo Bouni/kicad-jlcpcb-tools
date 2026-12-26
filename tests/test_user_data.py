@@ -403,6 +403,25 @@ def test_a_choice_that_leads_nowhere_changes_nothing(
     assert settings["library"]["data_path"] == chosen
 
 
+def test_a_folder_moved_by_hand_is_found_if_the_settings_still_name_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They may be read-only just then. The library would make an empty folder."""
+    install = Install(tmp_path).used()
+    install.data().move()
+    settings = read_json(install.home / "settings.json")
+    settings["library"]["data_path"] = str(install.plugin / "jlcpcb")
+    write_json(install.home / "settings.json", settings)
+    monkeypatch.setattr(os, "replace", MagicMock(side_effect=PermissionError))
+
+    window = window_for(install, monkeypatch)
+    window.load_settings()
+
+    assert window.settings["library"]["data_path"] == ""
+    assert window.user_data.databases == install.home / "jlcpcb"
+    assert read_json(install.home / "settings.json") == settings
+
+
 @pytest.mark.parametrize("folder", ["plugin", "home"])
 def test_the_plugins_own_folder_chosen_while_it_waits_becomes_the_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
@@ -482,13 +501,17 @@ def other_drive(
 
 
 def test_databases_stay_if_kicads_settings_are_on_another_drive(
-    other_drive: Install,
+    other_drive: Install, request: pytest.FixtureRequest
 ) -> None:
     """Moving them would take a copy of gigabytes that nothing may interrupt."""
     settings = read_json(other_drive.plugin / "settings.json")
 
     stays(other_drive, "on another drive")
 
+    if request.node.callspec.params["other_drive"] != "rename":
+        # It is known before trying, so a second window does not blame the first.
+        with lock_file(other_drive.data()._lock, "", shared=True):
+            stays(other_drive, "on another drive")
     for folder in (other_drive.plugin, other_drive.home):
         assert read_json(folder / "settings.json") == settings
 
