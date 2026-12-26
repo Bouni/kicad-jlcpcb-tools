@@ -149,7 +149,7 @@ def _apply_variant_patch(
         parent[path[-1]] = deepcopy(value)
 
 
-def _write_settings_document(directory: Path, settings: dict[str, Any]) -> None:
+def write_settings_document(directory: Path, settings: dict[str, Any]) -> None:
     """Replace only a complete document, cleaning up every failed temporary file."""
     temporary_path = None
     try:
@@ -165,14 +165,22 @@ def _write_settings_document(directory: Path, settings: dict[str, Any]) -> None:
                 os.unlink(temporary_path)
 
 
-def load_settings_document(plugin_path: PluginPath) -> dict[str, Any]:
-    """Read settled settings without writes; lock every recovery/migration step."""
-    directory = Path(plugin_path).resolve()
+def load_settings_document(
+    plugin_path: PluginPath,
+    settings_folder: Optional[PluginPath] = None,
+) -> dict[str, Any]:
+    """Read settled settings without writes; lock every recovery/migration step.
+
+    The defaults come from ``plugin_path``, and the user's file from
+    ``settings_folder`` where that is another folder.
+    """
+    plugin = Path(plugin_path).resolve()
+    directory = plugin if settings_folder is None else Path(settings_folder).resolve()
     stored = read_settings_file(str(directory / SETTINGS_FILENAME))
     if stored is not None:
         user = deepcopy(stored)
         migrate_settings(user)
-        resolved = merge_settings(load_defaults(directory), user)
+        resolved = merge_settings(load_defaults(plugin), user)
         apply_invariants(resolved)
         if resolved == stored:
             # Atomic replacement makes this a complete before/after snapshot.
@@ -180,15 +188,16 @@ def load_settings_document(plugin_path: PluginPath) -> dict[str, Any]:
             return resolved
     # A concurrent writer may have changed the file since the initial read.
     # Resolve again while locked, including any quarantine or migration write.
+    directory.mkdir(parents=True, exist_ok=True)
     with _settings_lock(directory):
-        settings, needs_write = resolve_settings(directory)
+        settings, needs_write = resolve_settings(plugin, directory)
         if needs_write:
-            _write_settings_document(directory, settings)
+            write_settings_document(directory, settings)
         return settings
 
 
 def save_settings_document(
-    plugin_path: PluginPath,
+    settings_folder: PluginPath,
     ordinary_settings: Mapping[str, Any],
     variant_patch: Optional[VariantPreferencePatch] = None,
 ) -> dict[str, Any]:
@@ -197,7 +206,7 @@ def save_settings_document(
     The input object is never mutated. Callers publish the returned document
     only after this function succeeds, preserving their state on failed saves.
     """
-    directory = Path(plugin_path).resolve()
+    directory = Path(settings_folder).resolve()
     with _settings_lock(directory):
         latest = _read_current_settings(directory / SETTINGS_FILENAME)
         document = deepcopy(dict(ordinary_settings))
@@ -207,5 +216,5 @@ def save_settings_document(
             document.pop("variants", None)
         if variant_patch is not None:
             _apply_variant_patch(document, variant_patch)
-        _write_settings_document(directory, document)
+        write_settings_document(directory, document)
         return document

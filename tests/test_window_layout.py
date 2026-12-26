@@ -1504,6 +1504,9 @@ def test_unexpected_persistence_failure_cannot_strand_windows(
         previous = b'{"general": {"highlight": true}, "gerber": {}}'
         (tmp_path / "settings.json").write_bytes(previous)
         monkeypatch.setattr(mainwindow, "PLUGIN_PATH", tmp_path)
+        if window is None:
+            owner.settings_folder = tmp_path
+            owner.user_data = SimpleNamespace(home=tmp_path)
         owner.save_settings = mainwindow.JLCPCBTools.save_settings.__get__(owner)
         owner.settings["invalid"] = object()
     with pytest.raises(RuntimeError if failure == "capture" else TypeError):
