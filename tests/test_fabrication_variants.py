@@ -392,6 +392,36 @@ def test_variant_population_and_exclusions_are_independent(
     runtime.exporter.abort_generation()
 
 
+@pytest.mark.parametrize("variant_name", ["", "A"])
+def test_a_reference_with_a_comma_is_refused_before_staging(
+    runtime: SimpleNamespace, variant_name: str
+) -> None:
+    """One footprint named R90,R91 would read as two in the BOM's designators."""
+    runtime.parent.board.footprints[:] = [_placed("R90,R91"), _placed("R90")]
+    joined, absent = part("R90,R91"), part("R90", pop=False)
+    with pytest.raises(ValueError, match="comma.*: 'R90,R91'\\."):
+        begin(runtime, joined, absent, variant_name=variant_name)
+    assert runtime.exporter.output_snapshot is None
+    assert not list(Path(runtime.exporter.outputdir).iterdir())
+
+
+@pytest.mark.parametrize(
+    "changes,placed",
+    [({"pop": False}, []), ({"bom": False}, ["R90,R91"]), ({"lcsc": ""}, [])],
+    ids=["unpopulated", "excluded", "unassigned"],
+)
+def test_a_part_the_variant_leaves_out_of_the_bom_can_have_a_comma(
+    runtime: SimpleNamespace, changes: dict[str, Any], placed: list[str]
+) -> None:
+    """Only a reference the variant's BOM would list has to be free of commas."""
+    runtime.parent.board.footprints[:] = [_placed("R90,R91")]
+    runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}
+    begin(runtime, part("R90,R91", **changes))
+    assert runtime.exporter.prepare_bom() == ()
+    assert [row[0] for row in runtime.exporter.prepare_cpl(())] == placed
+    runtime.exporter.abort_generation()
+
+
 def test_empty_assignment_respects_output_policy(runtime: SimpleNamespace) -> None:
     """A cleared variant cannot recover C999 from cache or emit forbidden rows."""
     runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}

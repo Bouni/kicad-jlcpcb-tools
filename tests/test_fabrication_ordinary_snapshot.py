@@ -1,5 +1,6 @@
 """Ordinary exports use one board-derived mapping for every assembly artifact."""
 
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -238,6 +239,61 @@ def test_duplicate_references_reject_export_even_when_one_is_bom_excluded(
     assert runtime.exporter.output_snapshot is None
     assert not Path(runtime.exporter.get_bom_csv_path()).exists()
     assert not Path(runtime.exporter.get_cpl_csv_path()).exists()
+
+
+def test_a_reference_with_a_comma_is_refused_before_files_open(
+    runtime: SimpleNamespace,
+) -> None:
+    """One footprint named R90,R91 can't order two parts, one of them left off."""
+    joined, absent = runtime.footprints
+    joined.reference, joined.value = "R90,R91", "20k"
+    absent.reference, absent.dnp = "R90", True
+    exporter = runtime.exporter
+    previous = Path(exporter.get_bom_csv_path())
+    previous.write_text("previous BOM\n")
+
+    with pytest.raises(ValueError, match="comma.*: 'R90,R91'\\."):
+        exporter.begin_ordinary_generation(runtime.corrections)
+    assert exporter.output_snapshot is None
+    with pytest.raises(ValueError, match="comma.*: 'R90,R91'\\."):
+        exporter.generate_bom()
+    assert previous.read_text() == "previous BOM\n"
+
+
+def test_every_reference_with_a_comma_is_named_once(runtime: SimpleNamespace) -> None:
+    """One refusal names them all: a panel's copies, and a part with no number."""
+    first, second = runtime.footprints
+    first.reference, second.reference, second.lcsc = "R90,R91", "C1,C2", ""
+    runtime.footprints.append(copy(first))
+
+    with pytest.raises(ValueError, match="comma.*: 'C1,C2'; 'R90,R91'\\."):
+        runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+
+@pytest.mark.parametrize(
+    ("changes", "placed"),
+    [
+        ({"dnp": True}, ["R2"]),
+        ({"attributes": 8}, ["R2", "R90,R91"]),  # excluded from the BOM
+        ({"lcsc": ""}, ["R2"]),
+    ],
+    ids=["dnp", "excluded", "unassigned"],
+)
+def test_a_part_left_out_of_the_bom_can_have_a_comma_in_its_reference(
+    runtime: SimpleNamespace, changes: dict[str, Any], placed: list[str]
+) -> None:
+    """Only a reference the BOM would list has to be free of commas."""
+    first = runtime.footprints[0]
+    first.reference = "R90,R91"
+    for field, changed in changes.items():
+        setattr(first, field, changed)
+    runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}
+
+    output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [group.references for group in output.bom_groups] == [("R2",)]
+    assert [row[0] for row in output.cpl_rows] == placed
+    runtime.exporter.end_ordinary_generation()
 
 
 @pytest.mark.parametrize(

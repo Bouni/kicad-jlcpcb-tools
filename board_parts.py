@@ -85,6 +85,35 @@ def require_matching_copies(parts: Iterable[dict[str, Any]]) -> None:
         )
 
 
+def is_in_bom(part: dict[str, Any], include_unassigned: bool) -> bool:
+    """Return whether the BOM lists a parts list row's part.
+
+    ``include_unassigned`` keeps a part with no LCSC number.
+    """
+    return not (
+        part["exclude_from_bom"]
+        or part.get("is_dnp", False)
+        or (not include_unassigned and not part["lcsc"])
+    )
+
+
+def require_single_references(references: Iterable[str]) -> None:
+    """Refuse references with a comma in them, which a BOM line can't tell apart.
+
+    A line lists its references with commas between them. One footprint named
+    R90,R91 would be read there as R90 and R91, which may be marked "Do not
+    populate" or not on the board at all. Every such reference is named.
+    """
+    joined = dict.fromkeys(name for name in references if "," in name)
+    if joined:
+        raise ValueError(
+            "The BOM lists references with commas between them, so a reference "
+            "with a comma in it would be read as several parts: "
+            f"{'; '.join(map(repr, joined))}. Give each such footprint a reference "
+            "without a comma before generating."
+        )
+
+
 def find_components(
     snapshot: BoardSnapshot, references: Iterable[str]
 ) -> dict[str, ComponentRecord]:

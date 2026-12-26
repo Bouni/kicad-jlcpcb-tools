@@ -35,10 +35,12 @@ from pcbnew import (  # pylint: disable=import-error
 
 from .board_parts import (
     ASSEMBLY_FACTS,
+    is_in_bom,
     is_listed,
     library_item_name,
     part_facts,
     require_matching_copies,
+    require_single_references,
 )
 from .bom_csv import BomGroup, plan_bom
 from .copper_zones import EmptyCopperZone, collect_empty_copper_zones
@@ -325,6 +327,7 @@ class Fabrication:
                         (part.reference, part.value, package),
                     )
                 )
+        require_single_references(name for refs in groups.values() for name in refs)
         bom = tuple(
             BomGroup(value, tuple(refs), package, lcsc)
             for (value, package, lcsc), refs in sorted(groups.items())
@@ -744,10 +747,13 @@ class Fabrication:
             return self.output_snapshot.bom_groups
         return self._bom_groups(self.parent.store.read_all())
 
-    def _bom_groups(self, parts: Iterable[dict[str, Any]]) -> tuple[BomGroup, ...]:
+    def _bom_groups(self, parts: Sequence[dict[str, Any]]) -> tuple[BomGroup, ...]:
         """Group one board read's populated parts into the BOM's lines."""
         add_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
+        )
+        require_single_references(
+            part["reference"] for part in parts if is_in_bom(part, add_without_lcsc)
         )
         result = []
         for part in self.parent.store.read_bom_parts(parts):
