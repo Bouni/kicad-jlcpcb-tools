@@ -15,14 +15,16 @@ Nothing here imports wx or pcbnew.
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 import errno
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 import shutil
+import sqlite3
 import tempfile
 from typing import IO, Any, Optional, Union
 
@@ -40,6 +42,9 @@ _COPY_PREFIX = _DATABASES + ".copy-"
 # file in the old and the new databases, the new ones are a copy not in use yet.
 _COPY_MARKER = ".unfinished-copy-of-jlcpcb-tools"
 _LOCK_TIMEOUT_SECONDS = 5.0
+# These record which old archives of rotations the plugin has imported.
+_IMPORT_RECORDS = ("global.db", "corrections.db")
+_IMPORT_KEY = re.compile("rotation:(.*):rotation", re.DOTALL)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,80 @@ def release_databases(held: Optional[IO[bytes]]) -> None:
         # The user can have deleted the folder in the meantime.
         with suppress(OSError):
             held.close()
+
+
+def _new_place(path: str, folder: Path) -> Optional[Path]:
+    """Return where a file in the databases' old folder is once they are in another.
+
+    None for a file that is there already, and unless the old one is an installed
+    plugin's, before or after the move. Only then does the path itself say which
+    part of it was the folder.
+    """
+    if folder in Path(path).parents:
+        return None
+    # This reads both kinds of path: the files can come from another computer.
+    parts = PureWindowsPath(path).parts
+    for end in range(2, len(parts)):
+        plugin, databases = parts[end - 2 : end]
+        if plugin in (_INSTALLED_FOLDER, PACKAGE_ID) and databases == _DATABASES:
+            return folder.joinpath(*parts[end:])
+    return None
+
+
+def follow_moved_archives(database: Path, folder: Path) -> None:
+    """Record imports of old archives by the paths in the databases' new folder.
+
+    By its old path, a finished import would run again and bring back rules the
+    user has deleted, and an unfinished one could not finish. This can come before
+    the move, for an unfinished one follows only once its archive is there. A
+    finished one stays recorded by the old path too, in case nothing moves after
+    all, or the user moves it back.
+
+    Raise sqlite3.Error if the records cannot be read, OSError if not written.
+    """
+
+    def new_record(key: object) -> Optional[tuple[str, str]]:
+        """Return the key and the path of an archive in the new folder."""
+        record = _IMPORT_KEY.fullmatch(key) if isinstance(key, str) else None
+        path = _new_place(record[1], folder) if record else None
+        return (f"rotation:{path}:rotation", str(path)) if path else None
+
+    with closing(sqlite3.connect(database)) as con:
+        tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master")}
+        done, waiting = (
+            [key for (key,) in con.execute(f"SELECT migration_key FROM {table}")]
+            if table in tables
+            else []
+            for table in ("correction_migrations", "correction_migration_state")
+        )
+        finished = {record for key in done if (record := new_record(key))}
+        finished = {record for record in finished if record[0] not in done}
+        unfinished = [
+            (*record, key)
+            for key in waiting
+            if (record := new_record(key)) and os.path.exists(record[1])
+        ]
+        try:
+            with con:
+                if finished:
+                    con.executemany(
+                        "INSERT OR IGNORE INTO correction_migrations VALUES (?, ?)",
+                        finished,
+                    )
+                if unfinished:
+                    con.executemany(
+                        "UPDATE OR REPLACE correction_migration_state "
+                        "SET migration_key=?, source=? WHERE migration_key=?",
+                        unfinished,
+                    )
+                if waiting and done and (finished or unfinished):
+                    # Finished in one of the folders is finished.
+                    con.execute(
+                        "DELETE FROM correction_migration_state WHERE migration_key IN "
+                        "(SELECT migration_key FROM correction_migrations)"
+                    )
+        except sqlite3.Error as error:
+            raise OSError(f"cannot write to {database}: {error}") from error
 
 
 @dataclass(frozen=True)
@@ -158,6 +237,7 @@ class UserData:
                     self._require_unused_databases()
                     self._move_settings()
                     self._move_databases()
+                    self._follow_moved_archives(self.home / _DATABASES)
                     self._update_old_settings()
                 except OSError as error:
                     self._log_failure(error)
@@ -204,6 +284,20 @@ class UserData:
             # Its window has crashed.
             path.unlink()
 
+    def _follow_moved_archives(self, databases: Path) -> None:
+        """Update the records in databases that are home, or about to go there."""
+        folder = self.home / _DATABASES
+        if databases.is_symlink():
+            folder = databases
+        for name in _IMPORT_RECORDS:
+            if (databases / name).is_file():
+                try:
+                    follow_moved_archives(databases / name, folder.resolve())
+                except sqlite3.OperationalError as error:
+                    raise OSError(f"cannot read {databases / name}: {error}") from error
+                except sqlite3.DatabaseError as error:
+                    logger.warning("%s is damaged: %s", databases / name, error)
+
     def _move_settings(self) -> None:
         """Copy the settings; the old file stays for an older version to read."""
         if (self.home / SETTINGS_FILENAME).exists():
@@ -232,6 +326,8 @@ class UserData:
         if self._is_marked(self.plugin):
             # An earlier copy was cut off before it was whole.
             (source / _COPY_MARKER).unlink()
+        # First, so that no stop from here on can bring deleted rules back.
+        self._follow_moved_archives(source)
         try:
             if source.is_symlink():
                 # The user's link. A relative one would lead nowhere from here.

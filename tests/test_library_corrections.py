@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from core.user_data import PACKAGE_ID
 from tests.correction_test_support import (
     fresh_library,
     make_library,
@@ -19,6 +20,8 @@ from tests.correction_test_support import (
     seed_raw,
 )
 from tests.wx_harness import load_correction_modules
+
+INSTALLED = PACKAGE_ID.replace(".", "_")
 
 
 @pytest.fixture
@@ -232,10 +235,11 @@ def test_old_completed_legacy_and_csv_markers_stay_settled(
     assert ("csv:preserved", "legacy.csv") in migration_rows(reopened)
 
 
-def moved_library(library: Any) -> Any:
+def moved_library(library: Any, new: Path) -> Any:
     """Reopen after the data folder moved, with everything that is in it."""
     old = Path(library.datadir)
-    new = old.rename(old.with_name("moved"))
+    new.parent.mkdir(parents=True, exist_ok=True)
+    old.rename(new)
     reopened = fresh_library(library)
     for name, value in vars(library).items():
         if isinstance(value, str) and Path(value).is_relative_to(old):
@@ -243,92 +247,60 @@ def moved_library(library: Any) -> Any:
     return reopened
 
 
+@pytest.fixture
+def installed(library: Any, tmp_path: Path) -> Any:
+    """Keep the databases where an installed plugin did, in the plugin's folder."""
+    return moved_library(library, tmp_path / INSTALLED / "jlcpcb")
+
+
+@pytest.fixture(params=[f"plugins/{PACKAGE_ID}/jlcpcb", "chosen by the user"])
+def new(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """Return a folder to move them to: where they belong, or the user's choice."""
+    return tmp_path / request.param
+
+
 def test_a_finished_transfer_stays_finished_when_the_folder_moves(
-    library: Any, monkeypatch: pytest.MonkeyPatch
+    installed: Any, new: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rules the user deleted or renamed would otherwise return and turn parts."""
     seed_legacy(
-        library.rotationsdb_file, [("kept", 180), ("deleted", 90), ("renamed", 270)]
+        installed.rotationsdb_file, [("kept", 180), ("deleted", 90), ("renamed", 270)]
     )
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'")
+    assert installed.migrate_corrections() == ()
     execute(
-        library.correctionsdb_file,
+        installed.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'"
+    )
+    execute(
+        installed.correctionsdb_file,
         "UPDATE correction SET regex='new name' WHERE regex='renamed'",
     )
-    expected = correction_values(library)
+    expected = correction_values(installed)
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
     assert correction_values(moved) == expected
     recorded = dict(migration_rows(moved))
     assert moved._legacy_migration_key(moved.rotationsdb_file) in recorded
     # Someone who moves the folder back must not get the rules back either.
-    assert library._legacy_migration_key(library.rotationsdb_file) in recorded
+    assert installed._legacy_migration_key(installed.rotationsdb_file) in recorded
     assert moved.unfinished_correction_transfers() == ()
 
-    monkeypatch.setattr(
-        moved, "_correction_transaction", lambda *_, **__: pytest.fail("wrote again")
-    )
+    Path(moved.globalcorrectionsdb_file).chmod(0o444)
     assert moved.migrate_corrections() == ()
-
-
-@pytest.mark.parametrize("scope", ["local", "unreadable"])
-def test_the_first_board_need_not_use_the_global_corrections(
-    modules: SimpleNamespace, library: Any, scope: str
-) -> None:
-    """An older version can be the next to open them, and reads only its own key."""
-    seed_legacy(library.rotationsdb_file, [("deleted", 90)])
-    assert library.migrate_corrections() == ()
-    moved = moved_library(library)
-    if scope == "local":
-        moved.create_correction_table(moved.localcorrectionsdb_file)
-    else:
-        Path(moved.localcorrectionsdb_file).write_bytes(b"not a database" * 100)
-    # What an earlier look at another state of the project found does not count.
-    moved.correction_scope_issues = (
-        modules.library.CorrectionIssue("correction scope", None, "unreadable"),
-    )
-
-    moved.initialize_correction_database()
-
-    assert bool(moved.correction_scope_issues) is (scope == "unreadable")
-    assert moved.correctionsdb_file != moved.globalcorrectionsdb_file
-    key = moved._legacy_migration_key(moved.rotationsdb_file)
-    assert key in dict(migration_rows(moved))
-
-
-@pytest.mark.parametrize("damaged", [False, True])
-def test_a_board_with_its_own_corrections_opens_without_global_ones(
-    library: Any, caplog: pytest.LogCaptureFixture, damaged: bool
-) -> None:
-    """A missing global database is nothing to report, and a damaged one no obstacle."""
-    library.create_correction_table(library.localcorrectionsdb_file)
-    target = Path(library.globalcorrectionsdb_file)
-    target.unlink()
-    if damaged:
-        target.write_bytes(b"not a database" * 100)
-
-    library.initialize_correction_database()
-
-    assert library.correctionsdb_file == library.localcorrectionsdb_file
-    assert library.correction_scope_issues == ()
-    assert target.exists() is damaged
-    assert ("not a database" in caplog.text) is damaged
-    assert bool(caplog.records) is damaged
+    assert moved.read_correction_data().warnings == ()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
 def test_a_finished_transfer_stays_finished_when_the_old_folder_is_a_link(
-    library: Any,
+    installed: Any, new: Path
 ) -> None:
     """The old path leads to the new one then, but the record still has the old."""
-    seed_legacy(library.rotationsdb_file, [("deleted", 90)])
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction")
+    seed_legacy(installed.rotationsdb_file, [("deleted", 90)])
+    assert installed.migrate_corrections() == ()
+    execute(installed.correctionsdb_file, "DELETE FROM correction")
 
-    moved = moved_library(library)
-    Path(library.datadir).symlink_to(moved.datadir)
+    moved = moved_library(installed, new)
+    Path(installed.datadir).symlink_to(moved.datadir)
 
     assert moved.migrate_corrections() == ()
     assert correction_values(moved) == []
@@ -338,18 +310,20 @@ def test_a_finished_transfer_stays_finished_when_the_old_folder_is_a_link(
 @pytest.mark.parametrize("name", ["custom.db", "archive/custom.db", "rotations.old"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_a_finished_transfer_stays_finished_for_a_linked_file_that_moves_along(
-    library: Any, name: str, selected: bool
+    installed: Any, new: Path, name: str, selected: bool
 ) -> None:
     """Its record has the name of the file, not the one the plugin looks for."""
-    link = Path(library.partsdb_file if selected else library.rotationsdb_file)
+    link = Path(installed.partsdb_file if selected else installed.rotationsdb_file)
     file = link.parent / name
     file.parent.mkdir(exist_ok=True)
     seed_legacy(file, [("kept", 270), ("deleted", 90)])
     link.symlink_to(name)
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'")
+    assert installed.migrate_corrections() == ()
+    execute(
+        installed.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'"
+    )
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
 
     assert correction_values(moved) == [("kept", 270, (0.0, 0.0))]
@@ -357,155 +331,73 @@ def test_a_finished_transfer_stays_finished_for_a_linked_file_that_moves_along(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
-def test_a_record_of_another_file_with_the_same_name_does_not_count(
-    library: Any,
+@pytest.mark.parametrize("subfolder", ["old", "jlcpcb"])
+@pytest.mark.parametrize("finished", [("own", "linked"), ("own",), ("linked",)])
+def test_a_linked_file_can_have_the_name_of_another_archive(
+    installed: Any, new: Path, subfolder: str, finished: tuple[str, ...]
 ) -> None:
-    """Only its place in the folder says that it is the file that moved along."""
-    folder = Path(library.datadir)
-    for place in ("mine", "other"):
-        (folder / place).mkdir()
-    seed_legacy(folder / "mine" / "custom.db", [("mine", 90)])
-    Path(library.rotationsdb_file).symlink_to("mine/custom.db")
-    execute(
-        library.globalcorrectionsdb_file,
-        "INSERT INTO correction_migrations VALUES (?, 'source')",
-        ("rotation:/old/jlcpcb/other/custom.db:rotation",),
-    )
+    """The two files have a record each, even with the folder's name in both."""
+    folder = Path(installed.datadir)
+    name = Path(installed.rotationsdb_file).name
+    files = {"own": folder / name, "linked": folder / subfolder / name}
+    files["linked"].parent.mkdir()
+    for pattern, file in files.items():
+        seed_legacy(file, [(pattern, 90)])
+        if pattern in finished:
+            execute(
+                installed.globalcorrectionsdb_file,
+                "INSERT INTO correction_migrations VALUES (?, 'source')",
+                (installed._legacy_migration_key(str(file)),),
+            )
+    Path(installed.partsdb_file).symlink_to(Path(subfolder) / name)
 
-    assert library.migrate_corrections() == ()
-
-    assert correction_values(library) == [("mine", 90, (0.0, 0.0))]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
-def test_a_linked_file_can_have_the_name_of_another_archive(library: Any) -> None:
-    """The two files have a record each."""
-    folder = Path(library.datadir)
-    name = Path(library.rotationsdb_file).name
-    (folder / "old").mkdir()
-    seed_legacy(folder / "old" / name, [("linked", 90)])
-    seed_legacy(library.rotationsdb_file, [("deleted", 180)])
-    Path(library.partsdb_file).symlink_to(Path("old") / name)
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction")
-
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
 
-    assert correction_values(moved) == []
-
-
-@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
-def test_a_linked_file_elsewhere_is_not_taken_for_one_of_the_same_name(
-    library: Any, tmp_path: Path
-) -> None:
-    """Its record is up to date, so it says nothing about a file in the folder."""
-    outside = tmp_path / "outside" / "custom.db"
-    outside.parent.mkdir()
-    seed_legacy(outside, [("outside", 90)])
-    Path(library.rotationsdb_file).symlink_to(outside)
-    assert library.migrate_corrections() == ()
-
-    # An archive that was not there is recorded as well, so select another.
-    library.partsdb_file = str(Path(library.datadir) / "other.db")
-    seed_legacy(Path(library.datadir) / "custom.db", [("inside", 180)])
-    Path(library.partsdb_file).symlink_to("custom.db")
-    assert library.migrate_corrections() == ()
-
-    assert correction_values(library) == [
-        ("inside", 180, (0.0, 0.0)),
-        ("outside", 90, (0.0, 0.0)),
+    assert correction_values(moved) == [
+        (pattern, 90, (0.0, 0.0)) for pattern in files if pattern not in finished
     ]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
-@pytest.mark.parametrize("moves", [False, True])
-def test_a_file_that_is_still_in_the_folder_has_not_moved(
-    library: Any, moves: bool
+def test_an_unfinished_transfer_finishes_after_the_folder_moved(
+    installed: Any, new: Path
 ) -> None:
-    """Another one that gets its name has yet to be read."""
-    folder = Path(library.datadir)
-    (folder / "old").mkdir()
-    seed_legacy(folder / "old" / "custom.db", [("read", 90)])
-    link = Path(library.rotationsdb_file)
-    link.symlink_to("old/custom.db")
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction")
-
-    link.unlink()
-    link.symlink_to("custom.db")
-    if moves:
-        (folder / "old" / "custom.db").rename(folder / "custom.db")
-    else:
-        seed_legacy(folder / "custom.db", [("new", 180)])
-    assert library.migrate_corrections() == ()
-
-    assert correction_values(library) == ([] if moves else [("new", 180, (0.0, 0.0))])
-
-
-@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
-@pytest.mark.parametrize("place", ["outside", "global/old"])
-@pytest.mark.parametrize("finished", [True, False])
-def test_an_archive_that_becomes_a_link_keeps_its_record(
-    library: Any, tmp_path: Path, place: str, finished: bool
-) -> None:
-    """The user keeps the file elsewhere now, or has restored it from a backup."""
-    archive = Path(library.rotationsdb_file)
-    seed_legacy(archive, [("custom", 90)])
-    if not finished:
-        install_abort_trigger(library.correctionsdb_file, pattern="custom")
-    assert bool(library.migrate_corrections()) != finished
-    if finished:
-        execute(library.correctionsdb_file, "DELETE FROM correction")
-    else:
-        execute(library.correctionsdb_file, "DROP TRIGGER fail_write")
-
-    (tmp_path / place).mkdir()
-    archive.symlink_to(archive.rename(tmp_path / place / "custom.db"))
-    assert library.migrate_corrections() == ()
-
-    assert library.unfinished_correction_transfers() == ()
-    expected = [] if finished else [("custom", 90, (0.0, 0.0))]
-    assert correction_values(library) == expected
-
-
-def test_an_unfinished_transfer_finishes_after_the_folder_moved(library: Any) -> None:
     """The archive it waits for moved too, and is not missing."""
-    seed_legacy(library.rotationsdb_file, [("custom", 90)])
-    install_abort_trigger(library.correctionsdb_file, pattern="custom")
-    assert library.migrate_corrections()
-    execute(library.correctionsdb_file, "DROP TRIGGER fail_write")
+    seed_legacy(installed.rotationsdb_file, [("custom", 90)])
+    install_abort_trigger(installed.correctionsdb_file, pattern="custom")
+    assert installed.migrate_corrections()
+    execute(installed.correctionsdb_file, "DROP TRIGGER fail_write")
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
     assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
 
 
 @pytest.mark.parametrize("before", ["finished", "unfinished", "not examined"])
 def test_the_first_defaults_still_arrive_after_the_folder_moved(
-    modules: SimpleNamespace, library: Any, before: str
+    modules: SimpleNamespace, installed: Any, new: Path, before: str
 ) -> None:
     """They wait for the archives that were there at the first start."""
-    seed_legacy(library.rotationsdb_file, [("custom", 90)])
+    seed_legacy(installed.rotationsdb_file, [("custom", 90)])
     execute(
-        library.globalcorrectionsdb_file,
+        installed.globalcorrectionsdb_file,
         "INSERT INTO correction_migration_state VALUES (?, ?, 'seed-pending', ?)",
         (
             modules.library._INITIAL_DEFAULTS_KEY,
-            library.globalcorrectionsdb_file,
+            installed.globalcorrectionsdb_file,
             modules.library.json.dumps(
-                [library.rotationsdb_file, library.partsdb_file]
+                [installed.rotationsdb_file, installed.partsdb_file]
             ),
         ),
     )
     if before == "finished":
-        assert library.migrate_corrections() == ()
+        assert installed.migrate_corrections() == ()
     elif before == "unfinished":
-        install_abort_trigger(library.correctionsdb_file, pattern="custom")
-        assert library.migrate_corrections()
-        execute(library.correctionsdb_file, "DROP TRIGGER fail_write")
+        install_abort_trigger(installed.correctionsdb_file, pattern="custom")
+        assert installed.migrate_corrections()
+        execute(installed.correctionsdb_file, "DROP TRIGGER fail_write")
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
     assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
     target = moved.globalcorrectionsdb_file
@@ -514,18 +406,18 @@ def test_the_first_defaults_still_arrive_after_the_folder_moved(
 
 
 def test_a_library_not_selected_now_keeps_its_record_too(
-    modules: SimpleNamespace, library: Any
+    modules: SimpleNamespace, installed: Any, new: Path
 ) -> None:
     """Selecting it again must not transfer its rules a second time."""
-    selected = library.partsdb_file
+    selected = installed.partsdb_file
     other = next(iter(modules.library.LIBRARY_CONFIGS.values())).name
-    library.partsdb_file = str(Path(library.datadir) / other)
-    seed_legacy(library.partsdb_file, [("deleted", 90)])
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction")
-    library.partsdb_file = selected
+    installed.partsdb_file = str(Path(installed.datadir) / other)
+    seed_legacy(installed.partsdb_file, [("deleted", 90)])
+    assert installed.migrate_corrections() == ()
+    execute(installed.correctionsdb_file, "DELETE FROM correction")
+    installed.partsdb_file = selected
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
     assert moved.unfinished_correction_transfers() == ()
     moved.partsdb_file = str(Path(moved.datadir) / other)
@@ -534,15 +426,15 @@ def test_a_library_not_selected_now_keeps_its_record_too(
     assert correction_values(moved) == []
 
 
-def test_an_archive_left_behind_is_still_transferred(library: Any) -> None:
+def test_an_archive_left_behind_is_still_transferred(installed: Any, new: Path) -> None:
     """The user can copy global.db alone to the folder they chose."""
-    seed_legacy(library.rotationsdb_file, [("custom", 90)])
-    install_abort_trigger(library.correctionsdb_file, pattern="custom")
-    assert library.migrate_corrections()
-    execute(library.correctionsdb_file, "DROP TRIGGER fail_write")
-    archive = Path(library.rotationsdb_file)
+    seed_legacy(installed.rotationsdb_file, [("custom", 90)])
+    install_abort_trigger(installed.correctionsdb_file, pattern="custom")
+    assert installed.migrate_corrections()
+    execute(installed.correctionsdb_file, "DROP TRIGGER fail_write")
+    archive = Path(installed.rotationsdb_file)
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     archive.parent.mkdir()
     Path(moved.rotationsdb_file).rename(archive)
 
@@ -550,20 +442,36 @@ def test_an_archive_left_behind_is_still_transferred(library: Any) -> None:
     assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
 
 
+def test_a_chosen_folder_inside_the_plugins_own_gains_no_records(
+    library: Any, tmp_path: Path
+) -> None:
+    """Its records have the plugin's folder in their paths, but have not moved."""
+    inside = moved_library(library, tmp_path / INSTALLED / "jlcpcb" / "mine")
+    seed_legacy(inside.rotationsdb_file, [("custom", 90)])
+    assert inside.migrate_corrections() == ()
+    recorded = migration_rows(inside)
+
+    assert inside.migrate_corrections() == ()
+
+    assert migration_rows(inside) == recorded
+
+
 def test_records_that_cannot_follow_only_warn(
-    modules: SimpleNamespace, library: Any
+    modules: SimpleNamespace, installed: Any, new: Path
 ) -> None:
     """The rules can still be read, and reading the archive again would add to them."""
-    seed_legacy(library.rotationsdb_file, [("kept", 180), ("deleted", 90)])
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'")
+    seed_legacy(installed.rotationsdb_file, [("kept", 180), ("deleted", 90)])
+    assert installed.migrate_corrections() == ()
     execute(
-        library.correctionsdb_file,
+        installed.correctionsdb_file, "DELETE FROM correction WHERE regex='deleted'"
+    )
+    execute(
+        installed.correctionsdb_file,
         "CREATE TRIGGER deny BEFORE INSERT ON correction_migrations "
         "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END",
     )
 
-    moved = moved_library(library)
+    moved = moved_library(installed, new)
     assert moved.migrate_corrections() == ()
 
     snapshot = moved.read_correction_data()
@@ -572,7 +480,10 @@ def test_records_that_cannot_follow_only_warn(
     assert correction_values(moved) == [("kept", 180, (0.0, 0.0))]
 
 
-@pytest.mark.parametrize("folder", ["/old/jlcpcb/", "C:\\old\\jlcpcb\\"])
+@pytest.mark.parametrize(
+    "folder",
+    [f"/3rdparty/plugins/{INSTALLED}/jlcpcb/", f"C:\\kicad\\{PACKAGE_ID}\\jlcpcb\\"],
+)
 @pytest.mark.parametrize("waiting", ["here", "there", "nowhere", "here and there"])
 def test_records_of_both_folders_become_one(
     library: Any, folder: str, waiting: str
@@ -607,23 +518,29 @@ def test_records_of_both_folders_become_one(
     assert library.unfinished_correction_transfers() == ()
 
 
-@pytest.mark.parametrize("name", ["rotations.db", "another name.db"])
-def test_an_archive_linked_from_elsewhere_keeps_its_record(
-    library: Any, name: str
+@pytest.mark.parametrize(
+    "place",
+    [
+        "/backup/rotations.db",
+        "/backup/jlcpcb/rotations.db",
+        f"/3rdparty/plugins/{INSTALLED}/rotations.db",
+        f"/3rdparty/plugins/{INSTALLED}/jlcpcb/old/rotations.db",
+    ],
+)
+def test_a_record_of_another_file_with_the_same_name_does_not_count(
+    library: Any, place: str
 ) -> None:
-    """Its record names the file the link leads to, not one in this folder."""
-    elsewhere = Path(library.datadir).with_name("elsewhere")
-    elsewhere.mkdir()
-    seed_legacy(elsewhere / name, [("deleted", 90)])
-    Path(library.rotationsdb_file).symlink_to(elsewhere / name)
-    assert library.migrate_corrections() == ()
-    execute(library.correctionsdb_file, "DELETE FROM correction")
-    recorded = migration_rows(library)
+    """Only its place in the plugin's own folder says that it is the same file."""
+    seed_legacy(library.rotationsdb_file, [("mine", 90)])
+    execute(
+        library.globalcorrectionsdb_file,
+        "INSERT INTO correction_migrations VALUES (?, 'source')",
+        (f"rotation:{place}:rotation",),
+    )
 
     assert library.migrate_corrections() == ()
 
-    assert correction_values(library) == []
-    assert migration_rows(library) == recorded
+    assert correction_values(library) == [("mine", 90, (0.0, 0.0))]
 
 
 def test_unknown_archive_warning_defers_lower_priority_and_retries(

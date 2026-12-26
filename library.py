@@ -7,8 +7,7 @@ from enum import Enum
 import json
 import logging
 import os
-from pathlib import Path, PurePath, PureWindowsPath
-import re
+from pathlib import Path, PurePath
 import sqlite3
 from threading import Lock, Thread
 import time
@@ -18,7 +17,7 @@ import requests  # pylint: disable=import-error
 import wx  # pylint: disable=import-error
 
 from .bom_estimation.pricing import price_sort_collation
-from .core.user_data import release_databases
+from .core.user_data import follow_moved_archives, release_databases
 from .correction_data import (
     KIND_FOOTPRINT,
     KIND_LCSC,
@@ -158,7 +157,6 @@ _RULE_TABLES = {
     ),
 }
 _INITIAL_DEFAULTS_KEY = "remote:initial-defaults:v1"
-_LEGACY_KEY = re.compile(r"rotation:(.*):rotation", re.DOTALL)
 _INITIAL_DOWNLOAD_LOCK = Lock()
 _INITIAL_DOWNLOAD_TARGETS: set[str] = set()
 
@@ -383,13 +381,6 @@ class Library:
 
     def initialize_correction_database(self) -> None:
         """Resolve the project's scope before initializing any correction tables."""
-        self.correction_scope_issues = ()
-        try:
-            # Whatever this project uses: an older version can be the next to open
-            # the global database, and only finds a record by the current path.
-            self._follow_moved_archives()
-        except (sqlite3.Error, OSError, CorrectionDataError) as error:
-            self.logger.warning("Correction records are outdated: %s", error)
         try:
             use_global = self.uses_global_correction_database()
         except CorrectionDataError as error:
@@ -400,6 +391,7 @@ class Library:
             self.logger.warning("Correction scope is unavailable: %s", error)
             return
 
+        self.correction_scope_issues = ()
         if not use_global:
             self.correctionsdb_file = self.localcorrectionsdb_file
             return
@@ -1076,7 +1068,16 @@ class Library:
         if Path(target).resolve() != Path(self.globalcorrectionsdb_file).resolve():
             return tuple(issues)
         recorded = {*completed, *(key for key, _, _, _ in states)}
-        for key, (source, library_name) in self._legacy_archives().items():
+        archives = {
+            self._legacy_migration_key(source): (source, None)
+            for source in self._legacy_correction_sources()
+        }
+        for config in LIBRARY_CONFIGS.values():
+            path = os.path.join(self.datadir, config.name)
+            archives.setdefault(
+                self._legacy_migration_key(path), (path, config.display_name)
+            )
+        for key, (source, library_name) in archives.items():
             if key in recorded:
                 continue
             problem = None
@@ -2006,92 +2007,9 @@ class Library:
         """Associate global legacy archives with stable completion identities."""
         return self.rotationsdb_file, self.partsdb_file
 
-    def _legacy_archives(self) -> dict[str, tuple[str, Optional[str]]]:  # noqa: UP045
-        """Return each possible archive by its key, with a library not selected named."""
-        archives: dict[str, tuple[str, Optional[str]]] = {  # noqa: UP045
-            self._legacy_migration_key(source): (source, None)
-            for source in self._legacy_correction_sources()
-        }
-        for config in LIBRARY_CONFIGS.values():
-            path = os.path.join(self.datadir, config.name)
-            archives.setdefault(
-                self._legacy_migration_key(path), (path, config.display_name)
-            )
-        return archives
-
-    def _follow_moved_archives(self) -> None:
-        """Let the records of the legacy archives follow a data folder that moved.
-
-        They hold full paths, and the archives are always beside the global
-        database. By its old path, a finished transfer would run again and bring
-        back rules the user has deleted, and an unfinished one could not finish.
-        A finished one stays recorded by its old path too, in case the user moves
-        the folder back.
-        """
-        target = self.globalcorrectionsdb_file
-        if not Path(target).exists():
-            return
-        folder = Path(self.datadir).resolve()
-        archives: dict[tuple[str, ...], tuple[str, str]] = {}
-        for key, (path, _) in self._legacy_archives().items():
-            if Path(path).exists():
-                archives[(Path(path).name,)] = (key, path)
-                # The record of a link has the path of the file it leads to.
-                file = Path(path).resolve()
-                if folder in file.parents:
-                    archives.setdefault(file.relative_to(folder).parts, (key, path))
-
-        def here(key: object) -> Optional[tuple[str, str]]:  # noqa: UP045
-            """Return the archive's key and path in this folder, if it moved here.
-
-            The old path may lead here by now, through a link. So compare the
-            keys as they are stored, which is how a transfer looks for them.
-            """
-            record = _LEGACY_KEY.fullmatch(key) if isinstance(key, str) else None
-            if not record or any(key == current for current, _ in archives.values()):
-                return None
-            file = Path(record[1])
-            if folder in file.parents and file.exists():
-                # Still here, so another file with its name is not the same one.
-                return archives.get(file.relative_to(folder).parts)
-            parts = PureWindowsPath(record[1]).parts
-            places = [place for place in archives if parts[-len(place) :] == place]
-            # A file in a subfolder can have the name of an archive.
-            return archives[max(places, key=len)] if places else None
-
-        with contextlib.closing(self._read_database(target)) as con:
-            completed, states = self._correction_metadata(con)
-        finished = {
-            archive
-            for key in completed
-            if (archive := here(key)) and archive[0] not in completed
-        }
-        unfinished = {key: archive for key, _, _, _ in states if (archive := here(key))}
-        if not finished and not unfinished:
-            return
-
-        with self._correction_transaction(target, create=True) as con:
-            con.executemany(
-                "INSERT OR IGNORE INTO correction_migrations VALUES (?, ?)", finished
-            )
-            for old_key, (key, path) in unfinished.items():
-                con.execute(
-                    "UPDATE OR REPLACE correction_migration_state "
-                    "SET migration_key=?, source=? WHERE migration_key=?",
-                    (key, path, old_key),
-                )
-            # Finished in one of the folders is finished.
-            con.execute(
-                "DELETE FROM correction_migration_state WHERE migration_key IN "
-                "(SELECT migration_key FROM correction_migrations)"
-            )
-
     @staticmethod
     def _legacy_migration_key(source: str) -> str:
-        """Keep completed legacy archives from replaying over repaired records.
-
-        ``_LEGACY_KEY`` reads the path back.
-        """
+        """Keep completed legacy archives from replaying over repaired records."""
         return f"rotation:{Path(source).resolve()}:rotation"
 
     def _legacy_rotation_rows(
@@ -2326,12 +2244,13 @@ class Library:
             sources = current_sources[:1]
             if Path(self.globalcorrectionsdb_file).exists():
                 try:
-                    self._follow_moved_archives()
-                except CorrectionDataError as error:
+                    follow_moved_archives(Path(target), Path(self.datadir).resolve())
+                except OSError as error:
                     # The stored rules are good. Only reading an archive again
                     # could add to them, so leave that to the next retry.
                     self.logger.warning("Correction records are outdated: %s", error)
-                    diagnostics[identity] = ((), error.issues)
+                    issues = self._storage_error(target, error, "migration").issues
+                    diagnostics[identity] = ((), issues)
                     return ()
                 with contextlib.closing(
                     self._read_database(self.globalcorrectionsdb_file)

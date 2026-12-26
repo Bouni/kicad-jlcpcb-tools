@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import errno
+import functools
 import json
 import logging
 import os
@@ -832,6 +833,179 @@ def test_a_second_kicad_waits_for_the_move(
         install.data().move()
 
     assert contents(install.plugin) == before
+
+
+def record_key(folder: Path, name: str) -> str:
+    """Return the key that says which old archive a record is about."""
+    return f"rotation:{folder.resolve() / name}:rotation"
+
+
+def add_import_records(database: Path) -> None:
+    """Record one old archive beside a database as imported, and one as waiting."""
+    folder = database.parent
+    (folder / "waiting.db").touch()
+    with closing(sqlite3.connect(database)) as con, con:
+        con.execute(
+            "CREATE TABLE correction_migrations (migration_key PRIMARY KEY, source)"
+        )
+        con.execute(
+            "CREATE TABLE correction_migration_state "
+            "(migration_key PRIMARY KEY, source, status, message)"
+        )
+        con.execute(
+            "INSERT INTO correction_migrations VALUES (?, 'source')",
+            (record_key(folder, "rotations.db"),),
+        )
+        con.execute(
+            "INSERT INTO correction_migration_state VALUES (?, ?, 'pending', 'wait')",
+            (record_key(folder, "waiting.db"), str(folder / "waiting.db")),
+        )
+
+
+def import_records(database: Path) -> tuple[set[str], list[tuple[str, str]]]:
+    """Return the recorded imports: the finished ones, and those that wait."""
+    with closing(sqlite3.connect(database)) as con:
+        return (
+            {
+                key
+                for (key,) in con.execute(
+                    "SELECT migration_key FROM correction_migrations"
+                )
+            },
+            con.execute(
+                "SELECT migration_key, source FROM correction_migration_state"
+            ).fetchall(),
+        )
+
+
+@pytest.mark.parametrize("name", ["global.db", "corrections.db"])
+@pytest.mark.parametrize("other_drive", [False, True])
+@pytest.mark.parametrize("stop", ["before", "between", "after", "never"])
+def test_no_stop_makes_a_finished_import_run_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: str,
+    other_drive: bool,
+    name: str,
+) -> None:
+    """Either version can be the next to open them, and must find its own path."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    add_import_records(old / name)
+    finished = {record_key(folder, "rotations.db") for folder in (old, new)}
+    if other_drive:
+        fail_rename(monkeypatch, old, OSError(errno.EXDEV, "other drive"))
+    real, moves = os.rename, []
+
+    def rename(source: Any, target: Any) -> None:
+        moves.append(source)
+        if stop == "before":
+            raise KeyboardInterrupt
+        real(source, target)
+        if stop == "between" and not old.exists():
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(user_data_module.os, "rename", rename)
+        if stop == "after":
+            patch.setattr(
+                UserData,
+                "_update_old_settings",
+                MagicMock(side_effect=KeyboardInterrupt),
+            )
+        with pytest.raises(KeyboardInterrupt) if stop != "never" else nullcontext():
+            install.data().move()
+    assert moves
+
+    folder = old if stop == "before" else new
+    assert old.exists() is (stop == "before")
+    done, waiting = import_records(folder / name)
+    assert done == finished
+    place = new if stop in ("after", "never") else old
+    assert waiting == [(record_key(place, "waiting.db"), str(place / "waiting.db"))]
+    redirect = read_json(install.plugin / "settings.json")["library"]["data_path"]
+    assert redirect == (str(new) if stop == "never" else "")
+
+    install.data().move()
+
+    assert import_records(new / name) == (
+        finished,
+        [(record_key(new, "waiting.db"), str(new / "waiting.db"))],
+    )
+    assert not install.data().waiting
+
+
+@pytest.mark.parametrize("cause", ["no write", "locked"])
+@pytest.mark.parametrize("moved", [False, True])
+def test_records_that_cannot_be_updated_hold_the_next_step_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    moved: bool,
+    cause: str,
+) -> None:
+    """The databases stay, or an older version is not sent to them yet."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    add_import_records(old / "global.db")
+    if moved:
+        install.home.mkdir(parents=True)
+        old.rename(new)
+    database = (new if moved else old) / "global.db"
+    connect = functools.partial(sqlite3.connect, timeout=0)
+    monkeypatch.setattr(user_data_module.sqlite3, "connect", connect)
+    with closing(sqlite3.connect(database, isolation_level=None)) as other:
+        if cause == "locked":
+            other.execute("BEGIN EXCLUSIVE")
+        else:
+            other.execute(
+                "CREATE TRIGGER deny BEFORE INSERT ON correction_migrations "
+                "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            )
+        install.data().move()
+        assert str(database) in caplog.text
+        assert database.exists()
+        assert install.data().waiting
+        assert read_json(install.plugin / "settings.json")["library"]["data_path"] == ""
+        other.execute("ROLLBACK" if cause == "locked" else "DROP TRIGGER deny")
+
+    install.data().move()
+    assert record_key(new, "rotations.db") in import_records(new / "global.db")[0]
+    assert not install.data().waiting
+
+
+def test_a_damaged_database_moves_as_it_is(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It has no records to read, and the plugin reports it where it uses it."""
+    install = Install(tmp_path).used()
+    (install.plugin / "jlcpcb" / "corrections.db").write_bytes(b"damaged" * 500)
+    add_import_records(install.plugin / "jlcpcb" / "global.db")
+    databases = install.home / "jlcpcb"
+
+    install.data().move()
+
+    assert (databases / "corrections.db").read_bytes() == b"damaged" * 500
+    assert "corrections.db is damaged" in caplog.text
+    finished, _ = import_records(databases / "global.db")
+    assert record_key(databases, "rotations.db") in finished
+    assert not install.data().waiting
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_the_records_follow_a_folder_the_user_moved_and_linked(tmp_path: Path) -> None:
+    """The archives are in the folder the link leads to, before and after."""
+    install = Install(tmp_path).used()
+    link = install.plugin / "jlcpcb"
+    add_import_records(link / "global.db")
+    drive = link.rename(tmp_path / "drive")
+    link.symlink_to(drive)
+
+    install.data().move()
+
+    finished, waiting = import_records(drive / "global.db")
+    assert record_key(drive, "rotations.db") in finished
+    assert waiting == [(record_key(drive, "waiting.db"), str(drive / "waiting.db"))]
 
 
 def window_for(install: Install, monkeypatch: pytest.MonkeyPatch) -> Any:

@@ -147,7 +147,8 @@ storage incompatibility before retrying.
 Older versions did not record whether a missing pattern was never imported,
 deleted, or renamed. If an old archive remains, a missing pattern can be
 restored during its first migration. Completed migrations do not replay that
-archive over later repairs or deletions, even if the data folder has moved.
+archive over later repairs or deletions, even after the data folder of an
+installed plugin has moved.
 Records restored after a source was already examined can be imported explicitly
 using the supported CSV formats. An interrupted initial default download resumes
 after recovery. Failure to start that optional download warns without disabling
