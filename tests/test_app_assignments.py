@@ -649,3 +649,24 @@ def test_a_preference_that_cannot_be_forgotten_leaves_the_part_cleared(
     assert session.notices.texts == [
         "Unable to forget part preferences: database is locked"
     ]
+
+
+def test_clearing_fields_that_disagree_forgets_either_number(
+    app: SimpleNamespace,
+) -> None:
+    """Whichever field the preference came from, the part is not filled in again."""
+    for remembered in ("C1", "C2"):
+        session = app.session(
+            app.fake.component(
+                "R1",
+                value="10k",
+                footprint="Resistor_SMD:R_0603",
+                fields={"LCSC": "C1", "JLCPCB Part #": "C2"},
+            ),
+            catalog=app.Catalog(preferences={("R_0603", "10k"): remembered}),
+        )
+
+        assert session.clear(["R1"]).ok
+
+        assert session.catalog.preferences == {}
+        assert not session.fill_empty_assignments().ok

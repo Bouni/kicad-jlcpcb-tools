@@ -643,7 +643,8 @@ class VariantMainController:
         """Set the selected rows' inclusion settings alike, as the parts list does.
 
         When any row has one of ``fields`` off, all are turned on; otherwise
-        all are turned off.
+        all are turned off. A row that already has the value gets no edit,
+        which would give its variant settings of its own.
         """
         try:
             targets = self._targets()
@@ -654,11 +655,16 @@ class VariantMainController:
             included = not all(
                 getattr(part, field) for part in parts for field in fields
             )
-            values = tuple((field, included) for field in fields)
-            self._apply(
-                "change assembly exclusions",
-                [VariantEdit(target, values) for target in targets],
-            )
+            edits = []
+            for target, part in zip(targets, parts):
+                values = tuple(
+                    (field, included)
+                    for field in fields
+                    if bool(getattr(part, field)) is not included
+                )
+                if values:
+                    edits.append(VariantEdit(target, values))
+            self._apply("change assembly exclusions", edits)
         except Exception as error:
             self._error(error)
 

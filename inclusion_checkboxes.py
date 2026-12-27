@@ -22,8 +22,12 @@ class InclusionCheckboxes:
     A click on a selected row changes every selected row, and one on any
     other row changes that row alone. Each platform's list also treats the
     click as a selection click, at a different moment, so the selection the
-    user had is remembered here and put back. ``holding`` is true until then:
-    a selection change that arrives meanwhile is the list's own.
+    user had is remembered here and put back. The window asks
+    ``owns_selection_change`` about each change that arrives meanwhile. A
+    selection the user makes before then is kept instead.
+
+    A click with Ctrl, Cmd or Shift extends the selection and changes no row,
+    as in the variant matrix.
 
     ``change`` gets the rows, the model column and the new state after the
     list has finished with the click. ``restored`` is called once the
@@ -42,7 +46,10 @@ class InclusionCheckboxes:
         self._change = change
         self._restored = restored
         self._pressed: Optional[list[list[Any]]] = None
+        self._extending = False
         self._kept: Optional[list[list[Any]]] = None
+        self._clicked: Optional[list[Any]] = None
+        self._restoring = False
         body = control.GetMainWindow() or control
         body.Bind(wx.EVT_LEFT_DOWN, self._on_press)
         body.Bind(wx.EVT_LEFT_DCLICK, self._on_press)
@@ -53,19 +60,42 @@ class InclusionCheckboxes:
         """Return whether a click's selection is still to be put back."""
         return self._kept is not None
 
+    def owns_selection_change(self) -> bool:
+        """Return whether a selection change comes from a checkbox click.
+
+        The list selects just the clicked row. Any other selection is the
+        user's next one, so the earlier one is no longer put back.
+        """
+        if self._kept is None:
+            return False
+        if self._restoring:
+            return True
+        selected = self._selected()
+        if len(selected) == 1 and selected[0] is self._clicked:
+            return True
+        self._kept = None
+        return False
+
     def _selected(self) -> list[list[Any]]:
         return [self.model.ItemToObject(i) for i in self.control.GetSelections()]
 
     def _on_press(self, event: wx.MouseEvent) -> None:
         """Remember the selection where the list changes it before the checkbox."""
-        self._pressed = self._selected()
+        self._pressed = self._selected() if self._kept is None else self._kept
+        self._extending = event.CmdDown() or event.ShiftDown()
         wx.CallAfter(self._forget_press)
         event.Skip()
 
     def _forget_press(self) -> None:
         self._pressed = None
+        self._extending = False
 
     def _on_click(self, row: list[Any], column: int, included: bool) -> None:
+        if self._extending:
+            # The list may already draw the box in its new state.
+            wx.CallAfter(self.model.ItemChanged, self.model.ObjectToItem(row))
+            return
+        self._clicked = row
         if self._kept is None:
             self._kept = self._selected() if self._pressed is None else self._pressed
             wx.CallLater(RESTORE_DELAY_MS, self._restore)
@@ -79,21 +109,26 @@ class InclusionCheckboxes:
             self._change(rows, column, included)
 
     def _restore(self) -> None:
-        """Select the rows that were selected before the click, where they remain."""
-        if not self.control:
+        """Select the rows that were selected before the click."""
+        if not self.control or self._kept is None:
             return
         if wx.GetMouseState().LeftIsDown():
             wx.CallLater(RESTORE_DELAY_MS, self._restore)
             return
-        kept = self._kept or []
+        kept = self._kept
+        shown = [row for row in self.model.data if any(row is k for k in kept)]
+        selected = self._selected()
+        self._restoring = True
         try:
-            shown = [row for row in self.model.data if any(row is k for k in kept)]
-            selected = self._selected()
-            if len(shown) != len(selected) or any(
-                all(row is not s for s in selected) for row in shown
+            # A list refilled since the click has new rows, and the refill
+            # looked after its selection.
+            if (shown or not kept) and (
+                len(shown) != len(selected)
+                or any(all(row is not s for s in selected) for row in shown)
             ):
                 self._select(shown)
         finally:
+            self._restoring = False
             self._kept = None
         self._restored()
 

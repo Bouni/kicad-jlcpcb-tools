@@ -13,13 +13,7 @@ from dataclasses import dataclass, replace
 import sqlite3
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..board_parts import (
-    find_component,
-    find_components,
-    library_item_name,
-    part_facts,
-    value_text,
-)
+from ..board_parts import find_component, find_components, library_item_name, value_text
 from ..derive_params import params_for_part
 from ..kicad_backend import BoardSnapshot, ComponentEdit, ComponentRecord, default_edit
 from ..lcsc import Lcsc, is_lcsc_part, normalize_lcsc
@@ -351,9 +345,16 @@ class Assignments:
         updates = tuple(PartUpdate(reference) for reference, _footprint in targets)
         forgotten = Outcome()
         if self._remembers():
-            cleared = [part_facts(footprint) for _reference, footprint in targets]
+            # Assignment fields that disagree each held a number.
             forgotten = session.preferences.forget(
-                (part["footprint"], part["value"], part["lcsc"]) for part in cleared
+                (
+                    library_item_name(footprint.footprint_lib_id),
+                    value_text(footprint),
+                    normalize_lcsc(field.text),
+                )
+                for _reference, footprint in targets
+                for name, field in footprint.default.fields.items()
+                if is_assignment_alias(name)
             )
         return Outcome(
             True,

@@ -43,6 +43,10 @@ class _List:
         self.on_selection: Callable[[], None] = lambda: None
         self.handlers: dict[Any, Any] = {}
         self.on_inclusion_click: Any = None
+        self.redrawn: list[Any] = []
+
+    def ItemChanged(self, item: _Item) -> None:
+        self.redrawn.append(item.row)
 
     ItemToObject = staticmethod(lambda item: item.row)
     ObjectToItem = staticmethod(_Item)
@@ -77,14 +81,22 @@ class _List:
         self.selected = list(rows)
         self.on_selection()
 
-    def press(self, row: Any) -> None:
+    def press(self, row: Any, *, extend: bool = False) -> None:
         """Press the button on a row's ticked checkbox."""
         self.down = True
         was_selected = any(row is s for s in self.selected)
         if self.order == "windows":
-            self.handlers["EVT_LEFT_DOWN"](SimpleNamespace(Skip=lambda: None))
+            self.handlers["EVT_LEFT_DOWN"](
+                SimpleNamespace(
+                    Skip=lambda: None,
+                    CmdDown=lambda: extend,
+                    ShiftDown=lambda: False,
+                )
+            )
             self.focused = row
-            if not was_selected:
+            if extend:
+                self._select([*self.selected, row])
+            elif not was_selected:
                 self._select([row])
             self.collapse = was_selected
         self.on_inclusion_click(row, BOM, False)
@@ -148,7 +160,7 @@ def clicks(request: pytest.FixtureRequest) -> Iterator[SimpleNamespace]:
         )
 
         def on_selection() -> None:
-            if not handler.holding:
+            if not handler.owns_selection_change():
                 seen.append([row[0] for row in control.selected])
 
         def click(index: int) -> None:
@@ -242,3 +254,55 @@ def test_rows_the_edit_removed_are_not_selected_again(clicks: SimpleNamespace) -
     clicks.loop.timers()
 
     assert clicks.selected() == ["R1", "R3"]
+
+
+def test_a_selection_made_before_the_restore_is_kept(clicks: SimpleNamespace) -> None:
+    """The user's next click wins over putting the earlier selection back."""
+    clicks.choose(1, 2, 3)
+
+    clicks.click(2)
+    clicks.control._select([clicks.control.rows[5]])
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R5"]
+    assert clicks.seen == [["R5"]]
+    assert clicks.restored == []
+
+
+def test_a_refilled_list_keeps_the_selection_it_made(clicks: SimpleNamespace) -> None:
+    """None of the clicked rows is left, so there is nothing to put back."""
+    clicks.choose(1, 2, 3)
+
+    clicks.click(2)
+    clicks.control.data = [[f"R{index}"] for index in range(6)]
+    clicks.control.selected = [clicks.control.data[1], clicks.control.data[2]]
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R1", "R2"]
+
+
+def test_the_focus_stays_on_the_clicked_row(clicks: SimpleNamespace) -> None:
+    """Arrow keys go on from the row that was clicked, where the list moved there."""
+    clicks.choose(1, 2, 3)
+
+    clicks.click(2)
+    clicks.loop.timers()
+
+    expected = "R3" if clicks.control.order == "mac" else "R2"
+    assert clicks.control.focused == [expected]
+
+
+@pytest.mark.parametrize("clicks", ["windows"], indirect=True)
+def test_a_click_that_extends_the_selection_changes_no_row(
+    clicks: SimpleNamespace,
+) -> None:
+    """Windows reports the checkbox even with Ctrl or Shift held."""
+    clicks.choose(1, 2)
+    row = clicks.control.rows[4]
+
+    clicks.control.press(row, extend=True)
+    clicks.loop.timers()
+
+    assert clicks.changes == []
+    assert clicks.selected() == ["R1", "R2", "R4"]
+    assert clicks.control.redrawn == [row]

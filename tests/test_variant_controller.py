@@ -442,6 +442,8 @@ def test_a_toggle_leaves_a_mixed_selection_alike(window_ui: Any) -> None:
         wait_until(ui.wx, lambda: not c.view._selection_pending)
         c.toggle(("bom",))
         assert boms() == [True, True]
+        # The row that was already in the BOM still follows the default.
+        assert "A" not in ui.board.parts[1].variants
         c.toggle(("bom",))
         assert boms() == [False, False]
         assert not ui.messages

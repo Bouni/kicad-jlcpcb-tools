@@ -2700,7 +2700,7 @@ class JLCPCBTools(wx.Frame):
         if self.select_alike_in_progress or getattr(self, "_closing", False):
             return
         checkboxes = getattr(self, "_inclusion_checkboxes", None)
-        if checkboxes is not None and checkboxes.holding:
+        if checkboxes is not None and checkboxes.owns_selection_change():
             return
         self._follow_selection(expand=True)
 
@@ -2805,14 +2805,21 @@ class JLCPCBTools(wx.Frame):
     ) -> None:
         """Include or exclude the rows a BOM or POS checkbox click names."""
         model = self.partlist_data_model
-        items = [model.ObjectToItem(row) for row in rows]
-        references = [model.get_reference(item) for item in items]
+        reference_column = model.columns["REF_COL"]
         flag = (
             "exclude_from_bom"
             if column == model.columns["BOM_COL"]
             else "exclude_from_pos"
         )
-        outcome = self.session.set_exclusions(references, **{flag: not included})
+        outcome = self.session.set_exclusions(
+            [row[reference_column] for row in rows], **{flag: not included}
+        )
+        # Look the rows up now: the list can have been refilled since the
+        # click, and a blocking notice empties it.
+        clicked = {row[reference_column] for row in rows}
+        shown = [row for row in model.data if row[reference_column] in clicked]
+        items = [model.ObjectToItem(row) for row in shown]
+        references = [row[reference_column] for row in shown]
         self._show_exclusions(outcome, items, references)
         # The list may already draw the clicked box in its new state, so a row
         # that was refused or left out is drawn again.

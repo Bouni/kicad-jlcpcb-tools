@@ -13,11 +13,14 @@ from .part_preferences_test_support import Footprint
 mainwindow = support.mainwindow
 make_window = support.make_window
 
-BOM, POS, LCSC = 6, 7, 3
+REF, BOM, POS, LCSC = 0, 6, 7, 3
 
 
-def _columns(window: Any) -> None:
-    window.partlist_data_model.columns = {"BOM_COL": BOM, "POS_COL": POS}
+def _columns(window: Any, *references: str) -> None:
+    """Give the list its columns, and one row for each reference."""
+    model = window.partlist_data_model
+    model.columns = {"REF_COL": REF, "BOM_COL": BOM, "POS_COL": POS}
+    model.data = [[reference] for reference in references]
 
 
 @pytest.mark.parametrize("column, bits", [(BOM, 0x08), (POS, 0x04)])
@@ -28,7 +31,7 @@ def test_a_checkbox_sets_the_rows_on_the_board_and_in_the_list(
     window = make_window(
         footprints=[Footprint("R1", bom=True, pos=True), Footprint("R2")]
     )
-    _columns(window)
+    _columns(window, "R1", "R2")
 
     window._set_inclusion([["R1"], ["R2"]], column, False)
 
@@ -46,7 +49,7 @@ def test_a_refused_click_draws_the_boxes_again(
 ) -> None:
     """While generation runs nothing is written, and the list shows the board."""
     window = make_window(footprints=[Footprint("R1")])
-    _columns(window)
+    _columns(window, "R1")
     window.session.generating = True
 
     window._set_inclusion([["R1"]], BOM, False)
@@ -61,12 +64,44 @@ def test_a_row_left_out_of_the_click_is_drawn_again(
 ) -> None:
     """R9 is gone from the board; R1 changes and only R9's box is redrawn."""
     window = make_window(footprints=[Footprint("R1")])
-    _columns(window)
+    _columns(window, "R1", "R9")
 
     window._set_inclusion([["R1"], ["R9"]], BOM, False)
 
     assert window.pcbnew.GetBoard().footprints["R1"].GetAttributes() == 0x08
     window.partlist_data_model.ItemChanged.assert_called_once_with("R9")
+
+
+def test_a_click_that_empties_the_list_redraws_nothing(
+    make_window: Callable[..., Any],
+) -> None:
+    """A blocking notice empties the list; its old rows are not touched."""
+    window = make_window(footprints=[Footprint("R1")])
+    _columns(window, "R1")
+    model = window.partlist_data_model
+    model.RemoveAll.side_effect = model.data.clear
+    window.pcbnew.GetBoard().filename = "/elsewhere/other.kicad_pcb"
+
+    window._set_inclusion([["R1"]], BOM, False)
+
+    assert window._project_storage_unavailable is True
+    assert model.data == []
+    model.ItemChanged.assert_not_called()
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_the_lists_own_selection_change_is_not_followed(
+    make_window: Callable[..., Any], own: bool
+) -> None:
+    """Auto-select alike and the board see only what the user selects."""
+    window = make_window()
+    window.select_alike_in_progress = False
+    window._inclusion_checkboxes = SimpleNamespace(owns_selection_change=lambda: own)
+    window._follow_selection = MagicMock()
+
+    window.OnFootprintSelected()
+
+    assert window._follow_selection.called is not own
 
 
 @pytest.mark.parametrize("column, opens", [(BOM, False), (POS, False), (LCSC, True)])
