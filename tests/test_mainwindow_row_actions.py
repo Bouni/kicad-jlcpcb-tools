@@ -120,6 +120,42 @@ def test_double_clicking_a_checkbox_does_not_open_the_part_selector(
     assert event.Skip.called is not opens
 
 
+@pytest.mark.parametrize(
+    "key, modified, selected, opens, passed_on",
+    [
+        ("WXK_RETURN", False, 1, True, False),
+        ("WXK_NUMPAD_ENTER", False, 2, True, False),
+        ("WXK_RETURN", False, 0, False, False),
+        ("WXK_RETURN", True, 1, False, True),
+        ("WXK_SPACE", False, 1, False, True),
+    ],
+)
+def test_enter_assigns_a_part_whichever_column_was_clicked(
+    make_window: Callable[..., Any],
+    mainwindow: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    modified: bool,
+    selected: int,
+    opens: bool,
+    passed_on: bool,
+) -> None:
+    """Enter never reaches the list's checkboxes; other keys do."""
+    for name in ("WXK_RETURN", "WXK_NUMPAD_ENTER"):
+        monkeypatch.setattr(mainwindow.wx, name, name, raising=False)
+    window = make_window()
+    window.select_part = MagicMock()
+    window.footprint_list.GetSelectedItemsCount.return_value = selected
+    event = SimpleNamespace(
+        GetKeyCode=lambda: key, HasAnyModifiers=lambda: modified, Skip=MagicMock()
+    )
+
+    window.OnListKey(event)
+
+    assert window.select_part.called is opens
+    assert event.Skip.called is passed_on
+
+
 def test_the_right_click_menu_removes_the_selected_numbers(
     make_window: Callable[..., Any], mainwindow: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

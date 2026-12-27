@@ -808,6 +808,7 @@ class JLCPCBTools(wx.Frame):
         )
 
         self.footprint_list.Bind(dv.EVT_DATAVIEW_ITEM_ACTIVATED, self.OnRowActivated)
+        self.footprint_list.Bind(wx.EVT_CHAR_HOOK, self.OnListKey)
 
         self.footprint_list.Bind(dv.EVT_DATAVIEW_ITEM_CONTEXT_MENU, self.OnRightDown)
 
@@ -3066,6 +3067,20 @@ class JLCPCBTools(wx.Frame):
             event.Skip()
             return
         self.select_part()
+
+    def OnListKey(self, event: Any) -> None:
+        """Assign a part on Enter; Space is the key that changes a checkbox.
+
+        GTK keeps the clicked column, so Enter would change that checkbox in
+        whichever row the arrow keys reached.
+        """
+        if (
+            event.GetKeyCode() not in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER)
+            or event.HasAnyModifiers()
+        ):
+            event.Skip()
+        elif self.footprint_list.GetSelectedItemsCount() > 0:
+            self.select_part()
 
     def select_part(self, *_: object) -> None:
         """Select a part from the library and assign it to the selected footprint(s)."""

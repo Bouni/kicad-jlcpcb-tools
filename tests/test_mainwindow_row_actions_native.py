@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from .native_window_support import _SelectableFootprint, window_ui
-from .native_wx_support import pump, wait_until
+from .native_wx_support import wait_until
 
 __all__ = ["window_ui"]
 pytestmark = [pytest.mark.native_wx, pytest.mark.os_input]
@@ -19,6 +19,55 @@ def _ordinary_board(ui: Any) -> None:
         ui.board.parts.append(part)
     ui.board.names = []
     ui.board.current = ""
+
+
+def _select(ui: Any, *references: str) -> None:
+    """Select rows in the front window, as the user has them before a click."""
+    wx, dialog = ui.wx, ui.dialog
+    model = dialog.partlist_data_model
+    items = wx.dataview.DataViewItemArray()
+    for row in model.get_all():
+        if row[0] in references:
+            items.append(model.ObjectToItem(row))
+    dialog.footprint_list.SetSelections(items)
+    dialog.Raise()
+    wait_until(wx, dialog.IsActive)
+
+
+def _selected(ui: Any) -> set[str]:
+    model = ui.dialog.partlist_data_model
+    return {
+        model.get_reference(item) for item in ui.dialog.footprint_list.GetSelections()
+    }
+
+
+def _aim(ui: Any, reference: str) -> Any:
+    """Move the pointer to a row's BOM checkbox once the list is laid out."""
+    wx, control = ui.wx, ui.dialog.footprint_list
+    model = ui.dialog.partlist_data_model
+    bom = model.columns["BOM_COL"]
+    (column,) = [c for c in control.GetColumns() if c.GetModelColumn() == bom]
+    (row,) = [row for row in model.get_all() if row[0] == reference]
+    item = model.ObjectToItem(row)
+    control.EnsureVisible(item, column)
+    points: list[Any] = [None]
+
+    def settled() -> bool:
+        box = control.GetItemRect(item, column)
+        points.append(
+            control.ClientToScreen(
+                wx.Point(box.x + box.width // 2, box.y + box.height // 2)
+            )
+            if box.width and box.height
+            else None
+        )
+        # Three alike in a row: the list can still move after its first layout.
+        return points[-1] is not None and points[-3:] == [points[-1]] * 3
+
+    wait_until(wx, settled)
+    simulator = wx.UIActionSimulator()
+    assert simulator.MouseMove(points[-1])
+    return simulator
 
 
 @pytest.mark.parametrize(
@@ -46,26 +95,9 @@ def test_a_click_changes_its_rows_and_keeps_the_selection(
         bom = model.columns["BOM_COL"]
         before = {reference: row[bom] for reference, row in rows.items()}
         assert set(before.values()) == {True}
-        items = wx.dataview.DataViewItemArray()
-        for reference in ("R1", "R2", "R3"):
-            items.append(model.ObjectToItem(rows[reference]))
-        control.SetSelections(items)
-        dialog.Raise()
-        wait_until(wx, dialog.IsActive)
-        (column,) = [c for c in control.GetColumns() if c.GetModelColumn() == bom]
-        control.EnsureVisible(model.ObjectToItem(rows[clicked]), column)
-        pump(wx)
-
-        def selected() -> set[str]:
-            return {model.get_reference(item) for item in control.GetSelections()}
-
-        assert selected() == {"R1", "R2", "R3"}
-        box = control.GetItemRect(model.ObjectToItem(rows[clicked]), column)
-        simulator = wx.UIActionSimulator()
-        point = control.ClientToScreen(
-            wx.Point(box.x + box.width // 2, box.y + box.height // 2)
-        )
-        assert simulator.MouseMove(point)
+        _select(ui, "R1", "R2", "R3")
+        simulator = _aim(ui, clicked)
+        assert _selected(ui) == {"R1", "R2", "R3"}
         toggles = []
         set_inclusion = dialog._inclusion_checkboxes._change
 
@@ -86,9 +118,42 @@ def test_a_click_changes_its_rows_and_keeps_the_selection(
 
         excluded = {reference for reference, row in rows.items() if not row[bom]}
         assert excluded == (set() if double else changed)
-        assert selected() == {"R1", "R2", "R3"}
+        assert _selected(ui) == {"R1", "R2", "R3"}
         assert dialog.selection_count_label.GetLabel() == "Selected components: 3"
         assert activated == ([bom] if double else [])
         assert not opened
+
+    window_ui.run(check)
+
+
+def test_enter_after_a_click_opens_the_part_selector(window_ui: Any) -> None:
+    """GTK keeps the clicked column, where Enter would change another row's box."""
+    _ordinary_board(window_ui)
+
+    def check(ui: Any) -> None:
+        wx, dialog = ui.wx, ui.dialog
+        dialog.auto_select_alike = False
+        opened: list[set[str]] = []
+        dialog.select_part = lambda *_: opened.append(_selected(ui))
+        model = dialog.partlist_data_model
+        bom = model.columns["BOM_COL"]
+
+        def excluded() -> set[str]:
+            return {row[0] for row in model.get_all() if not row[bom]}
+
+        _select(ui, "R2")
+        simulator = _aim(ui, "R2")
+        assert simulator.MouseClick()
+        wait_until(wx, lambda: excluded() == {"R2"})
+        wait_until(wx, lambda: not dialog._inclusion_checkboxes.holding)
+
+        assert simulator.Char(wx.WXK_DOWN)
+        wait_until(wx, lambda: _selected(ui) not in ({"R2"}, set()))
+        moved = _selected(ui)
+        assert simulator.Char(wx.WXK_RETURN)
+        wait_until(wx, lambda: bool(opened) or excluded() != {"R2"})
+
+        assert opened == [moved]
+        assert excluded() == {"R2"}
 
     window_ui.run(check)
