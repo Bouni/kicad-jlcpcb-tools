@@ -15,17 +15,19 @@ from typing import Any, Optional
 
 from . import pcbnew_adapter as adapter
 from .board_items import (
+    BackendError,
     collection_items,
     generator_items,
     has_collection,
     read_coupled_nets,
     read_net_classes,
+    settings_records,
+    text_context_records,
 )
 from .model import BoardSnapshot, CopperFeature, Trace
 from .net_metadata import netclass_context, pairing_context
 from .project_context import ProjectContextError, project_context_records
-from .render_context import CONTEXT_POLICY_VERSION
-from .text_context import TextContextError, text_context_records
+from .render_context import CONTEXT_POLICY_VERSION, unplotted_layers
 
 _EVIDENCE_VERSION = 1
 _MAX_EVIDENCE_BYTES = 32 * 1024 * 1024
@@ -443,12 +445,11 @@ def acquire_source_evidence(
             adapter._board_bounds(board),
         )
     )
-    writer.add(adapter._board_settings_records(board, pcbnew_module))
     try:
-        writer.add(
-            text_context_records(board, pcbnew_module, copper_names=tuple(layers))
-        )
-    except TextContextError as error:
+        writer.add(settings_records(board, pcbnew_module))
+        left_out = unplotted_layers(tuple(layers))
+        writer.add(text_context_records(board, pcbnew_module, left_out))
+    except BackendError as error:
         raise adapter.BoardSnapshotError(str(error)) from error
     filename_getter = getattr(board, "GetFileName", None)
     filename = str(filename_getter()) if callable(filename_getter) else ""

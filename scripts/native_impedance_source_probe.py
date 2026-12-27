@@ -67,7 +67,7 @@ def profile_acquisition_components(
 
     targets = (
         (source, "_feature_evidence", "effective_features"),
-        (adapter, "_board_settings_records", "board_settings"),
+        (source, "settings_records", "board_settings"),
         (source, "text_context_records", "resolved_text"),
         (source, "project_context_records", "project_files"),
         (source, "read_net_classes", "net_class_read"),

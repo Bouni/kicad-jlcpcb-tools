@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 
-from impedance.board_copy import NativeBoardOwner
 from kicad_backend.swig import SwigBackend
+from kicad_backend.swig.detached import NativeBoardOwner
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native, pump, run_native
 

@@ -9,7 +9,9 @@ import pytest
 
 from impedance import pcbnew_adapter as adapter
 from impedance.model import BoardSnapshot
+from impedance.render_context import unplotted_layers
 from impedance.review_tracking import source_fingerprint
+from kicad_backend.swig import context_records
 from tests.test_impedance_context_fidelity import ContextZone
 from tests.test_impedance_pcbnew_copper_features import LayerPad, LayerVia
 from tests.test_impedance_text_context import NativeText
@@ -79,9 +81,9 @@ class _ContextBoard:
 @pytest.fixture(autouse=True)
 def isolated_normalization_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Do not let unrelated records or preceding tests supply a warm result."""
-    cache_type = getattr(adapter, "_ContextRecordCache", None)
+    cache_type = getattr(context_records, "_ContextRecordCache", None)
     if cache_type is not None:
-        monkeypatch.setattr(adapter, "_CONTEXT_RECORD_CACHE", cache_type())
+        monkeypatch.setattr(context_records, "_CONTEXT_RECORD_CACHE", cache_type())
     yield
 
 
@@ -109,7 +111,7 @@ def test_repeated_fresh_context_reads_normalize_identical_records_once(
 ) -> None:
     """Every boundary rereads native bytes; unchanged bytes need only one parse."""
     board = _ContextBoard(collection, record)
-    normalize = getattr(adapter, normalizer)
+    normalize = getattr(context_records, normalizer)
     reads: list[str] = []
 
     def observed(serialized: str, *args: Any) -> Any:
@@ -117,7 +119,7 @@ def test_repeated_fresh_context_reads_normalize_identical_records_once(
             reads.append(serialized)
         return normalize(serialized, *args)
 
-    monkeypatch.setattr(adapter, normalizer, observed)
+    monkeypatch.setattr(context_records, normalizer, observed)
     first = board.digest()
     first_counts = board.formats, board.outputs, board.settings_reads, board.shown_reads
     assert board.digest() == first
@@ -186,8 +188,8 @@ def test_warm_and_cold_context_digests_are_byte_identical(
 ) -> None:
     """Use unchanged cold helpers as the exact source-fingerprint oracle."""
     board = _ContextBoard(collection, record)
-    warm = adapter._ContextRecordCache()
-    cold = adapter._ContextRecordCache(max_entries=0)
+    warm = context_records._ContextRecordCache()
+    cold = context_records._ContextRecordCache(max_entries=0)
     states = [
         (record, ("F.Cu", "B.Cu")),
         (record, ("F.Cu", "In1.Cu", "B.Cu")),
@@ -197,9 +199,9 @@ def test_warm_and_cold_context_digests_are_byte_identical(
     ]
     for serialized, names in states:
         board.item.serialized = serialized
-        monkeypatch.setattr(adapter, "_CONTEXT_RECORD_CACHE", cold)
+        monkeypatch.setattr(context_records, "_CONTEXT_RECORD_CACHE", cold)
         expected = board.digest(names)
-        monkeypatch.setattr(adapter, "_CONTEXT_RECORD_CACHE", warm)
+        monkeypatch.setattr(context_records, "_CONTEXT_RECORD_CACHE", warm)
         assert board.digest(names) == expected
         assert board.digest(names) == expected
     assert not cold.entries
@@ -261,14 +263,14 @@ def test_failed_record_normalization_is_never_retained(
 ) -> None:
     """Malformed inputs remain cold and fail with the unchanged actionable error."""
     board = _ContextBoard(collection, record)
-    normalize = adapter._record_tokens
+    normalize = context_records.record_tokens
     calls = []
 
     def observed(serialized: str, *args: Any) -> list[str]:
         calls.append(serialized)
         return normalize(serialized, *args)
 
-    monkeypatch.setattr(adapter, "_record_tokens", observed)
+    monkeypatch.setattr(context_records, "record_tokens", observed)
     messages = []
     for _ in range(2):
         with pytest.raises(adapter.BoardSnapshotError) as error:
@@ -277,81 +279,96 @@ def test_failed_record_normalization_is_never_retained(
     assert messages[0] == messages[1]
     if collection != "Groups":
         assert calls.count(record) == 2
-    assert all(key[-1] != record for key in adapter._CONTEXT_RECORD_CACHE.entries)
+    assert all(
+        key[-1] != record for key in context_records._CONTEXT_RECORD_CACHE.entries
+    )
 
 
+@pytest.mark.parametrize("kind", ["gr_line", "dimension", "target", "table", "barcode"])
 def test_omitted_drawing_is_a_successful_cached_result(
+    kind: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An audited unplotted record may legitimately normalize to None."""
-    record = '(gr_line (start 0 0) (end 1 1) (layer "F.Fab"))'
-    normalizer = adapter._drawing_context_record
+    record = f'({kind} (start 0 0) (end 1 1) (layer "F.Fab"))'
+    normalizer = context_records._drawing_context_record
     calls = []
 
     def observed(serialized: str, names: Any) -> Any:
         calls.append(serialized)
         return normalizer(serialized, names)
 
-    monkeypatch.setattr(adapter, "_drawing_context_record", observed)
+    monkeypatch.setattr(context_records, "_drawing_context_record", observed)
     for _ in range(2):
         assert (
-            adapter._normalized_context_record(record, "GetDrawings", ["F.Cu"]) is None
+            context_records._normalized_context_record(
+                record, "GetDrawings", unplotted_layers(("F.Cu",))
+            )
+            is None
         )
     assert calls == [record]
 
 
-def test_copper_iterables_are_copied_and_policy_and_kind_bind_cache_identity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A mutable layer list or a policy change cannot reuse different semantics."""
+def test_layers_and_kind_bind_cache_identity() -> None:
+    """Neither other layers nor another collection can reuse different semantics."""
+    normalized = context_records._normalized_context_record
     record = '(footprint "native" (fp_line (start 0 0) (end 1 1) (layer "In1.Cu")))'
-    layers = ["F.Cu"]
-    first = adapter._normalized_context_record(record, "GetFootprints", layers)
-    assert (
-        adapter._normalized_context_record(record, "GetFootprints", iter(layers))
-        == first
-    )
-    assert len(adapter._CONTEXT_RECORD_CACHE.entries) == 1
-    layers.append("In1.Cu")
-    second = adapter._normalized_context_record(record, "GetFootprints", layers)
+    first = normalized(record, "GetFootprints", unplotted_layers(("F.Cu",)))
+    assert normalized(record, "GetFootprints", unplotted_layers(("F.Cu",))) == first
+    assert len(context_records._CONTEXT_RECORD_CACHE.entries) == 1
+    layers = unplotted_layers(("F.Cu", "In1.Cu"))
+    second = normalized(record, "GetFootprints", layers)
     assert second != first
-    assert adapter._normalized_context_record(record, "Groups", layers) != second
-    monkeypatch.setattr(adapter, "CONTEXT_POLICY_VERSION", 2)
-    assert adapter._normalized_context_record(record, "GetFootprints", layers) == second
-    assert len(adapter._CONTEXT_RECORD_CACHE.entries) == 4
+    assert normalized(record, "Groups", layers) != second
+    assert len(context_records._CONTEXT_RECORD_CACHE.entries) == 3
 
 
 def test_entry_limit_evicts_the_least_recent_pure_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Touching an entry updates eviction order without counting its bytes twice."""
-    cache = adapter._ContextRecordCache(max_entries=2)
-    monkeypatch.setattr(adapter, "_CONTEXT_RECORD_CACHE", cache)
+    cache = context_records._ContextRecordCache(max_entries=2)
+    monkeypatch.setattr(context_records, "_CONTEXT_RECORD_CACHE", cache)
     records = ['(group "a")', '(group "b")', '(group "c")']
     for index in (0, 1, 0, 2):
-        adapter._normalized_context_record(records[index], "Groups", None)
+        context_records._normalized_context_record(
+            records[index], "Groups", frozenset()
+        )
     assert [key[-1] for key in cache.entries] == [records[0], records[2]]
     before = cache.payload_bytes
-    adapter._normalized_context_record(records[0], "Groups", None)
+    context_records._normalized_context_record(records[0], "Groups", frozenset())
     assert cache.payload_bytes == before
-    adapter._normalized_context_record(records[1], "Groups", None)
+    context_records._normalized_context_record(records[1], "Groups", frozenset())
     assert [key[-1] for key in cache.entries] == [records[0], records[1]]
 
 
-def test_byte_budget_counts_unicode_keys_layers_and_immutable_results(
+def test_a_record_put_twice_is_counted_once() -> None:
+    """Two threads can miss the same record together and both store it."""
+    cache = context_records._ContextRecordCache()
+    key = cache.key('(group "a")', "Groups", frozenset())
+    assert key is not None
+    cache.put(key, '(group "a")')
+    before = cache.payload_bytes
+    cache.put(key, '(group "a")')
+    assert (cache.payload_bytes, len(cache.entries)) == (before, 1)
+
+
+def test_byte_budget_counts_unicode_keys_and_immutable_results(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Bound retained encoded payload rather than just Python character counts."""
-    cache = adapter._ContextRecordCache(max_bytes=75)
-    monkeypatch.setattr(adapter, "_CONTEXT_RECORD_CACHE", cache)
+    cache = context_records._ContextRecordCache(max_bytes=75)
+    monkeypatch.setattr(context_records, "_CONTEXT_RECORD_CACHE", cache)
     for name in ("µ", "Δ", "Ω"):
-        adapter._normalized_context_record(f'(group "{name}")', "Groups", ["F.Cu"])
+        context_records._normalized_context_record(
+            f'(group "{name}")', "Groups", frozenset()
+        )
         assert cache.payload_bytes <= 75
     assert len(cache.entries) == 2
     expected = sum(
         len(value.encode("utf-8"))
         for key, (result, _) in cache.entries.items()
-        for value in (key[1], key[3], *(key[2] or ()), result)
+        for value in (key[0], key[2], result)
     )
     assert cache.payload_bytes == expected
 
@@ -363,7 +380,7 @@ def test_oversized_or_ambiguous_records_use_the_unchanged_cold_path(
     """Retention limits cannot replace or weaken the actual normalizer."""
     record = '(group "native")'
     collection = "Groups"
-    cache = adapter._ContextRecordCache(max_entry_bytes=30)
+    cache = context_records._ContextRecordCache(max_entry_bytes=30)
     if reason == "input":
         record = '(group "' + "x" * 31 + '")'
     elif reason == "unknown-kind":
@@ -374,8 +391,8 @@ def test_oversized_or_ambiguous_records_use_the_unchanged_cold_path(
             pass
 
         record = NativeTextSubclass(record)
-    monkeypatch.setattr(adapter, "_CONTEXT_RECORD_CACHE", cache)
-    normalize = adapter._without_fill_cache
+    monkeypatch.setattr(context_records, "_CONTEXT_RECORD_CACHE", cache)
+    normalize = context_records._without_fill_cache
     calls = []
 
     def observed(serialized: str) -> str:
@@ -383,11 +400,14 @@ def test_oversized_or_ambiguous_records_use_the_unchanged_cold_path(
         result = normalize(serialized)
         return result * 5 if reason == "result" else result
 
-    monkeypatch.setattr(adapter, "_without_fill_cache", observed)
+    monkeypatch.setattr(context_records, "_without_fill_cache", observed)
     expected = observed(record)
     calls.clear()
     for _ in range(2):
-        assert adapter._normalized_context_record(record, collection, None) == expected
+        assert (
+            context_records._normalized_context_record(record, collection, frozenset())
+            == expected
+        )
     assert calls == [record, record]
     assert not cache.entries
 
@@ -414,7 +434,9 @@ def test_warm_context_still_reads_zone_fill_bytes_and_native_readiness() -> None
     board.item.serialized = record.replace("1 2", "3 4")
     assert board.digest() != second
     assert reads == ["IsFilled", "NeedRefill"] * 4
-    assert all(key[-1] != record for key in adapter._CONTEXT_RECORD_CACHE.entries)
+    assert all(
+        key[-1] != record for key in context_records._CONTEXT_RECORD_CACHE.entries
+    )
 
 
 def test_unchanged_warm_footprint_still_reads_owned_zone_pixels_and_bound_flags(
@@ -428,14 +450,14 @@ def test_unchanged_warm_footprint_still_reads_owned_zone_pixels_and_bound_flags(
     first.needs_refill = True
     zones = [first, second]
     board.item.Zones = lambda: tuple(zones)
-    normalize = adapter._footprint_context_record
+    normalize = context_records._footprint_context_record
     footprint_parses = []
 
     def observed(serialized: str, names: Any) -> str:
         footprint_parses.append(serialized)
         return normalize(serialized, names)
 
-    monkeypatch.setattr(adapter, "_footprint_context_record", observed)
+    monkeypatch.setattr(context_records, "_footprint_context_record", observed)
     original = board.digest()
     assert board.digest() == original
     first.needs_refill, second.needs_refill = False, True
@@ -503,7 +525,7 @@ def test_generator_and_via_records_remain_fresh_with_modern_or_legacy_serializer
     if serializer == "PCB_IO":
         board.module.PCB_IO = board.module.PCB_IO_KICAD_SEXPR
         del board.module.PCB_IO_KICAD_SEXPR
-    normalize = adapter._without_fill_cache
+    normalize = context_records._without_fill_cache
     parsed = []
 
     def observed(serialized: str) -> str:
@@ -511,7 +533,7 @@ def test_generator_and_via_records_remain_fresh_with_modern_or_legacy_serializer
             parsed.append(serialized)
         return normalize(serialized)
 
-    monkeypatch.setattr(adapter, "_without_fill_cache", observed)
+    monkeypatch.setattr(context_records, "_without_fill_cache", observed)
 
     def digest() -> str:
         return adapter._context_digest(board, board.module, vias, ("F.Cu", "B.Cu"))
@@ -558,7 +580,7 @@ def test_disappearing_optional_generator_is_not_restored_from_a_warm_record(
 
 def test_default_normalization_cache_keeps_the_agreed_resource_bounds() -> None:
     """Entry and byte caps independently bound this process-wide pure memo."""
-    cache = adapter._ContextRecordCache()
+    cache = context_records._ContextRecordCache()
     assert cache.max_entries == 4096
     assert cache.max_bytes == 16 * 1024 * 1024
     assert cache.max_entry_bytes == 1024 * 1024
@@ -585,14 +607,14 @@ def test_large_native_context_scan_reuses_each_parse_and_rereads_every_native_it
         return items
 
     board.GetDrawings = drawings
-    normalize = adapter._record_tokens
+    normalize = context_records.record_tokens
     parsed = []
 
     def observed(serialized: str, expected_root: str = "") -> list[str]:
         parsed.append(serialized)
         return normalize(serialized, expected_root)
 
-    monkeypatch.setattr(adapter, "_record_tokens", observed)
+    monkeypatch.setattr(context_records, "record_tokens", observed)
     original = board.digest()
     assert len(parsed) == 1741
     assert board.digest() == original
@@ -603,7 +625,7 @@ def test_large_native_context_scan_reuses_each_parse_and_rereads_every_native_it
     assert board.digest() != original
     assert board.formats == board.outputs == 1741 * 3
     assert len(parsed) == 1742
-    assert adapter._CONTEXT_RECORD_CACHE.payload_bytes <= 16 * 1024 * 1024
+    assert context_records._CONTEXT_RECORD_CACHE.payload_bytes <= 16 * 1024 * 1024
 
 
 class _SnapshotPad(LayerPad):

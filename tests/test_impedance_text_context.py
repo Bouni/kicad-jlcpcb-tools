@@ -7,12 +7,19 @@ from typing import Any
 
 import pytest
 
-from impedance.text_context import (
+from impedance.render_context import unplotted_layers
+from kicad_backend.swig import text_context
+from kicad_backend.swig.text_context import (
     TextContextError,
     apply_text_context,
     resolve_text_context,
-    text_context_records,
 )
+
+
+def text_context_records(board: Any, pcbnew_module: Any) -> tuple[str, ...]:
+    """Read the text records impedance asks for on a three-layer board."""
+    layers = unplotted_layers(("F.Cu", "In1.Cu", "B.Cu"))
+    return text_context.text_context_records(board, pcbnew_module, layers)
 
 
 class NativeText:

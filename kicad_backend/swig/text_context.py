@@ -7,15 +7,15 @@ This is logically read-only for the source model; native font/text caches may be
 consulted by const shown-text methods.
 """
 
-from collections.abc import Iterable
+from collections.abc import Collection
 from dataclasses import dataclass
 from inspect import getattr_static
 import json
 import re
 from typing import Any, Optional
 
+from .. import BackendError
 from .board_items import collection_items, container_items, has_collection
-from .render_context import item_is_context
 
 _TEXT_KINDS = {
     "PCB_TEXT",
@@ -37,7 +37,7 @@ _MISSING_NATIVE_POINTER = object()
 _MAX_NATIVE_POINTER_DEPTH = 8
 
 
-class TextContextError(RuntimeError):
+class TextContextError(BackendError):
     """Report unsupported or unpreservable live rendered text."""
 
 
@@ -196,20 +196,35 @@ def _shown_text(item: Any, kind: str) -> str:
     return result
 
 
+def _lies_on(item: Any, pcbnew_module: Any, layers: Collection[str]) -> bool:
+    """Classify typed native text by canonical layer, never a custom board label.
+
+    LSET.Name matches the native serialized layer tokens. LayerName returns
+    display strings such as F.Courtyard and User.Drawings; the fallback retains
+    unfamiliar names. Missing APIs are not evidence that an item is safe to omit.
+    """
+    getter = getattr(item, "GetLayer", None)
+    canonical = getattr(getattr(pcbnew_module, "LSET", None), "Name", None)
+    if not callable(canonical):
+        canonical = getattr(pcbnew_module, "LayerName", None)
+    if not callable(getter) or not callable(canonical):
+        return False
+    return str(canonical(getter())) in layers
+
+
 def resolve_text_context(
     board: Any,
     pcbnew_module: Any,
     *,
     include_hidden_fields: bool = True,
-    plotted_only: bool = False,
-    copper_names: Optional[Iterable[str]] = None,
+    unplotted_layers: Collection[str] = (),
 ) -> tuple[ResolvedText, ...]:
     """Resolve live values, retaining hidden dependency fields for render copies."""
     try:
         result = []
         for identifier, item in sorted(_text_items(board, pcbnew_module).items()):
             kind = _kind(item)
-            if plotted_only and not item_is_context(item, pcbnew_module, copper_names):
+            if unplotted_layers and _lies_on(item, pcbnew_module, unplotted_layers):
                 continue
             if kind == "PCB_FIELD" and not include_hidden_fields:
                 visible = _typed(item, "IsVisible").IsVisible()
@@ -233,10 +248,7 @@ def resolve_text_context(
 
 
 def text_context_records(
-    board: Any,
-    pcbnew_module: Any,
-    *,
-    copper_names: Optional[Iterable[str]] = None,
+    board: Any, pcbnew_module: Any, unplotted_layers: Collection[str]
 ) -> tuple[str, ...]:
     """Fingerprint shown fields and resolved consumers of hidden field values."""
     return ("resolved-text:version:3",) + tuple(
@@ -250,8 +262,7 @@ def text_context_records(
             board,
             pcbnew_module,
             include_hidden_fields=False,
-            plotted_only=True,
-            copper_names=copper_names,
+            unplotted_layers=unplotted_layers,
         )
     )
 
