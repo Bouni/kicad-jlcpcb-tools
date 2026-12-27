@@ -56,6 +56,19 @@ def test_a_refused_click_draws_the_boxes_again(
     window.partlist_data_model.ItemChanged.assert_called_once_with("R1")
 
 
+def test_a_row_left_out_of_the_click_is_drawn_again(
+    make_window: Callable[..., Any],
+) -> None:
+    """R9 is gone from the board; R1 changes and only R9's box is redrawn."""
+    window = make_window(footprints=[Footprint("R1")])
+    _columns(window)
+
+    window._set_inclusion([["R1"], ["R9"]], BOM, False)
+
+    assert window.pcbnew.GetBoard().footprints["R1"].GetAttributes() == 0x08
+    window.partlist_data_model.ItemChanged.assert_called_once_with("R9")
+
+
 @pytest.mark.parametrize("column, opens", [(BOM, False), (POS, False), (LCSC, True)])
 def test_double_clicking_a_checkbox_does_not_open_the_part_selector(
     make_window: Callable[..., Any], column: int, opens: bool

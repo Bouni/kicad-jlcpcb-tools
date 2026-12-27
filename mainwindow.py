@@ -2814,9 +2814,11 @@ class JLCPCBTools(wx.Frame):
         )
         outcome = self.session.set_exclusions(references, **{flag: not included})
         self._show_exclusions(outcome, items, references)
-        if not outcome.ok:
-            # The list may already draw the clicked box in its new state.
-            for item in items:
+        # The list may already draw the clicked box in its new state, so a row
+        # that was refused or left out is drawn again.
+        changed = set(outcome.references)
+        for item, reference in zip(items, references):
+            if reference not in changed:
                 model.ItemChanged(item)
 
     def _show_exclusions(

@@ -34,3 +34,20 @@ def test_a_click_is_reported_and_the_cell_waits_for_the_board(name: str) -> None
 
     assert clicks == [(row, column, not before)]
     assert model.GetValue(row, column) is before
+
+
+@pytest.mark.parametrize("name", ["BOM_COL", "POS_COL", "DNP_COL"])
+def test_sorting_puts_the_excluded_rows_together(name: str) -> None:
+    """Rows left out come first ascending, and last descending; equals tie."""
+    model = PartListDataModel(scale_factor=1.0)
+    model.populate_icons = ["populated", "not populated"]
+    column = model.columns[name]
+    for reference, excluded in (("R1", 0), ("R2", 1), ("R3", 0)):
+        row = _row(reference)
+        row[column] = excluded
+        model.AddEntry(row)
+    kept, excluded, other = model.data
+
+    assert model.Compare(excluded, kept, column, True) < 0
+    assert model.Compare(excluded, kept, column, False) > 0
+    assert model.Compare(kept, other, column, True) == 0

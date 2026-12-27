@@ -393,6 +393,11 @@ class PartListDataModel(_StockDataModel):
         value = super()._comparison_value(item, column)
         if column == self.columns["PARAMS_COL"]:
             return self._decode_params_value(value)
+        if column in (self.columns["BOM_COL"], self.columns["POS_COL"]):
+            return str(int(value))
+        if column == self.columns["DNP_COL"]:
+            populated, _not_populated = self.populate_icons
+            return str(int(self.ItemToObject(item)[column] is populated))
         return value
 
     def find_index(self, ref):
