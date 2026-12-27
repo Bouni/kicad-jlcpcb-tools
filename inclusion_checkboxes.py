@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import time
 from typing import TYPE_CHECKING, Any, Optional
 
 import wx
@@ -14,6 +15,9 @@ if TYPE_CHECKING:
 # Windows reduces a multi-selection to the clicked row when the button is
 # released, so the selection is put back after that.
 RESTORE_DELAY_MS = 50
+# macOS does that only once the click can no longer become a double-click,
+# measured from the release. This much longer covers a busy event loop.
+COLLAPSE_MARGIN_MS = 500
 
 
 class InclusionCheckboxes:
@@ -50,6 +54,8 @@ class InclusionCheckboxes:
         self._kept: Optional[list[list[Any]]] = None
         self._clicked: Optional[list[Any]] = None
         self._restoring = False
+        self._collapsible: Optional[list[list[Any]]] = None
+        self._collapse_deadline = 0.0
         body = control.GetMainWindow() or control
         body.Bind(wx.EVT_LEFT_DOWN, self._on_press)
         body.Bind(wx.EVT_LEFT_DCLICK, self._on_press)
@@ -66,14 +72,19 @@ class InclusionCheckboxes:
         The list selects just the clicked row. Any other selection is the
         user's next one, so the earlier one is no longer put back.
         """
-        if self._kept is None:
-            return False
         if self._restoring:
             return True
+        if self._kept is None and self._collapsible is None:
+            return False
         selected = self._selected()
         if len(selected) == 1 and selected[0] is self._clicked:
-            return True
-        self._kept = None
+            if self._kept is not None:
+                return True
+            if time.monotonic() < self._collapse_deadline:
+                self._kept, self._collapsible = self._collapsible, None
+                wx.CallAfter(self._restore)
+                return True
+        self._kept = self._collapsible = None
         return False
 
     def _selected(self) -> list[list[Any]]:
@@ -83,10 +94,17 @@ class InclusionCheckboxes:
         """Remember the selection where the list changes it before the checkbox."""
         self._pressed = self._selected() if self._kept is None else self._kept
         self._extending = event.CmdDown() or event.ShiftDown()
-        wx.CallAfter(self._forget_press)
+        self._collapsible = None
+        wx.CallLater(RESTORE_DELAY_MS, self._forget_press)
         event.Skip()
 
-    def _forget_press(self) -> None:
+    def _forget_press(self, released: bool = False) -> None:
+        """Forget the press once its click, which macOS reports on release, is over."""
+        up = not wx.GetMouseState().LeftIsDown()
+        if not (up and released):
+            # Look once more after the release, whose event can still be queued.
+            wx.CallLater(RESTORE_DELAY_MS, self._forget_press, up)
+            return
         self._pressed = None
         self._extending = False
 
@@ -99,6 +117,7 @@ class InclusionCheckboxes:
         if self._kept is None:
             self._kept = self._selected() if self._pressed is None else self._pressed
             wx.CallLater(RESTORE_DELAY_MS, self._restore)
+        self._collapsible = self._kept
         rows = self._kept if any(kept is row for kept in self._kept) else [row]
         # The list is still handling the click; an edit can show a dialog or
         # refill the list.
@@ -130,6 +149,10 @@ class InclusionCheckboxes:
         finally:
             self._restoring = False
             self._kept = None
+        self._collapse_deadline = time.monotonic() + (
+            (wx.SystemSettings.GetMetric(wx.SYS_DCLICK_MSEC) + COLLAPSE_MARGIN_MS)
+            / 1000
+        )
         self._restored()
 
     def _select(self, rows: list[list[Any]]) -> None:

@@ -1,12 +1,13 @@
 """A checkbox click names its rows and leaves the selection as it was.
 
 Each list below handles a click in one platform's order, as measured on
-wxGTK and as read in the wx source for Windows and macOS.
+wxGTK and macOS and as read in the wx source for Windows.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -85,7 +86,7 @@ class _List:
         """Press the button on a row's ticked checkbox."""
         self.down = True
         was_selected = any(row is s for s in self.selected)
-        if self.order == "windows":
+        if self.order != "gtk":
             self.handlers["EVT_LEFT_DOWN"](
                 SimpleNamespace(
                     Skip=lambda: None,
@@ -93,6 +94,9 @@ class _List:
                     ShiftDown=lambda: False,
                 )
             )
+        if self.order == "mac":
+            return
+        if self.order == "windows":
             self.focused = row
             if extend:
                 self._select([*self.selected, row])
@@ -105,9 +109,26 @@ class _List:
             self._select([row])
 
     def release(self, row: Any) -> None:
-        """Release it; Windows only now reduces a multi-selection."""
+        """Release it; Windows only now reduces a multi-selection.
+
+        macOS reports the click here, and reduces the selection in ``settle``.
+        """
         self.down = False
+        if self.order == "mac":
+            self.collapse = len(self.selected) > 1 and self.IsSelected(_Item(row))
+            if not self.IsSelected(_Item(row)):
+                self.selected = [row]
+                self.on_inclusion_click(row, BOM, False)
+                self.on_selection()
+            else:
+                self.on_inclusion_click(row, BOM, False)
         if self.order == "windows" and self.collapse:
+            self._select([row])
+
+    def settle(self, row: Any) -> None:
+        """Let the double-click time pass; macOS then reduces a multi-selection."""
+        if self.order == "mac" and self.collapse:
+            self.collapse = False
             self._select([row])
 
 
@@ -140,6 +161,8 @@ def clicks(request: pytest.FixtureRequest) -> Iterator[SimpleNamespace]:
     wx.EVT_LEFT_DOWN, wx.EVT_LEFT_DCLICK = "EVT_LEFT_DOWN", "EVT_LEFT_DCLICK"
     wx.CallAfter = lambda function, *args: loop.after.append((function, args))
     wx.CallLater = lambda _ms, function, *args: loop.later.append((function, args))
+    wx.SystemSettings = SimpleNamespace(GetMetric=lambda _metric: 500)
+    wx.SYS_DCLICK_MSEC = "SYS_DCLICK_MSEC"
     wx.GetMouseState = lambda: SimpleNamespace(LeftIsDown=lambda: control.down)
     dv.DataViewItemArray = list
     with load_siblings(
@@ -166,6 +189,9 @@ def clicks(request: pytest.FixtureRequest) -> Iterator[SimpleNamespace]:
         def click(index: int) -> None:
             control.press(control.rows[index])
             loop.turn()
+            if control.order == "mac":
+                # The held button runs the event loop, timers included.
+                loop.timers()
             control.release(control.rows[index])
 
         def choose(*indexes: int) -> None:
@@ -192,10 +218,12 @@ def test_a_click_on_a_selected_row_changes_them_all(clicks: SimpleNamespace) -> 
 
     clicks.click(2)
     clicks.loop.timers()
+    clicks.control.settle(clicks.control.rows[2])
+    clicks.loop.timers()
 
     assert clicks.changes == [(["R1", "R2", "R3"], BOM, False)]
     assert clicks.selected() == ["R1", "R2", "R3"]
-    assert clicks.restored == [["R1", "R2", "R3"]]
+    assert clicks.restored[-1] == ["R1", "R2", "R3"]
     assert clicks.seen == []
     assert not clicks.handler.holding
 
@@ -231,6 +259,39 @@ def test_a_second_click_before_the_selection_is_back_uses_the_users(
     assert clicks.selected() == ["R1", "R2", "R3"]
 
 
+@pytest.mark.parametrize("clicks", ["mac"], indirect=True)
+def test_a_press_on_the_clicked_row_selects_it_alone(clicks: SimpleNamespace) -> None:
+    """A press after the click is the user's, even where macOS would reduce too."""
+    clicks.choose(1, 2, 3)
+    clicks.click(2)
+    clicks.loop.timers()
+
+    clicks.control.press(clicks.control.rows[2])
+    clicks.control._select([clicks.control.rows[2]])
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R2"]
+    assert clicks.seen == [["R2"]]
+
+
+@pytest.mark.parametrize("clicks", ["mac"], indirect=True)
+def test_the_clicked_row_can_be_selected_later(
+    clicks: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once macOS has had its time, the row selected alone is the user's choice."""
+    clicks.choose(1, 2, 3)
+    clicks.click(2)
+    clicks.loop.timers()
+
+    later = time.monotonic() + 10
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    clicks.control._select([clicks.control.rows[2]])
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R2"]
+
+
+@pytest.mark.parametrize("clicks", ["gtk", "windows"], indirect=True)
 def test_the_selection_waits_for_the_button(clicks: SimpleNamespace) -> None:
     """A held button would undo a selection put back before its release."""
     clicks.choose(1, 2, 3)
