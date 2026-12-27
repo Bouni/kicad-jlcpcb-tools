@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tests.wx_harness import load_siblings, module
+from tests.wx_harness import load_siblings
 
 _TOP_LAYER_NAMES = ("CuTop", "SilkTop", "MaskTop", "PasteTop")
 _BOTTOM_LAYER_NAMES = ("CuBottom", "SilkBottom", "MaskBottom", "PasteBottom")
@@ -65,16 +65,7 @@ def plotted_layers(
     }
     pcbnew.IsCopperLayer = MagicMock(side_effect=copper_ids.__contains__)
 
-    for name in (
-        "EXCELLON_WRITER",
-        "PAD_ATTRIB_NPTH",
-        "VECTOR2I",
-        "ZONE_FILLER",
-        "FromMM",
-        "Refresh",
-        "ToMM",
-        "wxPoint",
-    ):
+    for name in ("EXCELLON_WRITER", "VECTOR2I", "ZONE_FILLER", "Refresh"):
         setattr(pcbnew, name, MagicMock(name=name))
 
     plot_options = MagicMock(name="plot_options")
@@ -133,12 +124,7 @@ def plotted_layers(
     with load_siblings(
         package,
         ("fabrication",),
-        {
-            "pcbnew": pcbnew,
-            f"{package}.footprint_helpers": module(
-                f"{package}.footprint_helpers", get_is_dnp=lambda _footprint: False
-            ),
-        },
+        {"pcbnew": pcbnew},
     ) as loaded:
         yield generate
 

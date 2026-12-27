@@ -150,7 +150,6 @@ class _SavedBoards:
         path = Path(filename or board.GetFileName()).resolve()
         snapshot = deepcopy(board)
         snapshot.GetFileName = lambda: str(path)
-        snapshot.Footprints = snapshot.GetFootprints
         snapshot.modified = False
         self.sequence += 1
         parts = snapshot.GetFootprints()
@@ -472,7 +471,6 @@ def window_ui(
 
         board = Board()
         board.parts = [_SelectableFootprint(board, "component-1")]
-        board.Footprints = board.GetFootprints
         path = tmp_path / "board.kicad_pcb"
         path.write_text("(kicad_pcb)\n")
         board.GetFileName = lambda: str(path)
@@ -490,10 +488,6 @@ def window_ui(
                 "F_Paste F_SilkS DRILL_MARKS_NO_DRILL_SHAPE".split(),
                 0,
             ),
-            PAD_ATTRIB_NPTH=3,
-            FromMM=lambda value: int(value * 1_000_000),
-            ToMM=lambda value: value / 1_000_000,
-            wxPoint=lambda x, y: SimpleNamespace(x=x, y=y),
             IsCopperLayer=lambda layer: layer in (0, 31),
             Refresh=lambda: None,
             GetBuildVersion=lambda: "10.0-test",

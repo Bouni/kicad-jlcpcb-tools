@@ -73,7 +73,7 @@ def test_an_incomplete_or_ambiguous_snapshot_is_rejected(
     else:
         variants = (default, records.VariantDefinition("A", "A"))
     with pytest.raises(ValueError, match=message):
-        records.BoardSnapshot(fake.board_info(), variants, tuple(components))
+        records.BoardSnapshot(fake.board_info(), variants, tuple(components), (0, 0))
 
 
 def test_states_are_frozen(backend: SimpleNamespace) -> None:
@@ -291,8 +291,22 @@ def test_fake_pad_holes_follow_their_kind(backend: SimpleNamespace) -> None:
     """Plated through and bare holes have holes; SMD and connector pads do not."""
     fake = backend.fake
     assert fake.pad() == backend.records.PadRecord(
-        "smd", False, "", (0, 0), (1_000_000, 1_000_000), 0.0, "rect", "", True
+        "smd",
+        False,
+        "",
+        (0, 0),
+        (1_000_000, 1_000_000),
+        0.0,
+        "rect",
+        "",
+        True,
+        (-500_000, -500_000, 500_000, 500_000),
     )
+    placed = fake.pad(position_nm=(10, 20), size_nm=(4, 6))
+    assert placed.bbox_nm == (8, 17, 12, 23)
+    turned = fake.pad(position_nm=(10, 20), size_nm=(4, 6), orientation_deg=90.0)
+    assert turned.bbox_nm == (7, 18, 13, 22)
+    assert fake.pad(bbox_nm=(1, 2, 3, 4)).bbox_nm == (1, 2, 3, 4)
     assert fake.pad("pth").has_hole and fake.pad("npth").has_hole
     assert not fake.pad("conn").has_hole
     assert fake.pad("smd", has_hole=True).has_hole

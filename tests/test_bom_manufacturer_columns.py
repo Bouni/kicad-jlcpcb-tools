@@ -110,7 +110,11 @@ _HEADER = [
 
 @pytest.fixture
 def bom_factory(modules: SimpleNamespace, library: Any, tmp_path: Path) -> BomFactory:
-    """Construct the real exporter over explicit groups, setting and catalog state."""
+    """Construct the real exporter over explicit groups, setting and catalog state.
+
+    The groups stand for the store's, so a test can give the exporter a number
+    the store would have refused or put in its canonical form.
+    """
 
     def catalog_details(code: str, *, strict: bool = False) -> dict[str, Any]:
         """Stand in for the main window's cache, reading the real test catalog."""
@@ -120,20 +124,14 @@ def bom_factory(modules: SimpleNamespace, library: Any, tmp_path: Path) -> BomFa
     def make(
         groups: list[dict[str, str]], *, enabled: bool = True, available: bool = True
     ) -> Any:
-        footprints = [
-            SimpleNamespace(GetReference=lambda ref=ref: ref)
-            for group in groups
-            for ref in group["refs"].split(",")
-        ]
-        board = SimpleNamespace(
-            Footprints=lambda: footprints,
-            GetFileName=lambda: str(tmp_path / "board.kicad_pcb"),
-        )
+        board = SimpleNamespace(GetFileName=lambda: str(tmp_path / "board.kicad_pcb"))
         parent = SimpleNamespace(
             settings={
                 "gerber": {"lcsc_bom_cpl": True, "bom_manufacturer_columns": enabled}
             },
-            store=SimpleNamespace(read_bom_parts=lambda: groups),
+            store=SimpleNamespace(
+                read_all=lambda: [], read_bom_parts=lambda _parts: groups
+            ),
             is_catalog_available=lambda: available,
             _catalog_get_part_details=catalog_details,
         )

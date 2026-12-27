@@ -151,12 +151,13 @@ def test_native_project_variables_remain_separate(
         saved, saved_project = filename.read_bytes(), project.read_bytes()
         identity = int(board.GetProject())
         exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), board)
+        backend = swig(Editor(pcbnew, board))
         exporter.begin_generation(
             runtime.read(board, f"project-{token}"),
             "A",
             (),
-            lambda: None,
-            swig(Editor(pcbnew, board)).board_view,
+            backend.snapshot,
+            backend.board_view,
         )
         try:
             clone = exporter._get_plot_board()

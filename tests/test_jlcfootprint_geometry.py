@@ -145,7 +145,7 @@ def test_the_pad_box_centre_is_the_union_of_the_turned_pad_boxes():
 
 
 def test_an_unnumbered_soldered_pad_counts_in_the_pad_box_centre():
-    """A soldered pad without a number widens the box, as it does in ``get_position``."""
+    """A soldered pad without a number widens the box, as it does in the CPL."""
     pads = [
         Pad("1", -1.0, 0.0, 0.4, 1.0),
         Pad("2", 1.0, 0.0, 1.0, 0.4, rotation=90.0),

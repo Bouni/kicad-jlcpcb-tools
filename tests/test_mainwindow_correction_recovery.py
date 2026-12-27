@@ -1,6 +1,6 @@
 """Exercise correction recovery and generation ordering with real stored data."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import closing
 from functools import partial
 import importlib
@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 import sqlite3
 from types import MethodType, SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -19,7 +19,7 @@ from tests.correction_test_support import (
     raw_rows,
     seed_raw,
 )
-from tests.fabrication_test_support import Point, make_fabrication, read_cpl
+from tests.fabrication_test_support import make_fabrication, read_cpl
 from tests.modal_test_support import ModalDialog
 from tests.test_corrections_import_export import install_manager_controls
 from tests.test_mainwindow_empty_zone_warning import _make_window
@@ -48,12 +48,15 @@ def runtime(tmp_path: Path) -> Iterator[SimpleNamespace]:
         PostEvent=MagicMock(),
     )
     pcbnew = MagicMock()
-    pcbnew.FromMM = lambda value: value
-    pcbnew.ToMM = lambda value: value
-    pcbnew.wxPoint = Point
-    pcbnew.VECTOR2I = Point
     replacements = mainwindow_stubs(package, wx=wx, pcbnew=pcbnew)
-    for sibling in ("library", "corrections", "fabrication", "helpers", "events"):
+    for sibling in (
+        "library",
+        "corrections",
+        "fabrication",
+        "store",
+        "helpers",
+        "events",
+    ):
         replacements.pop(f"{package}.{sibling}", None)
     try:
         with load_correction_modules(
@@ -225,50 +228,6 @@ def _generation_window(runtime: SimpleNamespace) -> tuple[SimpleNamespace, list[
             MethodType(getattr(runtime.mainwindow.JLCPCBTools, name), window),
         )
     return window, steps
-
-
-def _generation_fabrication(
-    runtime: SimpleNamespace, window: SimpleNamespace, tmp_path: Path
-) -> Any:
-    """Supply complete assembly rows for the real ordinary generation snapshot."""
-    fabrication = make_fabrication(runtime.modules, window.library, tmp_path)
-    parts = [
-        {
-            **fabrication.parent.store.get_part(footprint.GetReference()),
-            "exclude_from_bom": 0,
-            "is_dnp": False,
-        }
-        for footprint in fabrication.board.Footprints()
-    ]
-
-    def read_all() -> list[dict[str, Any]]:
-        """Return independent reads of this fixture's unchanged board mapping."""
-        return [dict(part) for part in parts]
-
-    def read_bom_parts(
-        source: Optional[Iterable[dict[str, Any]]] = None,  # noqa: UP045
-    ) -> list[dict[str, Any]]:
-        """Group the captured records with real exclusions and mapping keys."""
-        groups: dict[tuple[str, str, str], list[str]] = {}
-        for part in read_all() if source is None else source:
-            if part["exclude_from_bom"] or part["is_dnp"]:
-                continue
-            key = (part["value"], part["footprint"], part["lcsc"])
-            groups.setdefault(key, []).append(part["reference"])
-        return [
-            {
-                "value": value,
-                "footprint": footprint,
-                "lcsc": lcsc,
-                "refs": ",".join(refs),
-            }
-            for (value, footprint, lcsc), refs in groups.items()
-        ]
-
-    fabrication.parent.store.read_all = read_all
-    fabrication.parent.store.read_bom_parts = read_bom_parts
-    window._legacy_board = lambda: fabrication.board
-    return fabrication
 
 
 def _displayed_corrections(window: Any) -> list[str]:
@@ -667,15 +626,15 @@ def test_ordinary_consumers_need_only_aggregate_snapshot_state(
 
 
 def test_generation_event_keeps_snapshot_for_real_cpl_then_blocks_and_recovers(
-    runtime: SimpleNamespace, tmp_path: Path
+    runtime: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real generation handler and CPL writer share one snapshot across a run."""
     runtime.library.save_correction_data("Device", 90, (1, 2))
     window, _steps = _generation_window(runtime)
-    fabrication = _generation_fabrication(runtime, window, tmp_path)
+    fabrication = make_fabrication(runtime.modules, window.library, tmp_path)
     window.fabrication = fabrication
-    matcher = MagicMock(wraps=fabrication._correction_for_footprint)
-    fabrication._correction_for_footprint = matcher
+    matcher = MagicMock(wraps=runtime.modules.fabrication.match_correction)
+    monkeypatch.setattr(runtime.modules.fabrication, "match_correction", matcher)
     for method in (
         "fill_zone_regions",
         "generate_geber",
@@ -736,7 +695,7 @@ def test_generation_prepares_placements_before_any_output_or_board_changes(
     """Unrepresentable correction transforms leave every previous artifact intact."""
     runtime.library.save_correction_data("Device", 0, (offset, 0))
     window, steps = _generation_window(runtime)
-    fabrication = _generation_fabrication(runtime, window, tmp_path)
+    fabrication = make_fabrication(runtime.modules, window.library, tmp_path)
     window.fabrication = fabrication
     destination = Path(fabrication.get_cpl_csv_path())
     destination.write_bytes(b"previous complete CPL\x00\xff")

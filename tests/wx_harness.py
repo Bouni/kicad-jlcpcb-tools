@@ -273,7 +273,6 @@ def mainwindow_stubs(
     # The findings module has no GUI or board imports; the real one lets
     # generation tests assert on the findings a check produced.
     stubs[f"{package}.generation_review"] = load(package, "generation_review", stubs)
-    footprint_helpers = load(package, "footprint_helpers", stubs)
 
     symbols = {
         "bom_estimation.assembly_mode": {
@@ -307,11 +306,6 @@ def mainwindow_stubs(
         "derive_params": {"params_for_part": lambda _details: "params"},
         "enrichment.providers": {"LCSCAssemblyMetadataProvider": object},
         "fabrication": {"Fabrication": object},
-        "footprint_helpers": {
-            name: value
-            for name, value in vars(footprint_helpers).items()
-            if not name.startswith("__")
-        },
         "generate_hooks": {
             "format_hook_error": str,
             "run_configured_hook": lambda **_kwargs: None,
@@ -350,11 +344,6 @@ def mainwindow_stubs(
         "store": {"Store": object},
         "why_standard_dialog": {"WhyStandardDialog": object},
     }
-    if "footprint_helpers" in overrides:
-        overrides["footprint_helpers"] = {
-            **symbols["footprint_helpers"],
-            **overrides["footprint_helpers"],
-        }
     symbols.update(overrides)
     stubs.update(
         {

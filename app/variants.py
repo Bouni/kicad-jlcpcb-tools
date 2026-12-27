@@ -299,12 +299,17 @@ class VariantSession:
         self.generating = True
         return self.snapshot, self.output_variant
 
-    def validate_generation(self) -> None:
-        """Stop publication if a hook or native edit changed the captured source."""
+    def validate_generation(self) -> BoardSnapshot:
+        """Return the board, read again; raise once its assembly changed since capture.
+
+        That stops publication after a hook or an edit in the PCB editor
+        changed the source.
+        """
         self._check_board()
         if not self.generating or self._generation_snapshot is None:
             raise VariantSessionError("No variant generation is active.")
-        current = self.read()
+        board = self.board_session.read_board()
+        current = assembly_snapshot(board, self.cache.board_id)
         captured = self._generation_snapshot
         # KiCad's monotonically increasing timestamp also changes for legitimate
         # zone preparation. Compare complete assembly state; Fabrication guards
@@ -313,6 +318,7 @@ class VariantSession:
             raise VariantSessionError(
                 "The PCB or its variants changed during generation. Generate again from the refreshed board."
             )
+        return board
 
     def end_generation(self) -> None:
         """Release the operation lock without changing output or edit focus."""

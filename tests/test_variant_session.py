@@ -122,6 +122,23 @@ def test_generation_blocks_mutations_and_detects_assembly_changes_not_timestamps
     assert session.begin_generation()[1] == "B"
 
 
+def test_a_generation_check_returns_the_very_read_it_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The placements fabrication compares come from the board that passed."""
+    _, session, _, _ = _native_session(tmp_path)
+    session.begin_generation()
+    read_board, reads = session.board_session.read_board, []
+
+    def recording() -> Any:
+        reads.append(read_board())
+        return reads[-1]
+
+    monkeypatch.setattr(session.board_session, "read_board", recording)
+    checked = session.validate_generation()
+    assert [checked is read for read in reads] == [True]
+
+
 @pytest.mark.parametrize("change", ["save_as", "closed"])
 def test_save_as_invalidates_captured_assignment(tmp_path: Path, change: str) -> None:
     """A board saved under another name, or none open, refuses the matrix for good."""

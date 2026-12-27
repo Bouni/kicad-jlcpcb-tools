@@ -117,7 +117,8 @@ class Board:
     it and then fail, as a KiCad setter can; with ``restore=False`` putting
     it back fails too. ``delete(key)`` deletes the footprint with that key,
     and ``move_first(key)`` puts it first on the board, as KiCad's
-    ``BOARD.Add`` adds a footprint.
+    ``BOARD.Add`` adds a footprint. ``set_aux_origin(x, y)`` moves the drill
+    and place file origin (nm).
 
     The rest says what the backend's KiCad holds: the fields every footprint
     has, in order, whether a footprint has a DNP flag, whether it keeps two
@@ -133,6 +134,7 @@ class Board:
     fail_writes: Callable[..., None]
     delete: Callable[[str], None]
     move_first: Callable[[str], None]
+    set_aux_origin: Callable[[int, int], None]
     holds_variants: bool = True
     builtin_fields: tuple[str, ...] = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp: bool = True
@@ -232,4 +234,7 @@ def fake_board(
         components.insert(0, components.pop(place(key)))
         backend.components = tuple(components)
 
-    return Board(backend, close, fail_writes, delete, move_first)
+    def set_aux_origin(x: int, y: int) -> None:
+        backend.aux_origin_nm = (x, y)
+
+    return Board(backend, close, fail_writes, delete, move_first, set_aux_origin)

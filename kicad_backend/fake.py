@@ -8,6 +8,7 @@ variant changes, as KiCad does.
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+import math
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
@@ -56,6 +57,18 @@ def board_info(
     return BoardInfo(token, file_name)
 
 
+def _box_around(
+    centre: tuple[int, int], size: tuple[int, int], degrees: float
+) -> tuple[int, int, int, int]:
+    """Return the upright box around a rectangle turned about its centre."""
+    turn = math.radians(degrees)
+    cosine, sine = abs(math.cos(turn)), abs(math.sin(turn))
+    width = round(size[0] * cosine + size[1] * sine)
+    height = round(size[0] * sine + size[1] * cosine)
+    left, top = centre[0] - width // 2, centre[1] - height // 2
+    return left, top, left + width, top + height
+
+
 def pad(
     kind: str = "smd",
     *,
@@ -67,10 +80,13 @@ def pad(
     shape: str = "rect",
     pin_function: str = "",
     on_copper: bool = True,
+    bbox_nm: Optional[tuple[int, int, int, int]] = None,  # noqa: UP045
 ) -> PadRecord:
     """Build a pad; plated and bare holes have holes unless ``has_hole`` says.
 
     It is a 1 mm square on copper at the board's origin unless told otherwise.
+    Its box is the one around a rectangle of its size, turned as it is, unless
+    ``bbox_nm`` gives it.
     """
     return PadRecord(
         kind,
@@ -82,6 +98,7 @@ def pad(
         shape,
         pin_function,
         on_copper,
+        bbox_nm or _box_around(position_nm, size_nm, orientation_deg),
     )
 
 
@@ -235,7 +252,8 @@ class FakeBackend:
 
     ``capabilities`` are KiCad 10's, and ``settings_folder`` is what
     ``settings_dir`` returns; a test sets either to stand for another KiCad.
-    ``text_variables`` are the project's.
+    ``text_variables`` are the project's, and ``aux_origin_nm`` is the
+    board's drill and place file origin.
     """
 
     def __init__(
@@ -261,6 +279,7 @@ class FakeBackend:
         self.capabilities = Capabilities("10.0", layer_plots=True)
         self.settings_folder = ""
         self.text_variables: dict[str, str] = {}
+        self.aux_origin_nm = (0, 0)
 
     def settings_dir(self) -> str:
         """Return the settings folder the test gave, or ""."""
@@ -307,6 +326,7 @@ class FakeBackend:
                 self._in_variants(component)
                 for component in keyed_components(self.components)
             ),
+            self.aux_origin_nm,
             self.current_variant,
         )
 

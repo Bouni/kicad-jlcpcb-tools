@@ -173,6 +173,14 @@ class Footprint_Stub:
         """Select this item."""
 
 
+class DesignSettings_Stub:
+    """Implementation of pcbnew.BOARD_DESIGN_SETTINGS."""
+
+    def GetAuxOrigin(self) -> Vector_Stub:
+        """Return the drill and place file origin."""
+        return Vector_Stub(0, 0)
+
+
 class BoardStub:
     """Implementation of pcbnew.Board."""
 
@@ -189,6 +197,10 @@ class BoardStub:
     def SetFileName(self, filename: str) -> None:
         """Set the board filename used to locate project storage."""
         self.filename = filename
+
+    def GetDesignSettings(self) -> "DesignSettings_Stub":
+        """Return the board's settings."""
+        return DesignSettings_Stub()
 
     def GetFootprints(self) -> list[Footprint_Stub]:
         """Footprint list."""

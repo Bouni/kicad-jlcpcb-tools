@@ -111,6 +111,8 @@ class PadRecord:
     shape: str
     pin_function: str  # the schematic pin's name KiCad stored, "" for none
     on_copper: bool  # False for an aperture on no copper layer, such as paste only
+    # x0, y0, x1, y1 of the upright box KiCad draws around the pad on the board
+    bbox_nm: tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -507,6 +509,8 @@ class BoardSnapshot:
     info: BoardInfo
     variants: tuple[VariantDefinition, ...]  # Default ("") first
     components: tuple[ComponentRecord, ...]
+    # the drill and place file origin, which the placement file is measured from
+    aux_origin_nm: tuple[int, int]
     current_variant: str = ""  # the editor's current variant, "" for Default
 
     _by_key: Mapping[str, ComponentRecord] = field(

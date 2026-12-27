@@ -1,10 +1,8 @@
 """Isolated production placement modules and board builders for export tests."""
 
-from __future__ import annotations
-
 from collections.abc import Iterator
 import csv
-from dataclasses import dataclass
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,40 +11,22 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.correction_test_support import make_library
-from tests.wx_harness import load_correction_modules, module
+from tests.store_board_support import Board, Footprint, make_store
+from tests.wx_harness import load_correction_modules
 
 
-@dataclass
-class Point:
-    """Represent KiCad coordinates without rounding away offset assertions."""
-
-    x: float
-    y: float
-
-    def __sub__(self, other: Point) -> Point:
-        """Subtract the board auxiliary origin."""
-        return Point(self.x - other.x, self.y - other.y)
+def mm(x: float, y: float) -> tuple[int, int]:
+    """Return a point given in millimetres in the board's nanometres."""
+    return round(x * 1_000_000), round(y * 1_000_000)
 
 
 @pytest.fixture
 def modules() -> Iterator[SimpleNamespace]:
     """Keep real storage and placement modules registered with one set of doubles."""
-    package = "fabrication_correction_recovery_tests"
-    pcbnew = MagicMock()
-    pcbnew.FromMM = lambda value: value
-    pcbnew.ToMM = lambda value: value
-    pcbnew.PAD_ATTRIB_NPTH = 3  # KiCad's PAD_ATTRIB: PTH=0, SMD=1, CONN=2, NPTH=3
-    pcbnew.wxPoint = Point
-    pcbnew.VECTOR2I = Point
     with load_correction_modules(
-        package=package,
-        pcbnew=pcbnew,
-        names=("fabrication",),
-        replacements={
-            f"{package}.footprint_helpers": module(
-                f"{package}.footprint_helpers", get_is_dnp=lambda _footprint: False
-            )
-        },
+        package="fabrication_correction_recovery_tests",
+        pcbnew=MagicMock(),
+        names=("fabrication", "placements"),
     ) as loaded:
         yield loaded
 
@@ -58,49 +38,53 @@ def library(modules: SimpleNamespace, tmp_path: Path) -> Any:
 
 
 def make_footprint(
-    reference: str, layer: int, rotation: float, position: Point
-) -> SimpleNamespace:
-    """Expose the board data used by the production placement calculations."""
-    return SimpleNamespace(
-        GetReference=lambda: reference,
-        GetValue=lambda: "Device",
-        GetLayer=lambda: layer,
-        GetOrientation=lambda: SimpleNamespace(AsDegrees=lambda: float(rotation)),
-        GetFPID=lambda: SimpleNamespace(GetLibItemName=lambda: "Package:Device"),
-        Pads=lambda: [],
-        GetPosition=lambda: position,
+    reference: str,
+    side: str = "top",
+    rotation: float = 0,
+    position_nm: tuple[int, int] = (0, 0),
+) -> Footprint:
+    """Place one assigned device; it has no pads, so its anchor places it."""
+    footprint = Footprint(reference, "C123")
+    footprint.value = footprint.footprint = "Device"
+    footprint.side = side
+    footprint.orientation_deg = float(rotation)
+    footprint.position_nm = position_nm
+    return footprint
+
+
+def make_exporter(
+    modules: SimpleNamespace,
+    folder: Path,
+    *footprints: Footprint,
+    **settings: Any,
+) -> Any:
+    """Create a real generator and store over a board of ``footprints``.
+
+    ``exporter.parent.board`` is that board: a test edits it as the user would
+    in the PCB editor. The generator's own board object answers only where it
+    is saved, so a BOM or CPL step that asked it for more would fail.
+    """
+    board = Board(*footprints)
+    board.file_name = str(folder / "board.kicad_pcb")
+    store = importlib.import_module(f"{modules.package_name}.store")
+    made = make_store(store, folder, board, **settings)
+    made.parent.store = made
+    return modules.fabrication.Fabrication(
+        made.parent, SimpleNamespace(GetFileName=lambda: board.file_name)
     )
 
 
 def make_fabrication(modules: SimpleNamespace, library: Any, tmp_path: Path) -> Any:
     """Create a real generator for one top and one bottom footprint."""
-    footprints = [
-        make_footprint("U1", 0, 0, Point(10, 20)),
-        make_footprint("U2", 31, 90, Point(30, 40)),
-    ]
-    board = SimpleNamespace(
-        GetFileName=lambda: str(tmp_path / "board.kicad_pcb"),
-        GetDesignSettings=MagicMock(
-            return_value=SimpleNamespace(GetAuxOrigin=lambda: Point(1, 2))
-        ),
-        Footprints=MagicMock(return_value=footprints),
+    exporter = make_exporter(
+        modules,
+        tmp_path,
+        make_footprint("U1", "top", 0, mm(10, 20)),
+        make_footprint("U2", "bottom", 90, mm(30, 40)),
     )
-    parts = {
-        reference: {
-            "reference": reference,
-            "value": "Device",
-            "footprint": "Package:Device",
-            "exclude_from_pos": 0,
-            "lcsc": "C123",
-        }
-        for reference in ("U1", "U2")
-    }
-    parent = SimpleNamespace(
-        library=library,
-        settings={},
-        store=SimpleNamespace(get_part=parts.get),
-    )
-    return modules.fabrication.Fabrication(parent, board)
+    exporter.parent.board.aux_origin_nm = mm(1, 2)
+    exporter.parent.library = library
+    return exporter
 
 
 def read_cpl(fabrication: Any) -> list[dict[str, str]]:

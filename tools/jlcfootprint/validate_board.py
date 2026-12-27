@@ -312,7 +312,7 @@ def origin_offset(row: dict) -> Optional[tuple[float, float]]:
     """Return the derived origin's offset from the part's pad-box centre, or None.
 
     This is how far a CPL position would move from the pad-box centre, which
-    ``Fabrication.get_position`` writes (the same pad box in board coordinates),
+    ``placements.placement_centre`` gives (the same pad box in board coordinates),
     to JLC's package origin.
     """
     verdict: Optional[Verdict] = row["verdict"]

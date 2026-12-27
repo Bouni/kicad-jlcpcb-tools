@@ -71,15 +71,7 @@ def zone_harness(
     }
     pcbnew.IsCopperLayer = MagicMock(side_effect=copper_ids.__contains__)
 
-    for name in (
-        "EXCELLON_WRITER",
-        "PAD_ATTRIB_NPTH",
-        "PLOT_CONTROLLER",
-        "VECTOR2I",
-        "FromMM",
-        "ToMM",
-        "wxPoint",
-    ):
+    for name in ("EXCELLON_WRITER", "PLOT_CONTROLLER", "VECTOR2I"):
         setattr(pcbnew, name, MagicMock(name=name))
 
     zone_filler = MagicMock(name="zone_filler")
@@ -91,14 +83,6 @@ def zone_harness(
     package = types.ModuleType(package_name)
     package.__path__ = [str(_ROOT)]
     monkeypatch.setitem(sys.modules, package_name, package)
-
-    footprint_helpers = types.ModuleType(f"{package_name}.footprint_helpers")
-    footprint_helpers.get_is_dnp = MagicMock(return_value=False)
-    monkeypatch.setitem(
-        sys.modules,
-        f"{package_name}.footprint_helpers",
-        footprint_helpers,
-    )
 
     module_name = f"{package_name}.fabrication"
     spec = importlib.util.spec_from_file_location(module_name, _ROOT / "fabrication.py")

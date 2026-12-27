@@ -1,7 +1,6 @@
 """Exercise stock concern through real model constructors and window handlers."""
 
 from collections.abc import Iterator
-import importlib
 import json
 from pathlib import Path
 import sqlite3
@@ -146,7 +145,6 @@ class Store:
 def workflow() -> Iterator[types.SimpleNamespace]:
     """Supply real window handlers and models with a controllable event queue."""
     with stock_modules() as models:
-        footprints = importlib.import_module(f"{models.package}.footprint_helpers")
         posted: list[tuple[Any, Any]] = []
         idle: list[Any] = []
         wx = wx_stubs(
@@ -155,15 +153,7 @@ def workflow() -> Iterator[types.SimpleNamespace]:
             PostEvent=lambda window, event: posted.append((window, event)),
             CallAfter=lambda callback: idle.append(callback),
         )
-        mainwindow = load_mainwindow(
-            "stock_concern_controller_tests",
-            wx=wx,
-            footprint_helpers={
-                name: value
-                for name, value in vars(footprints).items()
-                if not name.startswith("__")
-            },
-        )
+        mainwindow = load_mainwindow("stock_concern_controller_tests", wx=wx)
 
         def make_window(
             records: list[dict[str, Any]],

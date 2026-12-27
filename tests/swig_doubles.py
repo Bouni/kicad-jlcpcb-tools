@@ -32,6 +32,16 @@ def point(x: int, y: int) -> SimpleNamespace:
     return SimpleNamespace(x=x, y=y)
 
 
+def box(left: int, top: int, right: int, bottom: int) -> SimpleNamespace:
+    """Return a BOX2I."""
+    return SimpleNamespace(
+        GetLeft=lambda: left,
+        GetTop=lambda: top,
+        GetRight=lambda: right,
+        GetBottom=lambda: bottom,
+    )
+
+
 class Field:
     """A footprint field with text and visibility."""
 
@@ -117,6 +127,12 @@ class Pad:
         """Return KiCad's PAD_SHAPE value, on the copper layer given."""
         return PAD_SHAPES[self._land(*layer)[1]]
 
+    def GetBoundingBox(self) -> SimpleNamespace:
+        """Return the box around the pad, taken as unturned."""
+        (x, y), (width, height) = self.position, self.size
+        left, top = x - width // 2, y - height // 2
+        return box(left, top, left + width, top + height)
+
     def GetPinFunction(self) -> str:
         """Return the schematic pin's name."""
         return self.pin_function
@@ -169,13 +185,7 @@ class Shape:
 
     def GetBoundingBox(self) -> SimpleNamespace:
         """Return the box, stroke included."""
-        left, top, right, bottom = self.box
-        return SimpleNamespace(
-            GetLeft=lambda: left,
-            GetTop=lambda: top,
-            GetRight=lambda: right,
-            GetBottom=lambda: bottom,
-        )
+        return box(*self.box)
 
 
 class BoardItem:
@@ -495,6 +505,11 @@ class Board:
         self.variants = list(variants)
         self.descriptions = dict(descriptions or {})
         self.current_variant = current_variant
+        self.aux_origin = (0, 0)
+
+    def GetDesignSettings(self) -> SimpleNamespace:
+        """Return the board's settings, which hold its drill and place file origin."""
+        return SimpleNamespace(GetAuxOrigin=lambda: point(*self.aux_origin))
 
     def GetFileName(self) -> str:
         """Return the board file."""

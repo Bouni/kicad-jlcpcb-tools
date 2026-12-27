@@ -171,10 +171,10 @@ def pad_box_centre(pads: list[Pad]) -> Optional[tuple[float, float]]:
     The box is the union of the pads' effective boxes (:func:`pad_geom`).  Given a
     footprint's soldered pads, every copper pad that is neither an NPTH hole nor
     paste-only, numbered or not, it is the footprint-frame counterpart of the box
-    ``Fabrication.get_position`` merges in board coordinates for the CPL's Mid X/Y,
+    ``placements.placement_centre`` merges in board coordinates for the CPL's Mid X/Y,
     which keeps the same pads.  No pad is dropped here, so an unnumbered soldered
     pad (a thermal or shield tab) counts, as it does there.  The two agree only
-    where each pad's copper is its box: ``get_position`` merges KiCad's bounding
+    where each pad's copper is its box: ``placement_centre`` merges KiCad's bounding
     box, which also covers a custom pad's primitives and copper offset from the
     drill, while a pad here is its anchor's position and size.
     """

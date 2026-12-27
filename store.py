@@ -8,7 +8,13 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Optional
 
-from .board_parts import find_component, is_listed, part_facts, require_matching_copies
+from .board_parts import (
+    find_component,
+    is_in_bom,
+    is_listed,
+    part_facts,
+    require_matching_copies,
+)
 from .enrichment.cache import AssemblyMetadataCache
 from .kicad_backend.records import BoardSnapshot, ComponentRecord
 from .lcsc import normalize_lcsc
@@ -148,11 +154,7 @@ class Store:
         unassigned = []
         references: set[str] = set()
         for part in sorted(source, key=lambda row: (row["lcsc"], row["reference"])):
-            if (
-                part["exclude_from_bom"]
-                or part.get("is_dnp", False)
-                or (not include_unassigned and not part["lcsc"])
-            ):
+            if not is_in_bom(part, include_unassigned):
                 continue
             if part["reference"] in references:
                 continue

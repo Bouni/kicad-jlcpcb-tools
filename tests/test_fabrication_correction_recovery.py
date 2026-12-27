@@ -12,16 +12,30 @@ import pytest
 
 from tests.correction_test_support import fresh_library, raw_rows, seed_raw
 from tests.fabrication_test_support import (
-    Point,
     library as correction_library,
     make_fabrication,
     make_footprint,
+    mm,
     modules as fabrication_modules,
     read_cpl,
 )
 
 modules = fabrication_modules
 library = correction_library
+
+
+def _watch_matching(
+    modules: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> MagicMock:
+    """Record each search for the rule that applies to a footprint."""
+    matcher = MagicMock(wraps=modules.fabrication.match_correction)
+    monkeypatch.setattr(modules.fabrication, "match_correction", matcher)
+    return matcher
+
+
+def _matched(matcher: MagicMock) -> list[str]:
+    """Return the references a rule was looked up for, in order."""
+    return [call.args[1] for call in matcher.call_args_list]
 
 
 @pytest.mark.parametrize(
@@ -50,8 +64,7 @@ def test_cpl_resolves_each_footprint_once_for_both_transforms(
 ) -> None:
     """One selected rule, including zero and no match, drives both placement fields."""
     fabrication = make_fabrication(modules, SimpleNamespace(), tmp_path)
-    matcher = MagicMock(wraps=fabrication._correction_for_footprint)
-    monkeypatch.setattr(fabrication, "_correction_for_footprint", matcher)
+    matcher = _watch_matching(modules, monkeypatch)
 
     fabrication.generate_cpl(tuple(modules.data.Correction(*row) for row in records))
 
@@ -59,10 +72,7 @@ def test_cpl_resolves_each_footprint_once_for_both_transforms(
         tuple(float(row[field]) for field in ("Mid X", "Mid Y", "Rotation"))
         for row in read_cpl(fabrication)
     ] == list(expected)
-    assert [call.args[0].GetReference() for call in matcher.call_args_list] == [
-        "U1",
-        "U2",
-    ]
+    assert _matched(matcher) == ["U1", "U2"]
 
 
 def test_cpl_skipped_footprints_do_not_resolve_corrections(
@@ -70,34 +80,19 @@ def test_cpl_skipped_footprints_do_not_resolve_corrections(
 ) -> None:
     """DNP, missing parts, position exclusions and the LCSC filter skip matching."""
     fabrication = make_fabrication(modules, SimpleNamespace(), tmp_path)
-    fabrication.board.Footprints.return_value = [
-        make_footprint(f"U{index}", 0, 0, Point(10, 20)) for index in range(1, 7)
-    ]
-    parts = {
-        f"U{index}": {
-            "reference": f"U{index}",
-            "value": "Device",
-            "footprint": "Package:Device",
-            "exclude_from_pos": int(index == 4),
-            "lcsc": "" if index == 5 else "C123",
-        }
-        for index in (1, 2, 4, 5, 6)
-    }
-    fabrication.parent.store.get_part = parts.get
+    footprints = [make_footprint(f"U{index}") for index in range(1, 7)]
+    footprints[1].dnp = True
+    footprints[2].reference = ""  # the parts list has no row for it
+    footprints[3].attributes = 4  # excluded from the placement file
+    footprints[4].lcsc = ""
+    fabrication.parent.board.footprints = footprints
     fabrication.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}
-    monkeypatch.setattr(
-        modules.fabrication, "get_is_dnp", lambda fp: fp.GetReference() == "U2"
-    )
-    matcher = MagicMock(wraps=fabrication._correction_for_footprint)
-    monkeypatch.setattr(fabrication, "_correction_for_footprint", matcher)
+    matcher = _watch_matching(modules, monkeypatch)
 
     fabrication.generate_cpl(())
 
     assert [row["Designator"] for row in read_cpl(fabrication)] == ["U1", "U6"]
-    assert [call.args[0].GetReference() for call in matcher.call_args_list] == [
-        "U1",
-        "U6",
-    ]
+    assert _matched(matcher) == ["U1", "U6"]
 
 
 def test_cpl_resolves_new_rules_on_each_export(
@@ -105,8 +100,7 @@ def test_cpl_resolves_new_rules_on_each_export(
 ) -> None:
     """Reusing the exporter cannot retain a previous match or previous no-match."""
     fabrication = make_fabrication(modules, SimpleNamespace(), tmp_path)
-    matcher = MagicMock(wraps=fabrication._correction_for_footprint)
-    monkeypatch.setattr(fabrication, "_correction_for_footprint", matcher)
+    matcher = _watch_matching(modules, monkeypatch)
     snapshots = (
         (),
         (modules.data.Correction("Device", 90, (1, 2)),),
@@ -133,42 +127,34 @@ def test_cpl_resolves_new_rules_on_each_export(
 
 @pytest.mark.parametrize("existing_output", [False, True])
 @pytest.mark.parametrize(
-    "offset,x,origin,layer,angle",
+    "offset,x,origin,side,angle",
     [
-        ((sys.float_info.max, 0), 0, 0, 0, 0),
-        ((1e12, 0), 0, 0, 0, 0),
-        ((1e-6, 0), 2**31 - 1, 0, 0, 0),
-        ((-1e-6, 0), -(2**31), 0, 0, 0),
-        ((0, 0), 2**31 - 1, -1, 0, 0),
-        ((-1e-6, 0), 2**31 - 1, 0, 31, 180),
-        ((2000, 2000), 0, 0, 0, 45),
+        ((sys.float_info.max, 0), 0, 0, "top", 0),
+        ((1e12, 0), 0, 0, "top", 0),
+        ((1e-6, 0), 2**31 - 1, 0, "top", 0),
+        ((-1e-6, 0), -(2**31), 0, "top", 0),
+        ((0, 0), 2**31 - 1, -1, "top", 0),
+        ((-1e-6, 0), 2**31 - 1, 0, "bottom", 180),
+        ((2000, 2000), 0, 0, "top", 45),
     ],
 )
 def test_coordinate_overflow_preserves_complete_cpl(
     modules: SimpleNamespace,
     library: Any,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     existing_output: bool,
     offset: tuple[float, float],
     x: int,
     origin: int,
-    layer: int,
+    side: str,
     angle: int,
 ) -> None:
     """A late placement error cannot truncate old output or create a partial file."""
     library.save_correction_data("U2", 0, offset)
     fabrication = make_fabrication(modules, library, tmp_path)
-    fabrication.board.Footprints.return_value[1] = make_footprint(
-        "U2", layer, angle, Point(x, 0)
-    )
-    fabrication.board.GetDesignSettings.return_value.GetAuxOrigin = lambda: Point(
-        origin, 0
-    )
-    # KiCad's Python FromMM helper scales then converts to int; wxPoint's C++
-    # coordinates are signed 32-bit. The ordinary Point double does not enforce
-    # that range, so production must check before passing values to native code.
-    monkeypatch.setattr(modules.fabrication, "FromMM", lambda value: int(value * 1e6))
+    board = fabrication.parent.board
+    board.footprints[1] = make_footprint("U2", side, angle, (x, 0))
+    board.aux_origin_nm = (origin, 0)
     destination = Path(fabrication.get_cpl_csv_path())
     if existing_output:
         destination.write_bytes(b"previous complete CPL")
@@ -192,56 +178,17 @@ def test_cpl_accepts_coordinate_boundary_and_unused_large_offset(
 ) -> None:
     """Only final placements must fit, including after an origin-canceling offset."""
     library.save_correction_data("unmatched", 0, (sys.float_info.max, 0))
-    library.save_correction_data("U1", 0, (origin, -origin))
+    library.save_correction_data("U1", 0, (origin / 1e6, -origin / 1e6))
     fabrication = make_fabrication(modules, library, tmp_path)
-    fabrication.board.GetDesignSettings.return_value.GetAuxOrigin = lambda: Point(
-        origin, -origin
-    )
-    fabrication.board.Footprints.return_value = [
-        make_footprint("U1", 0, 0, Point(coordinate, coordinate))
-    ]
+    board = fabrication.parent.board
+    board.aux_origin_nm = (origin, -origin)
+    board.footprints = [make_footprint("U1", "top", 0, (coordinate, coordinate))]
 
     fabrication.generate_cpl()
 
     row = read_cpl(fabrication)[0]
-    assert float(row["Mid X"]) == coordinate
-    assert float(row["Mid Y"]) == -coordinate
-
-
-@pytest.mark.parametrize("layer", [0, 31])
-@pytest.mark.parametrize("selection", ["applied", "zero", "unmatched"])
-def test_public_correction_wrappers_preserve_top_bottom_angles(
-    modules: SimpleNamespace,
-    tmp_path: Path,
-    layer: int,
-    selection: str,
-) -> None:
-    """Independent wrapper calls retain top/bottom orientation and zero semantics."""
-    fabrication = make_fabrication(modules, SimpleNamespace(), tmp_path)
-    footprint = make_footprint("U1", layer, 30, Point(10, 20))
-    fabrication.corrections = (
-        modules.data.Correction(
-            "unused" if selection == "unmatched" else "Device",
-            0 if selection == "zero" else 90,
-            (0, 0) if selection == "zero" else (1, 2),
-        ),
-    )
-    position = Point(10, 20)
-
-    rotation = fabrication.fix_rotation(footprint)
-    corrected = fabrication.fix_position(footprint, position)
-
-    if selection == "applied":
-        assert rotation == (120 if layer == 0 else 240)
-        expected = (
-            (11.866025403784, 21.232050807569)
-            if layer == 0
-            else (9.866025403784, 17.767949192431)
-        )
-        assert (corrected.x, corrected.y) == pytest.approx(expected)
-    else:
-        assert rotation == (30 if layer == 0 else 150)
-        assert corrected is position
+    assert row["Mid X"] == f"{coordinate / 1e6:.6f}"
+    assert row["Mid Y"] == f"{-coordinate / 1e6:.6f}"
 
 
 @pytest.mark.parametrize(
@@ -272,7 +219,6 @@ def test_invalid_storage_preserves_output_before_board_work(
     seed_raw(library, [("Device", 90, 1, 2), row])
     before = raw_rows(library)
     fabrication = make_fabrication(modules, fresh_library(library), tmp_path)
-    fabrication.corrections = (modules.data.Correction("Device", 90, (1, 2)),)
     destination = Path(fabrication.get_cpl_csv_path())
     if existing_output:
         destination.write_bytes(b"previous CPL\r\nuntouched\x00")
@@ -284,8 +230,7 @@ def test_invalid_storage_preserves_output_before_board_work(
     assert field not in str(error.value)
     assert library.correctionsdb_file in str(error.value)
     assert raw_rows(library) == before
-    fabrication.board.GetDesignSettings.assert_not_called()
-    fabrication.board.Footprints.assert_not_called()
+    assert fabrication.parent.reads == 0
     if existing_output:
         assert destination.read_bytes() == b"previous CPL\r\nuntouched\x00"
     else:
@@ -315,7 +260,7 @@ def test_storage_failure_preserves_existing_cpl(
         fabrication.generate_cpl()
 
     assert destination.read_bytes() == b"saved CPL"
-    fabrication.board.GetDesignSettings.assert_not_called()
+    assert fabrication.parent.reads == 0
     if failure == "missing":
         assert not database.exists()
 
@@ -352,7 +297,7 @@ def test_repaired_database_reopens_and_generates_correct_top_bottom_cpl(
     rows = read_cpl(fabrication)
     assert [row["Designator"] for row in rows] == ["U1", "U2"]
     assert [row["Layer"] for row in rows] == ["top", "bottom"]
-    assert [row["Package"] for row in rows] == ["Package:Device"] * 2
+    assert [row["Package"] for row in rows] == ["Device"] * 2
     assert [row["Val"] for row in rows] == ["Device"] * 2
     assert [float(row["Rotation"]) for row in rows] == [90, 180]
     assert [float(row["Mid X"]) for row in rows] == pytest.approx([10, 27])
@@ -417,7 +362,7 @@ def test_supplied_snapshot_requires_immutable_corrections_before_output(
         fabrication.generate_cpl(corrections=supplied)
 
     assert destination.read_bytes() == b"previous"
-    fabrication.board.GetDesignSettings.assert_not_called()
+    assert fabrication.parent.reads == 0
 
 
 def test_explicit_empty_snapshot_does_not_fall_back_to_storage(
@@ -427,7 +372,6 @@ def test_explicit_empty_snapshot_does_not_fall_back_to_storage(
     snapshot = library.read_correction_data().corrections
     seed_raw(library, [("Device", "47u", 0, 0)])
     fabrication = make_fabrication(modules, library, tmp_path)
-    fabrication.corrections = (modules.data.Correction("Device", 90, (0, 0)),)
 
     fabrication.generate_cpl(corrections=snapshot)
 
@@ -435,7 +379,6 @@ def test_explicit_empty_snapshot_does_not_fall_back_to_storage(
     assert [float(row["Rotation"]) for row in rows] == [0, 90]
     assert [float(row["Mid X"]) for row in rows] == [9, 29]
     assert [float(row["Mid Y"]) for row in rows] == [-18, -38]
-    assert fabrication.corrections == ()
 
 
 @pytest.mark.parametrize("correction", [2**53 + 1, -(2**53 + 1), 2**63 - 1, -(2**63)])
@@ -450,9 +393,9 @@ def test_cpl_preserves_exact_large_correction_with_native_float_angle(
     """Whole-degree corrections retain their modulo when KiCad returns a float."""
     library.save_correction_data("Device", correction, (0, 0))
     fabrication = make_fabrication(modules, fresh_library(library), tmp_path)
-    fabrication.board.Footprints.return_value = [
-        make_footprint("U1", 0, orientation, Point(10, 20)),
-        make_footprint("U2", 31, orientation, Point(30, 40)),
+    fabrication.parent.board.footprints = [
+        make_footprint("U1", "top", orientation, mm(10, 20)),
+        make_footprint("U2", "bottom", orientation, mm(30, 40)),
     ]
 
     fabrication.generate_cpl()

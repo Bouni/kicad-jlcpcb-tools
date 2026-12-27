@@ -8,7 +8,7 @@ import csv
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
@@ -23,21 +23,10 @@ BomFactory = Callable[..., Any]
 
 @pytest.fixture
 def bom_factory(modules: SimpleNamespace, tmp_path: Path) -> BomFactory:
-    """Construct the real exporter with one catalog group and explicit board refs."""
+    """Construct the real exporter over one group, as the store returns it."""
 
-    def make(
-        refs: list[str],
-        board_refs: Optional[list[str]] = None,  # noqa: UP045
-        **fields: str,
-    ) -> Any:
-        footprints = [
-            SimpleNamespace(GetReference=lambda ref=ref: ref)
-            for ref in (refs if board_refs is None else board_refs)
-        ]
-        board = SimpleNamespace(
-            Footprints=lambda: footprints,
-            GetFileName=lambda: str(tmp_path / "board.kicad_pcb"),
-        )
+    def make(refs: list[str], **fields: str) -> Any:
+        board = SimpleNamespace(GetFileName=lambda: str(tmp_path / "board.kicad_pcb"))
         group = {
             "refs": ",".join(refs),
             "value": "WS2812B",
@@ -47,7 +36,10 @@ def bom_factory(modules: SimpleNamespace, tmp_path: Path) -> BomFactory:
         }
         parent = SimpleNamespace(
             settings={"gerber": {"lcsc_bom_cpl": True}},
-            store=SimpleNamespace(read_bom_parts=lambda: [group]),
+            store=SimpleNamespace(
+                read_all=lambda: [],
+                read_bom_parts=lambda _parts: [group] if refs else [],
+            ),
         )
         return modules.fabrication.Fabrication(parent, board)
 
@@ -64,22 +56,18 @@ def _read_bom_rows(fab: Any) -> list[list[str]]:
 
 
 @pytest.mark.parametrize(
-    "refs,board_refs,expected",
+    "refs,expected",
     [
-        ([], None, []),
-        (["R1", "R2"], None, [["100k", "R1,R2", "R0402", "C25741", "2"]]),
-        (["R1", "GONE"], ["R1"], [["100k", "R1", "R0402", "C25741", "1"]]),
+        ([], []),
+        (["R1", "R2"], [["100k", "R1,R2", "R0402", "C25741", "2"]]),
     ],
-    ids=("empty", "single-row", "deleted-reference"),
+    ids=("empty", "single-row"),
 )
-def test_generate_bom_keeps_only_current_board_references(
-    bom_factory: BomFactory,
-    refs: list[str],
-    board_refs: Optional[list[str]],  # noqa: UP045
-    expected: list[list[str]],
+def test_generate_bom_writes_one_row_for_a_small_group(
+    bom_factory: BomFactory, refs: list[str], expected: list[list[str]]
 ) -> None:
-    """Empty groups emit nothing; small groups omit footprints deleted from KiCad."""
-    fab = bom_factory(refs, board_refs, value="100k", footprint="R0402")
+    """No parts give only the header."""
+    fab = bom_factory(refs, value="100k", footprint="R0402")
     assert _read_bom_rows(fab) == expected
 
 
@@ -149,7 +137,7 @@ def test_bom_read_failure_preserves_previous_output(
     destination = Path(fab.get_bom_csv_path())
     previous = destination.read_bytes()
 
-    def fail_read() -> list[dict[str, str]]:
+    def fail_read(_parts: Any) -> list[dict[str, str]]:
         raise OSError("catalog read failed")
 
     monkeypatch.setattr(fab.parent.store, "read_bom_parts", fail_read)

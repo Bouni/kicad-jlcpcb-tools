@@ -483,8 +483,8 @@ def package_origin(placement: Placement) -> tuple[float, float]:
     what the placement preview checks.  The frame is the one the pad hash uses:
     millimetres, KiCad's Y down, a bottom-side footprint's pads already mirrored
     back into its own frame (``geometry.mirror_y``), so a caller placing a
-    bottom-side part mirrors the point back, as ``Fabrication.reposition``
-    mirrors a correction's offset.
+    bottom-side part mirrors the point back, as ``placements`` mirrors a
+    correction's offset.
     """
     x, y = -placement.offset_x, -placement.offset_y
     return rotate(x, y, -placement.rotation_deg)

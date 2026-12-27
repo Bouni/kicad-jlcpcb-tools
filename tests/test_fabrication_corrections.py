@@ -3,14 +3,13 @@
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
 from tests.fabrication_test_support import (
-    Point,
     make_fabrication,
     make_footprint,
+    mm,
     read_cpl,
 )
 from tests.test_mainwindow_correction_recovery import (
@@ -151,22 +150,11 @@ def test_parts_table_reports_the_correction_used_by_cpl(
     """Persisted overlap rules produce matching display, rotation and position."""
     runtime.library.apply_corrections(records)
     fabrication = make_fabrication(runtime.modules, runtime.library, tmp_path)
-    fp = make_footprint(reference, 0, 0, Point(10, 20))
-    fp.GetValue = lambda: value
-    fp.GetFPID = lambda: SimpleNamespace(GetLibItemName=lambda: footprint)
-    fabrication.board.Footprints.return_value = [fp]
-    part = {
-        "reference": reference,
-        "value": value,
-        "footprint": footprint,
-        "exclude_from_bom": 0,
-        "exclude_from_pos": 0,
-        "lcsc": "",
-    }
-    fabrication.parent.store.get_part = lambda _reference: part
+    placed = make_footprint(reference, "top", 0, mm(10, 20))
+    placed.value, placed.footprint, placed.lcsc = value, footprint, ""
+    fabrication.parent.board.footprints = [placed]
     window = _population_window(runtime)
-    window.store.read_all.return_value = [part]
-    window.pcbnew = SimpleNamespace(GetBoard=lambda: fabrication.board)
+    window.store.read_all.return_value = fabrication.parent.store.read_all()
 
     window.populate_footprint_list()
     fabrication.generate_cpl()
@@ -270,24 +258,14 @@ def test_part_rules_share_the_display_and_cpl_policy(
     for key, degrees, part_offset in part_rules:
         runtime.library.insert_lcsc_correction_data(key, degrees, part_offset)
     fabrication = make_fabrication(runtime.modules, runtime.library, tmp_path)
-    fp = make_footprint("U1", 0, 0, Point(10, 20))
-    fp.GetFPID = lambda: SimpleNamespace(GetLibItemName=lambda: "SOT-23-3")
-    fabrication.board.Footprints.return_value = [fp]
-    part = {
-        "reference": "U1",
-        "value": "Device",
-        "footprint": "SOT-23-3",
-        "exclude_from_bom": 0,
-        "exclude_from_pos": 0,
-        "lcsc": lcsc,
-    }
-    fabrication.parent.store.get_part = lambda _reference: part
+    placed = make_footprint("U1", "top", 0, mm(10, 20))
+    placed.footprint, placed.lcsc = "SOT-23-3", lcsc
+    fabrication.parent.board.footprints = [placed]
     window = _population_window(runtime)
     # The parts list looks up stock and type for an assigned number; there is
     # no parts database here, and that lookup is not what is under test.
     window.library.get_part_details = lambda _lcsc: {}
-    window.store.read_all.return_value = [part]
-    window.pcbnew = SimpleNamespace(GetBoard=lambda: fabrication.board)
+    window.store.read_all.return_value = fabrication.parent.store.read_all()
 
     window.populate_footprint_list()
     fabrication.generate_cpl()
@@ -304,51 +282,25 @@ def test_part_rules_share_the_display_and_cpl_policy(
     assert float(row["Mid Y"]) == pytest.approx(-18 - offset[1])
 
 
-def test_cpl_resolves_the_supplied_mapping_without_rereading_fields(
+def test_cpl_matches_the_part_number_the_bom_gives(
     runtime: SimpleNamespace, tmp_path: Path
 ) -> None:
     """CPL and BOM must use the same normalized assembly mapping.
 
-    The board-backed store resolves configured supplier field names. Fabrication
-    consumes that result so its correction lookup follows the same assignment
-    as BOM grouping, rather than resolving raw footprint fields independently.
+    The store resolves which of a footprint's supplier fields holds its part.
+    Fabrication consumes that result so its correction lookup follows the same
+    assignment as BOM grouping, rather than reading a field independently.
     """
     runtime.library.insert_lcsc_correction_data("C111", 180, (0, 0))
     runtime.library.insert_lcsc_correction_data("C222", 90, (0, 0))
     fabrication = make_fabrication(runtime.modules, runtime.library, tmp_path)
-    fp = make_footprint("U1", 0, 0, Point(10, 20))
-    fp.GetFields = MagicMock(
-        return_value=[SimpleNamespace(GetName=lambda: "LCSC", GetText=lambda: "C111")]
-    )
-    fp.GetProperties = MagicMock(return_value={"LCSC": "C111"})
-    fabrication.board.Footprints.return_value = [fp]
-    part = {
-        "reference": "U1",
-        "value": "Device",
-        "footprint": "Package:Device",
-        "exclude_from_pos": 0,
-        "lcsc": "C222",
-    }
-    fabrication.parent.store.get_part = lambda _reference: part
+    footprint = make_footprint("U1")
+    footprint.fields = {"MPN": "C111", "JLCPCB Part #": " c222 "}
+    fabrication.parent.board.footprints = [footprint]
 
     fabrication.generate_cpl()
 
     (row,) = read_cpl(fabrication)
     assert float(row["Rotation"]) == 90
-    fp.GetFields.assert_not_called()
-    fp.GetProperties.assert_not_called()
-
-
-def test_public_wrappers_take_the_part_number(
-    runtime: SimpleNamespace, tmp_path: Path
-) -> None:
-    """fix_rotation and fix_position resolve the part only when given its number."""
-    runtime.library.insert_lcsc_correction_data("C12345", 90, (1, 0))
-    fabrication = make_fabrication(runtime.modules, runtime.library, tmp_path)
-    fabrication.corrections = runtime.library.get_all_correction_data()
-    fp = make_footprint("U1", 0, 0, Point(10, 20))
-
-    assert fabrication.fix_rotation(fp, "C12345") == 90
-    assert fabrication.fix_rotation(fp) == 0
-    assert fabrication.fix_position(fp, Point(10, 20), "C12345") == Point(11, 20)
-    assert fabrication.fix_position(fp, Point(10, 20)) == Point(10, 20)
+    (group,) = fabrication.prepare_bom()
+    assert group.lcsc == "C222"

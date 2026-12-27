@@ -2,21 +2,17 @@
 
 import importlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from tests.fabrication_test_support import (
-    Point,
-    library as fabrication_library,
-    make_fabrication,
+    make_exporter,
     make_footprint,
     modules as fabrication_modules,
 )
 from tools.jlcfootprint import validate_board as validator
 
 modules = fabrication_modules
-library = fabrication_library
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "jlcfootprint" / "easyeda"
@@ -81,15 +77,18 @@ def test_sot23_at_every_placement_emits_the_same_correction(tmp_path):
 @pytest.mark.parametrize("bottom", [False, True], ids=["top", "bottom"])
 @pytest.mark.parametrize("placed", [0, 45, 90, 180, 270])
 def test_expected_cpl_rotation_matches_upstream(
-    modules, library, tmp_path, placed, bottom, correction
+    modules, tmp_path, placed, bottom, correction
 ):
     """The gate's CPL angle is the one Fabrication writes: a bottom part mirrored as 180 minus the angle, the correction added after."""
-    fabrication = make_fabrication(modules, library, tmp_path)
-    footprint = make_footprint("U1", 31 if bottom else 0, placed, Point(0, 0))
-    match = SimpleNamespace(correction=SimpleNamespace(rotation=correction))
-    assert validator.expected_cpl_rotation(
-        placed, bottom, correction
-    ) == fabrication._rotation_for_match(footprint, match)
+    side = "bottom" if bottom else "top"
+    fabrication = make_exporter(modules, tmp_path, make_footprint("U1", side, placed))
+    (row,) = fabrication.prepare_cpl(
+        (modules.data.Correction("U1", correction, (0, 0)),)
+    )
+    assert row[5:] == (
+        validator.expected_cpl_rotation(placed, bottom, correction),
+        side,
+    )
 
 
 def test_missing_fixture_and_blank_truth(tmp_path):

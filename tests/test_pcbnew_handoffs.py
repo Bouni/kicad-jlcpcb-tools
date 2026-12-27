@@ -59,7 +59,6 @@ _HOLDERS = {
     # PR 4: fabrication.
     "copper_zones.py",
     "fabrication.py",
-    "footprint_helpers.py",
     # Impedance slice 4: what impedance takes from the window.
     "impedance/integration.py",
     # PR 5: DRC, saving, selection, schematic and project lookups.

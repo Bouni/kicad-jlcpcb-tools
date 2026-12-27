@@ -13,13 +13,13 @@ from zipfile import ZipFile
 
 import pytest
 
-from .fabrication_test_support import Point, modules
+from .fabrication_test_support import modules
 from .test_impedance_controls import harness
 from .test_impedance_generation_recovery import _choices
 from .test_impedance_output_variant import _approve, _variant_controls
 from .test_mainwindow_impedance_flow import _reports, _window, runtime
 from .variant_data_support import session_module
-from .variant_native_support import Snapshot, State, backend_api
+from .variant_native_support import PACKAGE, backend_api
 
 __all__ = ["harness", "modules", "runtime"]
 
@@ -33,26 +33,23 @@ def _generation(
 ) -> SimpleNamespace:
     """Compose real controls, variant session, exporter, archive and publication."""
     controls, state = _variant_controls(harness, monkeypatch)
-    state.assembly = Snapshot((), ("", "A", "B"))
-    state.origin = Point(0, 0)
-    state.live.Footprints = lambda: ()
-    state.live.GetDesignSettings = lambda: SimpleNamespace(
-        GetAuxOrigin=lambda: state.origin
+    fake = importlib.import_module(f"{PACKAGE}.kicad_backend.fake")
+    state.fake = fake
+    state.backend = fake.FakeBackend(
+        variants=[backend_api.VariantDefinition(name, name) for name in ("A", "B")]
     )
     cache = SimpleNamespace(
+        board_id="board-one",
         get_output_variant=lambda: variant_name,
         ensure_current_board=lambda: None,
         set_output_variant=MagicMock(),
     )
-    plugin = SimpleNamespace(lock=backend_api.BoardLock(), check_board=lambda: None)
-
-    class Session(session_module.VariantSession):
-        """A session whose board reads as the generation's assembly."""
-
-        def read(self) -> Any:
-            return state.assembly
-
-    state.session = Session(plugin, cache)
+    plugin = SimpleNamespace(
+        lock=backend_api.BoardLock(),
+        check_board=lambda: None,
+        read_board=lambda: state.backend.snapshot(),
+    )
+    state.session = session_module.VariantSession(plugin, cache)
     harness.parent._variant_controller.session = state.session
     harness.modal_result = harness.wx.ID_OK
     harness.modal_action = lambda dialog: _approve(harness, dialog)
@@ -314,10 +311,10 @@ def test_late_omission_rebuild_reverification_and_publication_fail_closed(
                 MagicMock(side_effect=RuntimeError("native PCB unavailable")),
             )
         elif failure == "geometry":
-            generation.state.origin = Point(5, 10)
+            generation.state.backend.aux_origin_nm = (5, 10)
         elif failure == "assembly":
-            generation.state.assembly = Snapshot(
-                tuple(State("new", "R2", name) for name in ("", "A", "B"))
+            generation.state.backend.components = (
+                generation.state.fake.component("R2"),
             )
 
     generation.after_archive = after_archive

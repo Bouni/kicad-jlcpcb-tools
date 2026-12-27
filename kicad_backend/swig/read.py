@@ -121,6 +121,17 @@ def _xy(point: Any) -> tuple[int, int]:
     return int(point.x), int(point.y)
 
 
+def _box(item: Any) -> tuple[int, int, int, int]:
+    """Return the left, top, right and bottom of the box KiCad draws around an item."""
+    box = item.GetBoundingBox()
+    return (
+        int(box.GetLeft()),
+        int(box.GetTop()),
+        int(box.GetRight()),
+        int(box.GetBottom()),
+    )
+
+
 def _pad(pad: Any, side_copper: Optional[int]) -> PadRecord:  # noqa: UP045
     """Read one pad as KiCad has it on the board.
 
@@ -145,6 +156,7 @@ def _pad(pad: Any, side_copper: Optional[int]) -> PadRecord:  # noqa: UP045
         _pad_shape(int(shape)),
         str(pad.GetPinFunction()),
         bool(pad.IsOnCopperLayer()),
+        _box(pad),
     )
 
 
@@ -194,18 +206,7 @@ def _courtyard(
         item = base.Cast()
         if str(item.GetClass()) != shape_class:
             continue
-        box = item.GetBoundingBox()
-        shapes.append(
-            CourtyardShape(
-                (
-                    int(box.GetLeft()),
-                    int(box.GetTop()),
-                    int(box.GetRight()),
-                    int(box.GetBottom()),
-                ),
-                int(item.GetWidth()),
-            )
-        )
+        shapes.append(CourtyardShape(_box(item), int(item.GetWidth())))
     return tuple(shapes)
 
 
@@ -311,4 +312,10 @@ def read_snapshot(board: Any, dialect: Dialect) -> BoardSnapshot:
         _component(footprint, dialect, layers, named)
         for footprint in board.GetFootprints()
     )
-    return BoardSnapshot(_info(board, bool(named)), definitions, components, current)
+    return BoardSnapshot(
+        _info(board, bool(named)),
+        definitions,
+        components,
+        _xy(board.GetDesignSettings().GetAuxOrigin()),
+        current,
+    )

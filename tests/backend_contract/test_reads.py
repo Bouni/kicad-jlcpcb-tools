@@ -34,6 +34,43 @@ def test_a_snapshot_names_its_board(board: MakeBoard) -> None:
     assert backend.info() == info
 
 
+def test_a_snapshot_gives_the_drill_and_place_origin(board: MakeBoard) -> None:
+    """Each read takes it from the board, where the user can move it."""
+    made = board([Part("R1")])
+    assert made.backend.snapshot().aux_origin_nm == (0, 0)
+    made.set_aux_origin(12_345_678, -9_000_001)
+    assert made.backend.snapshot().aux_origin_nm == (12_345_678, -9_000_001)
+
+
+def test_a_turned_pads_box_is_upright_on_the_board(board: MakeBoard) -> None:
+    """The box around a pad's copper, whose sides stay along the board's axes.
+
+    A 1 x 0.5 mm pad turned 90 degrees stands in a 0.5 x 1 mm box; turned 30
+    degrees, its corners reach (cos 30 + sin 30 / 2) / 2 mm to each side.
+    KiCad works a turned box's corners out to within a few nanometres.
+    """
+    pads = (
+        PadSpec("1", at=(1.0, 0.0), size=(1.0, 0.5)),
+        PadSpec("2", "pth", at=(0.0, 0.5), size=(1.0, 0.5), angle=-60.0),
+    )
+    part = Part("J1", pads=pads, at=(10.0, 20.0), angle=90.0)
+    (connector,) = board([part]).backend.snapshot().components
+    quarter, turned = (pad.bbox_nm for pad in connector.pads)
+
+    assert quarter == (9_750_000, 18_500_000, 10_250_000, 19_500_000)
+    half_x = (0.8660254 + 0.25) / 2 * 1_000_000
+    half_y = (0.5 + 0.4330127) / 2 * 1_000_000
+    assert turned == pytest.approx(
+        (
+            10_500_000 - half_x,
+            20_000_000 - half_y,
+            10_500_000 + half_x,
+            20_000_000 + half_y,
+        ),
+        abs=20,
+    )
+
+
 class _NoLongerMine(Exception):
     """What a caller's guard raises once it may not read the board any more."""
 

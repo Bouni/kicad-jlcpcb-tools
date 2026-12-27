@@ -6,20 +6,17 @@ import csv
 from dataclasses import dataclass
 from importlib import import_module
 import logging
-import math
 import os
 from pathlib import Path
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 import unicodedata
 
 from pcbnew import (  # pylint: disable=import-error
     DRILL_MARKS_NO_DRILL_SHAPE,
     EXCELLON_WRITER,
-    PAD_ATTRIB_NPTH,
     PLOT_CONTROLLER,
     PLOT_FORMAT_GERBER,
     ZONE_FILLER,
@@ -32,20 +29,24 @@ from pcbnew import (  # pylint: disable=import-error
     F_Mask,
     F_Paste,
     F_SilkS,
-    FromMM,
     IsCopperLayer,
     Refresh,
-    ToMM,
-    wxPoint,
 )
 
-from .board_parts import ASSEMBLY_FACTS, require_matching_copies
+from .board_parts import (
+    ASSEMBLY_FACTS,
+    is_in_bom,
+    is_listed,
+    library_item_name,
+    part_facts,
+    require_matching_copies,
+    require_single_references,
+)
 from .bom_csv import BomGroup, plan_bom
 from .copper_zones import EmptyCopperZone, collect_empty_copper_zones
 from .correction_data import (
     AnyCorrection,
     Correction,
-    CorrectionMatch,
     LcscCorrection,
     match_correction,
     resolve_shared_corrections,
@@ -56,11 +57,11 @@ from .fabrication_archive import (
     build_archive,
     collect_gerber_entries,
 )
-from .footprint_helpers import get_is_dnp
 from .lcsc import is_lcsc_part, normalize_lcsc
+from .placements import cpl_row, placement_facts
 
 if TYPE_CHECKING:
-    from .kicad_backend import BoardView
+    from .kicad_backend import BoardSnapshot, BoardView
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,7 @@ class _Generation:
 
     directory: TemporaryDirectory
     output: OutputAssemblySnapshot
-    validate_source: Callable[[], None]
+    validate_source: Callable[[], "BoardSnapshot"]
     board_view: Callable[[str], "BoardView"]
     geometry: tuple[Any, ...]
     original_gerberdir: str
@@ -97,18 +98,6 @@ def _variant_filename_label(name: str) -> str:
     return re.sub(
         r'[<>:"/\\|?*\x00-\x1f]+', "-", unicodedata.normalize("NFC", name)
     ).strip(" .-")
-
-
-def _checked_position(x: float, y: float) -> Any:
-    """Reject overflow before wxPoint converts doubles to signed 32-bit integers."""
-    if any(not -(2**31) <= int(value) <= 2**31 - 1 for value in (x, y)):
-        raise ValueError("position exceeds KiCad's signed 32-bit coordinate range")
-    return wxPoint(x, y)
-
-
-def _is_soldered_pad(pad: Any) -> bool:
-    """Return True for soldered copper: not an NPTH hole, not a paste-only pad."""
-    return pad.GetAttribute() != PAD_ATTRIB_NPTH and pad.IsOnCopperLayer()
 
 
 def _single_line(text: Any) -> str:
@@ -123,7 +112,6 @@ class Fabrication:
         self.parent = parent
         self.logger = logging.getLogger(__name__)
         self.board = board
-        self.corrections: tuple[AnyCorrection, ...] = ()
         self.variant_name = ""
         self._generation: Optional[_Generation] = None  # noqa: UP045
         self._ordinary_generation: Optional[_OrdinaryGeneration] = None  # noqa: UP045
@@ -147,12 +135,6 @@ class Fabrication:
             operation = getattr(self, "_ordinary_generation", None)
         return operation.output if operation is not None else None
 
-    def _validate_ordinary_board(self) -> None:
-        """Ask the owning window to reject replaced or unavailable editor boards."""
-        get_board = getattr(self.parent, "_legacy_board", None)
-        if callable(get_board):
-            get_board()
-
     @staticmethod
     def _ordinary_mapping(
         parts: Iterable[dict[str, Any]],
@@ -160,6 +142,11 @@ class Fabrication:
         """Compare assembly decisions without supplier cache or table sort state."""
         keys = ("reference", *ASSEMBLY_FACTS)
         return tuple(sorted(tuple(part[key] for key in keys) for part in parts))
+
+    def _read_parts(self) -> tuple["BoardSnapshot", list[dict[str, Any]]]:
+        """Read the board once, through the window, with its parts list's rows."""
+        board = self.parent._read_board()
+        return board, self.parent.store.rows(board)
 
     def begin_ordinary_generation(
         self, corrections: tuple[AnyCorrection, ...]
@@ -169,12 +156,10 @@ class Fabrication:
             raise RuntimeError("A fabrication generation is already in progress")
         self._require_output_snapshot()
         self._check_corrections(corrections)
-        self._validate_ordinary_board()
-        filename = self.board.GetFileName()
-        parts = tuple(dict(part) for part in self.parent.store.read_all())
+        board, parts = self._read_parts()
         require_matching_copies(parts)
         source = self._ordinary_mapping(parts)
-        geometry = self._physical_geometry_snapshot()
+        facts = placement_facts(board)
 
         def validate_source() -> None:
             """Reject changed board mappings or physical placement before output.
@@ -182,20 +167,19 @@ class Fabrication:
             The mapping leaves out what only the copy check compares, such as
             a footprint's library, so the fresh read is checked for copies too.
             """
-            self._validate_ordinary_board()
-            fresh = self.parent.store.read_all()
-            require_matching_copies(fresh)
+            fresh, fresh_parts = self._read_parts()
+            require_matching_copies(fresh_parts)
             if (
-                self.board.GetFileName() != filename
-                or self._ordinary_mapping(fresh) != source
-                or self._physical_geometry_snapshot() != geometry
+                fresh.info.file_name != board.info.file_name
+                or self._ordinary_mapping(fresh_parts) != source
+                or placement_facts(fresh) != facts
             ):
                 raise RuntimeError(
                     "Board assembly data or placement changed during generation; generate again"
                 )
 
         output = OutputAssemblySnapshot(
-            self.prepare_bom(parts), self.prepare_cpl(corrections, parts)
+            self._bom_groups(parts), self._cpl_rows(board, corrections)
         )
         validate_source()
         self._ordinary_generation = _OrdinaryGeneration(output, validate_source)
@@ -267,44 +251,28 @@ class Fabrication:
                 "Named-variant output requires a new generation snapshot"
             )
 
-    def _physical_geometry_snapshot(self) -> tuple[Any, ...]:
-        """Detect origin, pad-center, placement or component changes before publishing."""
-        origin = self.board.GetDesignSettings().GetAuxOrigin()
-        rows = []
-        for fp in sorted(self.board.Footprints(), key=lambda item: item.GetReference()):
-            center = self.get_position(fp)
-            rows.append(
-                (
-                    str(fp.GetReference()),
-                    str(fp.GetFPID().GetLibItemName()),
-                    fp.GetLayer(),
-                    self._rotation_for_match(fp, None),
-                    center.x,
-                    center.y,
-                )
-            )
-        return (origin.x, origin.y, tuple(rows))
-
     def begin_generation(
         self,
         assembly_snapshot: Any,
         variant_name: str,
         corrections: tuple[AnyCorrection, ...],
-        validate_source: Callable[[], None],
+        validate_source: Callable[[], "BoardSnapshot"],
         board_view: Callable[[str], "BoardView"],
     ) -> OutputAssemblySnapshot:
         """Freeze native assembly rows and allocate isolated output staging.
 
-        The caller owns the native snapshot and its validation callback, and
-        gives the backend's ``board_view`` to plot the variant from. Matrix
-        selection and cache contents are deliberately absent from this API.
+        The caller owns the assembly snapshot. Its ``validate_source`` reads
+        the board again and returns it, or raises once the board no longer
+        matches that snapshot. ``board_view`` is the backend's, to plot the
+        variant from. Matrix selection and cache contents are deliberately
+        absent from this API.
         """
         if self.output_snapshot is not None:
             raise RuntimeError("A fabrication generation is already in progress")
         if variant_name not in {variant.name for variant in assembly_snapshot.variants}:
             raise ValueError(f"Output variant is unavailable: {variant_name!r}")
         self._check_corrections(corrections)
-        validate_source()
+        board = validate_source()
         for prefix, extension in (("GERBER", "zip"), ("CPL", "csv"), ("BOM", "csv")):
             self._artifact_name(prefix, extension, variant_name)
         if variant_name:
@@ -326,8 +294,6 @@ class Fabrication:
         shared_corrections = resolve_shared_corrections(
             assembly_snapshot, corrections, variant_name
         )
-        footprints = {str(fp.GetReference()): fp for fp in self.board.Footprints()}
-        origin = self.board.GetDesignSettings().GetAuxOrigin()
         include_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
         )
@@ -344,32 +310,29 @@ class Fabrication:
                 raise ValueError(
                     f"Default component is unavailable for shared corrections: {part.reference}"
                 )
-            fp = footprints.get(part.reference)
-            if fp is None:
-                raise RuntimeError(
-                    f"Component {part.reference} disappeared during generation"
-                )
             if not part.pop or (not include_without_lcsc and not part.lcsc):
                 continue
-            package = str(fp.GetFPID().GetLibItemName())
+            component = board.get(part.component_id)
+            package = library_item_name(component.footprint_lib_id)
             if part.bom:
                 groups.setdefault((part.value, package, part.lcsc), []).append(
                     part.reference
                 )
             if part.pos:
                 placements.append(
-                    self._cpl_row(
-                        fp,
-                        origin,
+                    cpl_row(
+                        component,
+                        board.aux_origin_nm,
                         shared_corrections[part.component_id],
                         (part.reference, part.value, package),
                     )
                 )
+        require_single_references(name for refs in groups.values() for name in refs)
         bom = tuple(
             BomGroup(value, tuple(refs), package, lcsc)
             for (value, package, lcsc), refs in sorted(groups.items())
         )
-        geometry = self._physical_geometry_snapshot()
+        geometry = placement_facts(board)
         validate_source()
         directory = TemporaryDirectory(prefix=".jlcpcb-generation-", dir=self.outputdir)
         gerberdir = str(Path(directory.name) / "gerber")
@@ -384,7 +347,6 @@ class Fabrication:
         )
         self.gerberdir = gerberdir
         self.variant_name = variant_name
-        self.corrections = corrections
         self.logger.info(
             "Preparing fabrication for variant %r", variant_name or "Default"
         )
@@ -397,8 +359,7 @@ class Fabrication:
             ordinary.validate_source()
         operation = getattr(self, "_generation", None)
         if operation is not None:
-            operation.validate_source()
-            if self._physical_geometry_snapshot() != operation.geometry:
+            if placement_facts(operation.validate_source()) != operation.geometry:
                 raise RuntimeError(
                     "Board placement or auxiliary origin changed during generation; generate again"
                 )
@@ -514,114 +475,6 @@ class Fabrication:
             else:
                 findings.append(region)
         return findings
-
-    def _correction_for_footprint(
-        self, footprint: Any, lcsc: str = ""
-    ) -> Optional[CorrectionMatch]:  # noqa: UP045
-        """Select the same part, reference, value or package rule as the parts table.
-
-        The supplied part number belongs to the same board-derived mapping as
-        the BOM, including when a complete export has frozen that mapping.
-        """
-        return match_correction(
-            self.corrections,
-            str(footprint.GetReference()),
-            str(footprint.GetValue()),
-            str(footprint.GetFPID().GetLibItemName()),
-            lcsc,
-        )
-
-    def fix_rotation(self, footprint: Any, lcsc: str = "") -> float:
-        """Fix the rotation of footprints in order to be correct for JLCPCB."""
-        return self._rotation_for_match(
-            footprint, self._correction_for_footprint(footprint, lcsc)
-        )
-
-    def _rotation_for_match(
-        self,
-        footprint: Any,
-        match: Optional[CorrectionMatch],  # noqa: UP045
-    ) -> float:
-        """Apply the already selected rule, including an explicit no-match result."""
-        rotation = footprint.GetOrientation().AsDegrees()
-        if footprint.GetLayer() != 0:
-            # bottom angles need to be mirrored on Y-axis
-            rotation = (180 - rotation) % 360
-        if match is not None:
-            return self.rotate(footprint, rotation, match.correction.rotation)
-        return rotation
-
-    def rotate(self, footprint: Any, rotation: float, correction: int) -> float:
-        """Calculate the actual correction."""
-        # Keep exact whole degrees before adding KiCad's floating point angle.
-        rotation = (rotation + correction % 360) % 360
-        self.logger.info(
-            "Fixed rotation of %s (%s / %s) on %s Layer by %d degrees",
-            footprint.GetReference(),
-            footprint.GetValue(),
-            footprint.GetFPID().GetLibItemName(),
-            "Top" if footprint.GetLayer() == 0 else "Bottom",
-            correction,
-        )
-        return rotation
-
-    def reposition(
-        self, footprint: Any, position: Any, offset: tuple[float, float]
-    ) -> Any:
-        """Adjust the position of the footprint, returning the new position as a wxPoint."""
-        if offset[0] != 0 or offset[1] != 0:
-            rotation = math.radians(self._rotation_for_match(footprint, None))
-            x, y = map(FromMM, offset)
-            cosine, sine = math.cos(rotation), math.sin(rotation)
-            offset_x = x * cosine + y * sine
-            offset_y = -x * sine + y * cosine
-            if footprint.GetLayer() != 0:
-                # mirrored coordinate system needs to be taken into account on the bottom
-                offset_x = -offset_x
-            self.logger.info(
-                "Fixed position of %s (%s / %s) on %s Layer by %f/%f",
-                footprint.GetReference(),
-                footprint.GetValue(),
-                footprint.GetFPID().GetLibItemName(),
-                "Top" if footprint.GetLayer() == 0 else "Bottom",
-                offset[0],
-                offset[1],
-            )
-            return _checked_position(position.x + offset_x, position.y + offset_y)
-        return position
-
-    def fix_position(self, footprint: Any, position: Any, lcsc: str = "") -> Any:
-        """Apply the offset from the same selected rule used for rotation."""
-        return self._position_for_match(
-            footprint, position, self._correction_for_footprint(footprint, lcsc)
-        )
-
-    def _position_for_match(
-        self,
-        footprint: Any,
-        position: Any,
-        match: Optional[CorrectionMatch],  # noqa: UP045
-    ) -> Any:
-        """Apply the selected offset without resolving the footprint again."""
-        if match is not None:
-            return self.reposition(footprint, position, match.correction.offset)
-        return position
-
-    def get_position(self, footprint):
-        """Calculate position based on center of the soldered pads' bounding box."""
-        try:
-            pads = [pad for pad in footprint.Pads() if _is_soldered_pad(pad)]
-            if not pads:
-                return footprint.GetPosition()
-            bbox = pads[0].GetBoundingBox()
-            for pad in pads:
-                bbox.Merge(pad.GetBoundingBox())
-            return bbox.GetCenter()
-        except:
-            self.logger.info(
-                "WARNING footprint %s: original position used", footprint.GetReference()
-            )
-            return footprint.GetPosition()
 
     def generate_geber(self, layer_count: Optional[int] = None) -> None:  # noqa: UP045
         """Generate Gerber files."""
@@ -800,7 +653,6 @@ class Fabrication:
     def prepare_cpl(
         self,
         corrections: Optional[tuple[AnyCorrection, ...]] = None,  # noqa: UP045
-        parts: Optional[Iterable[dict[str, Any]]] = None,  # noqa: UP045
     ) -> tuple[tuple[Any, ...], ...]:
         """Capture placement rows from one complete immutable correction set.
 
@@ -826,72 +678,38 @@ class Fabrication:
                     "to repair or retry loading before generating fabrication files."
                 )
         self._check_corrections(corrections)
-        self.corrections = corrections
-        aux_origin = self.board.GetDesignSettings().GetAuxOrigin()
+        return self._cpl_rows(self.parent._read_board(), corrections)
+
+    def _cpl_rows(
+        self,
+        board: "BoardSnapshot",
+        corrections: tuple[AnyCorrection, ...],
+    ) -> tuple[tuple[Any, ...], ...]:
+        """Place every populated footprint, by reference, from one read of the board.
+
+        A footprint's facts are those its parts list row has, which the BOM
+        takes too, so a rule for an LCSC number matches the number the BOM gives.
+        """
         add_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
         )
         rows = []
-        captured = (
-            {part["reference"]: part for part in parts} if parts is not None else None
-        )
-        footprints = sorted(self.board.Footprints(), key=lambda x: x.GetReference())
-        for fp in footprints:
-            if get_is_dnp(fp):
+        for component in sorted(board.components, key=lambda item: item.reference):
+            if component.default.dnp:
                 self.logger.info(
                     "Component %s has 'Do not place' enabled: removing from CPL",
-                    fp.GetReference(),
+                    component.reference,
                 )
                 continue
-            part = (
-                captured.get(fp.GetReference())
-                if captured is not None
-                else self.parent.store.get_part(fp.GetReference())
-            )
-            if not part or part["exclude_from_pos"] == 1 or part.get("is_dnp", False):
+            if not is_listed(component.reference) or component.default.exclude_from_pos:
                 continue
+            part = part_facts(component)
             if not add_without_lcsc and not part["lcsc"]:
                 continue
-            match = self._correction_for_footprint(fp, part["lcsc"])
-            rows.append(
-                self._cpl_row(
-                    fp,
-                    aux_origin,
-                    match,
-                    (part["reference"], part["value"], part["footprint"]),
-                )
-            )
+            identity = part["reference"], part["value"], part["footprint"]
+            match = match_correction(corrections, *identity, part["lcsc"])
+            rows.append(cpl_row(component, board.aux_origin_nm, match, identity))
         return tuple(rows)
-
-    def _cpl_row(
-        self,
-        footprint: Any,
-        origin: Any,
-        match: Optional[CorrectionMatch],  # noqa: UP045
-        identity: tuple[str, str, str],
-    ) -> tuple[Any, ...]:
-        """Format reference/value/package with the shared placement transformations."""
-        try:
-            center = self.get_position(footprint)
-            # Subtract in Python before native coordinate arithmetic can wrap.
-            position = SimpleNamespace(x=center.x - origin.x, y=center.y - origin.y)
-            position = self._position_for_match(footprint, position, match)
-            position = _checked_position(position.x, position.y)
-            return (
-                *identity,
-                # Six decimal millimetres retain KiCad's nanometre resolution.
-                f"{ToMM(position.x):.6f}",
-                f"{ToMM(position.y) * -1:.6f}",
-                self._rotation_for_match(footprint, match),
-                "top" if footprint.GetLayer() == 0 else "bottom",
-            )
-        except (OverflowError, ValueError) as error:
-            source = (
-                f"correction {match.correction.key!r}" if match else "no correction"
-            )
-            raise ValueError(
-                f"Cannot generate CPL for {identity[0]} ({source}): {error}"
-            ) from error
 
     @staticmethod
     def _check_corrections(corrections: tuple[AnyCorrection, ...]) -> None:
@@ -921,51 +739,38 @@ class Fabrication:
         """Prepare every BOM group before opening the output file."""
         self.write_bom(self.prepare_bom())
 
-    def prepare_bom(
-        self,
-        parts: Optional[Iterable[dict[str, Any]]] = None,  # noqa: UP045
-    ) -> tuple[BomGroup, ...]:
+    def prepare_bom(self) -> tuple[BomGroup, ...]:
         """Resolve current BOM groups before an output file can be truncated."""
         self._require_output_snapshot()
         if self.output_snapshot is not None:
             self.validate_generation()
             return self.output_snapshot.bom_groups
+        return self._bom_groups(self.parent.store.read_all())
+
+    def _bom_groups(self, parts: Sequence[dict[str, Any]]) -> tuple[BomGroup, ...]:
+        """Group one board read's populated parts into the BOM's lines."""
         add_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
         )
-        footprints = {fp.GetReference(): fp for fp in self.board.Footprints()}
-        result = []
-        groups = (
-            self.parent.store.read_bom_parts(parts)
-            if parts is not None
-            else self.parent.store.read_bom_parts()
+        require_single_references(
+            part["reference"] for part in parts if is_in_bom(part, add_without_lcsc)
         )
-        for part in groups:
+        result = []
+        for part in self.parent.store.read_bom_parts(parts):
             if not add_without_lcsc and not part["lcsc"]:
                 self.logger.info(
                     "Component group %s has no assigned LCSC: removing from BOM",
                     part["refs"],
                 )
                 continue
-            components = []
-            for reference in part["refs"].split(","):
-                fp = footprints.get(reference)
-                if fp is None or get_is_dnp(fp):
-                    self.logger.info(
-                        "Component %s is absent or not populated: removing from BOM",
-                        reference,
-                    )
-                    continue
-                components.append(reference)
-            if components:
-                result.append(
-                    BomGroup(
-                        part["value"],
-                        tuple(components),
-                        part["footprint"],
-                        part["lcsc"],
-                    )
+            result.append(
+                BomGroup(
+                    part["value"],
+                    tuple(part["refs"].split(",")),
+                    part["footprint"],
+                    part["lcsc"],
                 )
+            )
         return tuple(result)
 
     def write_bom(self, groups: tuple[BomGroup, ...]) -> None:

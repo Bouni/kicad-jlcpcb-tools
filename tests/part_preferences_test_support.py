@@ -40,7 +40,6 @@ def mainwindow(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
     stubs[f"{package}.bom_estimation"].__path__ = [str(ROOT / "bom_estimation")]
     for name in (
         "bom_estimation.assembly_mode",
-        "footprint_helpers",
         "store",
         "library",
     ):

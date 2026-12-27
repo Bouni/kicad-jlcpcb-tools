@@ -308,12 +308,16 @@ def swig_board(
         board.Remove(moved)
         board.Add(moved)
 
+    def set_aux_origin(x: int, y: int) -> None:
+        board.GetDesignSettings().SetAuxOrigin(editor.VECTOR2I(x, y))
+
     return Board(
         modules.swig.SwigBackend(editor),
         close,
         fail_writes,
         delete,
         move_first,
+        set_aux_origin,
         holds_variants=dialect.holds_variants,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,

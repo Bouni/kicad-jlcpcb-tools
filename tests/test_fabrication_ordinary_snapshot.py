@@ -1,15 +1,16 @@
 """Ordinary exports use one board-derived mapping for every assembly artifact."""
 
-from collections.abc import Iterable
+from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
 from tests.fabrication_test_support import (
-    Point,
+    make_exporter,
     make_footprint,
+    mm,
     modules as fabrication_modules,
 )
 
@@ -18,63 +19,24 @@ modules = fabrication_modules
 
 @pytest.fixture
 def runtime(modules: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    """Construct a real exporter backed by mutable board mapping records."""
-    parts = [
-        {
-            "reference": f"R{index}",
-            "value": value,
-            "footprint": "Package:Device",
-            "lcsc": "C111",
-            "exclude_from_bom": 0,
-            "exclude_from_pos": 0,
-            "is_dnp": False,
-            "stock": 20,
-        }
-        for index, value in enumerate(("10k", "20k"), 1)
-    ]
+    """Construct a real exporter and store over two parts a test can edit."""
     footprints = [
-        make_footprint(part["reference"], 0, 0, Point(10, 20)) for part in parts
+        make_footprint(reference, "top", 0, mm(10, 20)) for reference in ("R1", "R2")
     ]
-    board = SimpleNamespace(
-        GetFileName=lambda: str(tmp_path / "board.kicad_pcb"),
-        Footprints=lambda: footprints,
-        GetDesignSettings=lambda: SimpleNamespace(GetAuxOrigin=lambda: Point(1, 2)),
-    )
-
-    def read_bom_parts(
-        captured: Optional[Iterable[dict[str, Any]]] = None,  # noqa: UP045
-    ) -> list[dict[str, Any]]:
-        """Group the supplied mapping or the current native data independently."""
-        groups: dict[tuple[str, str], dict[str, Any]] = {}
-        for part in parts if captured is None else captured:
-            if part["exclude_from_bom"] or part["is_dnp"]:
-                continue
-            key = (part["value"], part["lcsc"])
-            if key in groups:
-                groups[key]["refs"] += "," + part["reference"]
-            else:
-                groups[key] = {**part, "refs": part["reference"]}
-        return list(groups.values())
-
-    store = SimpleNamespace(
-        read_all=lambda: [dict(part) for part in parts],
-        get_part=lambda reference: next(
-            (dict(part) for part in parts if part["reference"] == reference), None
-        ),
-        read_bom_parts=read_bom_parts,
-    )
-    parent = SimpleNamespace(settings={}, store=store)
-    exporter = modules.fabrication.Fabrication(parent, board)
-    corrections = (
-        modules.data.LcscCorrection("C111", 90, (0, 0)),
-        modules.data.LcscCorrection("C222", 180, (0, 0)),
-    )
+    for footprint, value in zip(footprints, ("10k", "20k")):
+        footprint.value, footprint.lcsc = value, "C111"
+    exporter = make_exporter(modules, tmp_path, *footprints)
+    board = exporter.parent.board
+    board.aux_origin_nm = mm(1, 2)
     return SimpleNamespace(
         exporter=exporter,
-        parts=parts,
-        footprints=footprints,
-        parent=parent,
-        corrections=corrections,
+        parent=exporter.parent,
+        board=board,
+        footprints=board.footprints,
+        corrections=(
+            modules.data.LcscCorrection("C111", 90, (0, 0)),
+            modules.data.LcscCorrection("C222", 180, (0, 0)),
+        ),
     )
 
 
@@ -92,7 +54,7 @@ def test_mapping_change_cannot_mix_bom_with_prepared_cpl(
     previous = Path(exporter.get_bom_csv_path())
     previous.write_text("previous BOM\n")
 
-    runtime.parts[0]["lcsc"] = "C222"
+    runtime.footprints[0].lcsc = "C222"
 
     assert [group.lcsc for group in exporter.output_snapshot.bom_groups] == [
         "C111",
@@ -108,31 +70,23 @@ def test_mapping_change_cannot_mix_bom_with_prepared_cpl(
 
 @pytest.mark.parametrize(
     ("field", "changed"),
-    [("footprint_lib_id", "LibB:Power"), ("pad_count", 3), ("has_tht", True)],
+    [("library", "LibB"), ("pads", ["smd"] * 3), ("pads", ["smd", "pth"])],
+    ids=["library", "pad-count", "through-hole"],
 )
 def test_a_copy_changed_after_capture_is_refused_before_files_open(
     runtime: SimpleNamespace, field: str, changed: Any
 ) -> None:
     """A panel copy that stops matching its twin mid-generation writes nothing."""
-    for part in runtime.parts:
-        part.update(
-            reference="R1",
-            value="10k",
-            footprint_lib_id="LibA:Power",
-            pad_count=2,
-            has_tht=False,
-        )
-    runtime.footprints[:] = [
-        make_footprint("R1", 0, 0, Point(10, 20)),
-        make_footprint("R1", 0, 0, Point(30, 40)),
-    ]
+    for footprint in runtime.footprints:
+        footprint.reference, footprint.value = "R1", "10k"
+        footprint.library, footprint.pads = "LibA", ["smd", "smd"]
     exporter = runtime.exporter
     exporter.begin_ordinary_generation(runtime.corrections)
     placements = exporter.prepare_cpl()
     previous = Path(exporter.get_bom_csv_path())
     previous.write_text("previous BOM\n")
 
-    runtime.parts[1][field] = changed
+    setattr(runtime.footprints[1], field, changed)
 
     with pytest.raises(ValueError, match="share a reference.*: R1\\."):
         exporter.generate_bom()
@@ -149,7 +103,7 @@ def test_generation_end_discards_mapping_and_refreshes_correction_choice(
     """Reusing an exporter after cancellation captures the new board assignment."""
     exporter = runtime.exporter
     exporter.begin_ordinary_generation(runtime.corrections)
-    runtime.parts[0]["lcsc"] = "C222"
+    runtime.footprints[0].lcsc = "C222"
     exporter.end_ordinary_generation()
     assert exporter.output_snapshot is None
 
@@ -165,9 +119,9 @@ def test_generation_end_discards_mapping_and_refreshes_correction_choice(
     ("field", "changed"),
     [
         ("value", "30k"),
-        ("exclude_from_bom", 1),
-        ("exclude_from_pos", 1),
-        ("is_dnp", True),
+        ("attributes", 8),  # excluded from the BOM
+        ("attributes", 4),  # excluded from the placement file
+        ("dnp", True),
     ],
 )
 def test_assembly_state_changes_reject_captured_output(
@@ -176,7 +130,7 @@ def test_assembly_state_changes_reject_captured_output(
     """Values and each assembly flag are part of the frozen source contract."""
     exporter = runtime.exporter
     exporter.begin_ordinary_generation(runtime.corrections)
-    runtime.parts[0][field] = changed
+    setattr(runtime.footprints[0], field, changed)
     with pytest.raises(RuntimeError, match="changed.*generation"):
         exporter.validate_generation()
 
@@ -184,62 +138,89 @@ def test_assembly_state_changes_reject_captured_output(
 def test_catalog_refresh_does_not_invalidate_board_mapping(
     runtime: SimpleNamespace,
 ) -> None:
-    """Supplier stock is not native assembly state and cannot invalidate exports."""
+    """Supplier facts are not native assembly state and cannot invalidate exports."""
     exporter = runtime.exporter
     exporter.begin_ordinary_generation(runtime.corrections)
-    runtime.parts[0]["stock"] = 1234
+    runtime.parent.store.assembly_metadata.merge("C111", "SMT", 1)
     exporter.validate_generation()
     exporter.generate_bom()
     assert Path(exporter.get_bom_csv_path()).is_file()
 
 
 def test_board_context_is_validated_before_capture_and_writes(
-    runtime: SimpleNamespace,
+    runtime: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A modeless window cannot export after its editor ownership guard fails."""
     exporter = runtime.exporter
-    calls = []
-
-    def current_board() -> Any:
-        """Mirror the window's validated current-board accessor."""
-        calls.append(True)
-        return exporter.board
-
-    runtime.parent._legacy_board = current_board
     exporter.begin_ordinary_generation(runtime.corrections)
-    assert calls
 
     def changed_board() -> None:
-        """Reject the replaced live editor board before native reads."""
+        """Refuse the read, as the window does once the editor's board is replaced."""
         raise RuntimeError("Board ownership changed")
 
-    runtime.parent._legacy_board = changed_board
+    monkeypatch.setattr(runtime.parent, "_read_board", changed_board)
     with pytest.raises(RuntimeError, match="Board ownership changed"):
         exporter.generate_bom()
     assert not Path(exporter.get_bom_csv_path()).exists()
+    exporter.end_ordinary_generation()
+    with pytest.raises(RuntimeError, match="Board ownership changed"):
+        exporter.begin_ordinary_generation(runtime.corrections)
+    assert exporter.output_snapshot is None
+
+
+@pytest.mark.parametrize("include,references", [(True, ["R1", "R2"]), (False, ["R1"])])
+def test_parts_without_an_lcsc_number_are_listed_only_when_asked_for(
+    runtime: SimpleNamespace, include: bool, references: list[str]
+) -> None:
+    """One setting decides for the BOM and the placement file alike."""
+    runtime.footprints[1].lcsc = ""
+    runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": include}}
+    output = runtime.exporter.begin_ordinary_generation(())
+    listed = [name for group in output.bom_groups for name in group.references]
+    assert listed == [row[0] for row in output.cpl_rows] == references
+
+
+def test_each_direct_output_reads_the_board_again(runtime: SimpleNamespace) -> None:
+    """Outside a generation, a footprint deleted in KiCad is in neither file."""
+    exporter = runtime.exporter
+    assert [group.references for group in exporter.prepare_bom()] == [("R1",), ("R2",)]
+    assert [row[0] for row in exporter.prepare_cpl(())] == ["R1", "R2"]
+    del runtime.footprints[1]
+    assert [group.references for group in exporter.prepare_bom()] == [("R1",)]
+    assert [row[0] for row in exporter.prepare_cpl(())] == ["R1"]
+
+
+def test_rows_and_placements_come_from_one_read_and_one_check(
+    runtime: SimpleNamespace,
+) -> None:
+    """An edit between two reads cannot give the BOM and CPL different boards."""
+    runtime.exporter.begin_ordinary_generation(runtime.corrections)
+    assert runtime.parent.reads == 2
+    runtime.exporter.validate_generation()
+    assert runtime.parent.reads == 3
+    assert runtime.parent.held_reads == 0
 
 
 def test_capture_failure_does_not_leave_active_snapshot(
-    runtime: SimpleNamespace,
+    runtime: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failing source check remains retryable without stale captured rows."""
     exporter = runtime.exporter
-    original = runtime.parent.store.read_all
+    original = runtime.parent._read_board
     reads = []
 
-    def read_during_edit() -> list[dict[str, Any]]:
+    def read_during_edit() -> Any:
         """Model a native edit between initial capture and source verification."""
         reads.append(True)
         if len(reads) == 2:
-            runtime.parts[0]["lcsc"] = "C222"
+            runtime.footprints[0].lcsc = "C222"
         return original()
 
-    runtime.parent.store.read_all = read_during_edit
+    monkeypatch.setattr(runtime.parent, "_read_board", read_during_edit)
     with pytest.raises(RuntimeError, match="changed.*generation"):
         exporter.begin_ordinary_generation(runtime.corrections)
     assert exporter.output_snapshot is None
 
-    runtime.parent.store.read_all = original
     exporter.begin_ordinary_generation(runtime.corrections)
     assert exporter.prepare_bom()[0][3] == "C222"
 
@@ -248,10 +229,9 @@ def test_duplicate_references_reject_export_even_when_one_is_bom_excluded(
     runtime: SimpleNamespace,
 ) -> None:
     """A POS-included duplicate cannot borrow another footprint's assignment."""
-    runtime.parts[0]["exclude_from_bom"] = 1
-    runtime.parts[1]["reference"] = "R1"
-    runtime.parts[1]["lcsc"] = "C222"
-    runtime.footprints[1] = make_footprint("R1", 0, 0, Point(30, 40))
+    first, second = runtime.footprints
+    first.attributes = 8  # excluded from the BOM
+    second.reference, second.lcsc = "R1", "C222"
 
     with pytest.raises(ValueError, match="share a reference.*: R1\\."):
         runtime.exporter.begin_ordinary_generation(runtime.corrections)
@@ -261,21 +241,75 @@ def test_duplicate_references_reject_export_even_when_one_is_bom_excluded(
     assert not Path(runtime.exporter.get_cpl_csv_path()).exists()
 
 
-def test_copies_left_out_of_both_outputs_generate_and_are_not_placed(
+def test_a_reference_with_a_comma_is_refused_before_files_open(
     runtime: SimpleNamespace,
 ) -> None:
+    """One footprint named R90,R91 can't order two parts, one of them left off."""
+    joined, absent = runtime.footprints
+    joined.reference, joined.value = "R90,R91", "20k"
+    absent.reference, absent.dnp = "R90", True
+    exporter = runtime.exporter
+    previous = Path(exporter.get_bom_csv_path())
+    previous.write_text("previous BOM\n")
+
+    with pytest.raises(ValueError, match="comma.*: 'R90,R91'\\."):
+        exporter.begin_ordinary_generation(runtime.corrections)
+    assert exporter.output_snapshot is None
+    with pytest.raises(ValueError, match="comma.*: 'R90,R91'\\."):
+        exporter.generate_bom()
+    assert previous.read_text() == "previous BOM\n"
+
+
+def test_every_reference_with_a_comma_is_named_once(runtime: SimpleNamespace) -> None:
+    """One refusal names them all: a panel's copies, and a part with no number."""
+    first, second = runtime.footprints
+    first.reference, second.reference, second.lcsc = "R90,R91", "C1,C2", ""
+    runtime.footprints.append(copy(first))
+
+    with pytest.raises(ValueError, match="comma.*: 'C1,C2'; 'R90,R91'\\."):
+        runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+
+@pytest.mark.parametrize(
+    ("changes", "placed"),
+    [
+        ({"dnp": True}, ["R2"]),
+        ({"attributes": 8}, ["R2", "R90,R91"]),  # excluded from the BOM
+        ({"lcsc": ""}, ["R2"]),
+    ],
+    ids=["dnp", "excluded", "unassigned"],
+)
+def test_a_part_left_out_of_the_bom_can_have_a_comma_in_its_reference(
+    runtime: SimpleNamespace, changes: dict[str, Any], placed: list[str]
+) -> None:
+    """Only a reference the BOM would list has to be free of commas."""
+    first = runtime.footprints[0]
+    first.reference = "R90,R91"
+    for field, changed in changes.items():
+        setattr(first, field, changed)
+    runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}
+
+    output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [group.references for group in output.bom_groups] == [("R2",)]
+    assert [row[0] for row in output.cpl_rows] == placed
+    runtime.exporter.end_ordinary_generation()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [((12, False), (12, False)), ((12, False), (0, True)), ((0, True), (0, True))],
+    ids=["excluded", "excluded-and-dnp", "dnp"],
+)
+def test_copies_left_out_of_both_outputs_generate_and_are_not_placed(
+    runtime: SimpleNamespace, flags: tuple[tuple[int, bool], ...]
+) -> None:
     """Two different logos still named REF** take no part, so they don't conflict."""
-    for part, footprint in zip(runtime.parts, ("Logo_OSHW", "Logo_KiCad")):
-        part.update(
-            reference="REF**",
-            footprint=footprint,
-            exclude_from_bom=1,
-            exclude_from_pos=1,
-        )
-    runtime.footprints[:] = [
-        make_footprint("REF**", 0, 0, Point(10, 20)),
-        make_footprint("REF**", 0, 0, Point(30, 40)),
-    ]
+    for footprint, name, (attributes, dnp) in zip(
+        runtime.footprints, ("Logo_OSHW", "Logo_KiCad"), flags
+    ):
+        footprint.reference, footprint.footprint = "REF**", name
+        footprint.attributes, footprint.dnp = attributes, dnp
 
     output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
 
@@ -285,8 +319,9 @@ def test_copies_left_out_of_both_outputs_generate_and_are_not_placed(
 
 def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:
     """A panel repeats R1 on every board; each agreeing copy is placed where it is."""
-    runtime.parts[1].update(reference="R1", value="10k")
-    runtime.footprints[1] = make_footprint("R1", 0, 0, Point(30, 40))
+    second = runtime.footprints[1]
+    second.reference, second.value = "R1", "10k"
+    second.position_nm = mm(30, 40)
 
     output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
 
@@ -297,17 +332,25 @@ def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:
     runtime.exporter.end_ordinary_generation()
 
 
-@pytest.mark.parametrize("change", ["filename", "geometry"])
+@pytest.mark.parametrize(
+    ("target", "field", "changed"),
+    [
+        ("board", "file_name", "different.kicad_pcb"),
+        ("board", "aux_origin_nm", mm(1, 3)),
+        ("footprint", "position_nm", mm(30, 40)),
+        ("footprint", "orientation_deg", 90.0),
+        ("footprint", "side", "bottom"),
+    ],
+)
 def test_filename_or_geometry_changes_invalidate_capture(
-    runtime: SimpleNamespace, change: str
+    runtime: SimpleNamespace, target: str, field: str, changed: Any
 ) -> None:
     """Output filenames and physical placement must still belong to the capture."""
     exporter = runtime.exporter
     exporter.begin_ordinary_generation(runtime.corrections)
-    if change == "filename":
-        exporter.board.GetFileName = lambda: "different.kicad_pcb"
-    else:
-        runtime.footprints[0] = make_footprint("R1", 0, 90, Point(30, 40))
+    setattr(
+        runtime.board if target == "board" else runtime.footprints[0], field, changed
+    )
 
     with pytest.raises(RuntimeError, match="changed.*generation"):
         exporter.validate_generation()

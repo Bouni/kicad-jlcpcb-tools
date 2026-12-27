@@ -12,9 +12,10 @@ from .wx_harness import load_siblings, wx_stubs
 
 
 class Footprint:
-    """One footprint whose fields and flags a test changes between reads."""
+    """One footprint whose fields, flags and placement a test changes between reads."""
 
     def __init__(self, reference: str = "R1", lcsc: str = "C100") -> None:
+        self.uuid = f"uuid-{id(self)}"
         self.reference = reference
         self.lcsc = lcsc
         self.value = "10k"
@@ -24,27 +25,35 @@ class Footprint:
         self.dnp = False
         self.pads: list[Any] = []  # pads, or the kinds of pad to build
         self.fields: Optional[dict[str, str]] = None  # noqa: UP045
+        self.side = "top"
+        self.position_nm = (0, 0)
+        self.orientation_deg = 0.0
 
-    def record(self, fake: ModuleType, uuid: str) -> Any:
+    def record(self, fake: ModuleType) -> Any:
         """Return the footprint as the backend reports it now."""
         return fake.component(
             self.reference,
-            uuid=uuid,
+            uuid=self.uuid,
             value=self.value,
             footprint=f"{self.library}:{self.footprint}",
             fields=self.fields if self.fields is not None else {"LCSC": self.lcsc},
             dnp=self.dnp,
             exclude_from_bom=bool(self.attributes & 8),
             exclude_from_pos=bool(self.attributes & 4),
+            side=self.side,
+            position_nm=self.position_nm,
+            orientation_deg=self.orientation_deg,
             pads=[fake.pad(pad) if isinstance(pad, str) else pad for pad in self.pads],
         )
 
 
 class Board:
-    """The footprints of an open board, in board order."""
+    """The footprints of an open board, in board order, and its file and origin."""
 
     def __init__(self, *footprints: Footprint) -> None:
         self.footprints = list(footprints)
+        self.file_name = "/project/board.kicad_pcb"
+        self.aux_origin_nm = (0, 0)
 
 
 class BoardParent:
@@ -65,10 +74,12 @@ class BoardParent:
 
     def _snapshot(self) -> Any:
         """Read the board as the backend would now."""
-        return self.fake.FakeBackend(
-            footprint.record(self.fake, f"uuid-{id(footprint)}")
-            for footprint in self.board.footprints
-        ).snapshot()
+        backend = self.fake.FakeBackend(
+            (footprint.record(self.fake) for footprint in self.board.footprints),
+            info=self.fake.board_info(self.board.file_name),
+        )
+        backend.aux_origin_nm = self.board.aux_origin_nm
+        return backend.snapshot()
 
     def _read_board(self) -> Any:
         """Read the whole board again."""

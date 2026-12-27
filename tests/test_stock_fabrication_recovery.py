@@ -1,12 +1,12 @@
 """Exercise catalog recovery through real generation preflight up to the review."""
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
 from types import ModuleType, SimpleNamespace
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -46,10 +46,6 @@ class GenerationBoard(storage.Board):
     def GetFileName(self) -> str:
         """Keep every constructor-created output directory inside the test project."""
         return str(self.path)
-
-    def Footprints(self) -> list[storage.Footprint]:
-        """Expose the same live footprints through the generation API."""
-        return self.GetFootprints()
 
     def GetDesignSettings(self) -> SimpleNamespace:
         """Use a zero auxiliary origin."""
@@ -126,9 +122,6 @@ def generation_window(
     pcbnew = MagicMock()
     pcbnew.F_Cu = 0
     pcbnew.B_Cu = 31
-    pcbnew.FromMM = lambda value: value
-    pcbnew.ToMM = lambda value: value
-    pcbnew.wxPoint = lambda x, y: SimpleNamespace(x=x, y=y)
     fabrication = load(mainwindow.__package__, "fabrication", {"pcbnew": pcbnew})
     monkeypatch.setattr(mainwindow, "Fabrication", fabrication.Fabrication)
     constructors: list[Any] = []
@@ -136,7 +129,7 @@ def generation_window(
     consistency_checks: list[dict[str, dict[str, list[str]]]] = []
     zone_checks: list[list[Any]] = []
     real_init = fabrication.Fabrication.__init__
-    real_prepare = fabrication.Fabrication.prepare_cpl
+    real_rows = fabrication.Fabrication._cpl_rows
     real_consistency = fabrication.Fabrication.get_part_consistency_warnings
     real_zones = fabrication.Fabrication.fill_zone_regions
 
@@ -145,15 +138,10 @@ def generation_window(
         constructors.append(generator)
         real_init(generator, parent, board)
 
-    def prepare(
-        generator: Any,
-        corrections: Optional[tuple[Any, ...]] = None,
-        parts: Optional[Iterable[dict[str, Any]]] = None,
-    ) -> tuple[tuple[Any, ...], ...]:
+    def cpl_rows(generator: Any, *read: Any) -> tuple[tuple[Any, ...], ...]:
         """Observe snapshot capture once without counting reuse of frozen rows."""
-        rows = real_prepare(generator, corrections, parts)
-        if parts is not None:
-            placements.append(rows)
+        rows = real_rows(generator, *read)
+        placements.append(rows)
         return rows
 
     def consistency(generator: Any) -> dict[str, dict[str, list[str]]]:
@@ -169,7 +157,7 @@ def generation_window(
         return result
 
     monkeypatch.setattr(fabrication.Fabrication, "__init__", initialize)
-    monkeypatch.setattr(fabrication.Fabrication, "prepare_cpl", prepare)
+    monkeypatch.setattr(fabrication.Fabrication, "_cpl_rows", cpl_rows)
     monkeypatch.setattr(
         fabrication.Fabrication, "get_part_consistency_warnings", consistency
     )
@@ -305,7 +293,7 @@ def assert_generate_reaches_review(
     window.generate_fabrication_data()
     context.message_box.assert_not_called()
     assert context.placements == [
-        (("R1", "10k", "R_0603", "10.000000", "-20.000000", 0.0, "top"),)
+        (("R1", "10k", "R_0603", "0.000010", "-0.000020", 0.0, "top"),)
     ]
     assert context.consistency_checks == [{}]
     assert context.zone_checks == [[]]

@@ -182,6 +182,7 @@ class Board(swig_doubles.Board):
         self.names = ["A", "B"]
         self.current = "A"
         self.modified = False
+        self.aux_origin = (0, 0)
         self.parts = [Footprint(self, "component-1")]
 
     def GetFileName(self) -> str:

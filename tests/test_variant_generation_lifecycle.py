@@ -17,7 +17,7 @@ import pytest
 
 from copper_zones import EmptyCopperZone
 
-from .fabrication_test_support import Point, modules as fabrication_modules
+from .fabrication_test_support import modules as fabrication_modules
 from .impedance_backend_support import WindowBackend
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
@@ -92,12 +92,6 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
     window_module, wx = mainwindow_module
     _, session, store, board = _native_session(tmp_path)
     store.increment_generation_count()
-    board.Footprints = board.GetFootprints
-    board.GetDesignSettings = lambda: SimpleNamespace(GetAuxOrigin=lambda: Point(0, 0))
-    for footprint in board.parts:
-        footprint.GetFPID = lambda: SimpleNamespace(GetLibItemName=lambda: "R0603")
-        footprint.GetOrientation = lambda: SimpleNamespace(AsDegrees=lambda: 90.0)
-        footprint.Pads = lambda: []
     session.refresh()
     session.set_output_variant("A")
 

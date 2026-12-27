@@ -27,8 +27,9 @@ __all__ = ["window_ui"]
 import fabrication_archive
 import generate_hooks
 from tests.fabrication_test_support import (
-    Point,
+    make_exporter,
     make_footprint,
+    mm,
     modules as fabrication_modules,
 )
 from tests.native_kicad_support import (
@@ -47,20 +48,25 @@ native_runtime = kicad_runtime
 
 @pytest.fixture
 def runtime(modules: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    """Construct the real exporter with isolated native geometry and stale cache."""
-    footprints = [make_footprint("R1", 0, 0, Point(10, 20))]
-    board = SimpleNamespace(
-        GetFileName=lambda: str(tmp_path / "board.kicad_pcb"),
-        Footprints=lambda: footprints,
-        GetDesignSettings=lambda: SimpleNamespace(GetAuxOrigin=lambda: Point(1, 2)),
-    )
-    parent = SimpleNamespace(settings={}, store=MagicMock(), library=MagicMock())
+    """Construct the real exporter over one placed footprint and a stale cache."""
+    exporter = make_exporter(modules, tmp_path, _placed("R1"))
+    parent = exporter.parent
+    parent.store, parent.library = MagicMock(), MagicMock()
+    parent.board.aux_origin_nm = mm(1, 2)
     return SimpleNamespace(
-        exporter=modules.fabrication.Fabrication(parent, board),
+        exporter=exporter,
         modules=modules,
-        footprints=footprints,
+        board=parent.board,
+        footprint=parent.board.footprints[0],
         parent=parent,
     )
+
+
+def _placed(reference: str, side: str = "top", angle: float = 0) -> Any:
+    """Place a footprint; its UUID is its reference, as ``part``'s component ID is."""
+    footprint = make_footprint(reference, side, angle, mm(10, 20))
+    footprint.uuid = reference
+    return footprint
 
 
 def part(reference: str = "R1", **changes: Any) -> assembly.ComponentVariantState:
@@ -99,7 +105,10 @@ def _no_view(variant: str) -> Any:
 def begin(
     runtime: SimpleNamespace, *parts: assembly.ComponentVariantState, **kwargs: Any
 ) -> None:
-    """Freeze one explicit output context with a source validation callback."""
+    """Freeze one explicit output context.
+
+    Its source validation reads the board, as the variant session's does.
+    """
     runtime.exporter.begin_generation(
         snapshot(
             *(parts or (part(),)),
@@ -108,7 +117,7 @@ def begin(
         ),
         kwargs.pop("variant_name", "A"),
         kwargs.pop("corrections", ()),
-        kwargs.pop("validate_source", lambda: None),
+        kwargs.pop("validate_source", runtime.parent._read_board),
         kwargs.pop("board_view", _no_view),
     )
 
@@ -121,17 +130,18 @@ def stage_artifacts(exporter: Any, marker: bytes = b"new") -> None:
 
 @pytest.mark.parametrize("variant_name", ["", "A"])
 @pytest.mark.parametrize(
-    "layer,angle,expected", [(0, 0, (10, -20, 90)), (31, 90, (7, -17, 180))]
+    "side,angle,expected",
+    [("top", 0, (10, -20, 90)), ("bottom", 90, (7, -17, 180))],
 )
 def test_shared_correction_drives_every_variants_transforms(
     runtime: SimpleNamespace,
     variant_name: str,
-    layer: int,
+    side: str,
     angle: float,
     expected: tuple[float, float, float],
 ) -> None:
     """Base Value rules give every variant identical physical placement transforms."""
-    runtime.footprints[:] = [make_footprint("R1", layer, angle, Point(10, 20))]
+    runtime.footprint.side, runtime.footprint.orientation_deg = side, angle
     base = part(value="Base device")
     corrections = (
         runtime.modules.data.Correction("^Base device$", 90, (1, 2)),
@@ -143,22 +153,22 @@ def test_shared_correction_drives_every_variants_transforms(
         variant_name=variant_name,
         corrections=corrections,
     )
-    runtime.footprints[0].GetValue = lambda: "Changed after capture"
+    runtime.footprint.value = "Changed after capture"
     (row,) = runtime.exporter.prepare_cpl(())
     value = "Base device" if not variant_name else "Variant device"
     assert tuple(float(item) for item in row[3:6]) == expected
     assert (row[0], row[1], row[2], row[6]) == (
         "R1",
         value,
-        "Package:Device",
-        "bottom" if layer == 31 else "top",
+        "Device",
+        side,
     )
     runtime.exporter.generate_bom()
     assert _read_csv(runtime.exporter.get_staged_artifact_paths()["bom_csv"]) == [
         {
             "Comment": value,
             "Designator": "R1",
-            "Footprint": "Package:Device",
+            "Footprint": "Device",
             "LCSC": "C999",
             "Quantity": "1",
         }
@@ -200,9 +210,9 @@ def test_output_lcsc_correction_is_frozen_with_variant_bom_and_cpl(
     before_components = source.components
     before_rules = tuple(rule.db_row() for rule in corrections)
     runtime.exporter.begin_generation(
-        source, variant_name, corrections, lambda: None, _no_view
+        source, variant_name, corrections, runtime.parent._read_board, _no_view
     )
-    runtime.footprints[0].GetValue = lambda: "Changed after capture"
+    runtime.footprint.value = "Changed after capture"
     runtime.exporter.generate_cpl()
     runtime.exporter.generate_bom()
     paths = runtime.exporter.get_staged_artifact_paths()
@@ -216,13 +226,13 @@ def test_output_lcsc_correction_is_frozen_with_variant_bom_and_cpl(
     assert (placement["Designator"], placement["Val"], placement["Package"]) == (
         "R1",
         value,
-        "Package:Device",
+        "Device",
     )
     assert _read_csv(paths["bom_csv"]) == [
         {
             "Comment": value,
             "Designator": "R1",
-            "Footprint": "Package:Device",
+            "Footprint": "Device",
             "LCSC": lcsc,
             "Quantity": "1",
         }
@@ -281,7 +291,7 @@ def test_manufacturer_columns_follow_the_frozen_output_variant(
         variant_name=variant_name,
     )
     value = "Base device" if not variant_name else "Variant device"
-    frozen = ((value, ("R1",), "Package:Device", lcsc),)
+    frozen = ((value, ("R1",), "Device", lcsc),)
     assert runtime.exporter.output_snapshot.bom_groups == frozen
 
     runtime.exporter.generate_bom()
@@ -290,7 +300,7 @@ def test_manufacturer_columns_follow_the_frozen_output_variant(
         {
             "Comment": value,
             "Designator": "R1",
-            "Footprint": "Package:Device",
+            "Footprint": "Device",
             "LCSC": lcsc,
             "Quantity": "1",
             "Manufacturer": columns[0],
@@ -316,18 +326,42 @@ def test_unresolved_corrections_never_create_variant_outputs(
     assert not list(Path(runtime.exporter.outputdir).iterdir())
 
 
+def test_a_part_moved_during_capture_is_in_no_output(runtime: SimpleNamespace) -> None:
+    """The placements are compared as captured, not as the closing check reads them."""
+    reads = 0
+
+    def read() -> Any:
+        """Move the origin once the rows have been taken from the first read."""
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            runtime.board.aux_origin_nm = (5, 5)
+        return runtime.parent._read_board()
+
+    begin(runtime, validate_source=read)
+    exporter = runtime.exporter
+    for output in (
+        exporter.prepare_cpl,
+        exporter.prepare_bom,
+        exporter.publish_generation,
+    ):
+        with pytest.raises(RuntimeError, match="auxiliary origin changed"):
+            output()
+
+
 def test_base_change_during_capture_is_rejected_before_staging(
     runtime: SimpleNamespace,
 ) -> None:
     """The source validator still surrounds the entire shared-rule resolution."""
     calls = 0
 
-    def validate() -> None:
+    def validate() -> Any:
         """Represent a native Default Value changing during capture."""
         nonlocal calls
         calls += 1
         if calls > 1:
             raise RuntimeError("Default source changed")
+        return runtime.parent._read_board()
 
     with pytest.raises(RuntimeError, match="Default source changed"):
         begin(runtime, validate_source=validate)
@@ -358,6 +392,36 @@ def test_variant_population_and_exclusions_are_independent(
     runtime.exporter.abort_generation()
 
 
+@pytest.mark.parametrize("variant_name", ["", "A"])
+def test_a_reference_with_a_comma_is_refused_before_staging(
+    runtime: SimpleNamespace, variant_name: str
+) -> None:
+    """One footprint named R90,R91 would read as two in the BOM's designators."""
+    runtime.parent.board.footprints[:] = [_placed("R90,R91"), _placed("R90")]
+    joined, absent = part("R90,R91"), part("R90", pop=False)
+    with pytest.raises(ValueError, match="comma.*: 'R90,R91'\\."):
+        begin(runtime, joined, absent, variant_name=variant_name)
+    assert runtime.exporter.output_snapshot is None
+    assert not list(Path(runtime.exporter.outputdir).iterdir())
+
+
+@pytest.mark.parametrize(
+    "changes,placed",
+    [({"pop": False}, []), ({"bom": False}, ["R90,R91"]), ({"lcsc": ""}, [])],
+    ids=["unpopulated", "excluded", "unassigned"],
+)
+def test_a_part_the_variant_leaves_out_of_the_bom_can_have_a_comma(
+    runtime: SimpleNamespace, changes: dict[str, Any], placed: list[str]
+) -> None:
+    """Only a reference the variant's BOM would list has to be free of commas."""
+    runtime.parent.board.footprints[:] = [_placed("R90,R91")]
+    runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}
+    begin(runtime, part("R90,R91", **changes))
+    assert runtime.exporter.prepare_bom() == ()
+    assert [row[0] for row in runtime.exporter.prepare_cpl(())] == placed
+    runtime.exporter.abort_generation()
+
+
 def test_empty_assignment_respects_output_policy(runtime: SimpleNamespace) -> None:
     """A cleared variant cannot recover C999 from cache or emit forbidden rows."""
     runtime.parent.settings = {"gerber": {"lcsc_bom_cpl": False}}
@@ -374,9 +438,8 @@ def test_existing_anchored_package_correction_keeps_matching(
     runtime: SimpleNamespace, variant_name: str
 ) -> None:
     """Full native identity must not change legacy package-rule or output syntax."""
-    runtime.footprints[0].GetFPID = lambda: SimpleNamespace(
-        GetLibItemName=lambda: "SOT-23"
-    )
+    runtime.footprint.library = "Package_TO_SOT_SMD"
+    runtime.footprint.footprint = "SOT-23"
     correction = runtime.modules.data.Correction("^SOT-23$", 90, (0, 0))
     begin(
         runtime,
@@ -490,7 +553,7 @@ def test_invalid_generation_preserves_all_previous_outputs(
     runtime: SimpleNamespace, change: str, error: type[Exception], message: str
 ) -> None:
     """Incomplete output or changed native inputs cannot replace any previous artifact."""
-    validate = MagicMock()
+    validate = MagicMock(side_effect=runtime.parent._read_board)
     begin(runtime, validate_source=validate)
     public = runtime.exporter.get_artifact_paths()
     for path in public.values():
@@ -501,7 +564,7 @@ def test_invalid_generation_preserves_all_previous_outputs(
     elif change == "missing":
         Path(runtime.exporter.get_staged_artifact_paths()["bom_csv"]).unlink()
     else:
-        runtime.footprints[0].GetPosition = lambda: Point(99, 99)
+        runtime.footprint.position_nm = mm(99, 99)
     with pytest.raises(error, match=message):
         runtime.exporter.publish_generation()
     assert {Path(path).read_bytes() for path in public.values()} == {b"previous"}
@@ -856,7 +919,7 @@ def test_a_board_that_changed_while_it_was_copied_is_not_plotted(
         validate.side_effect = RuntimeError("source changed while it was copied")
         return view
 
-    validate = MagicMock()
+    validate = MagicMock(side_effect=runtime.parent._read_board)
     begin(runtime, validate_source=validate, board_view=board_view)
     with pytest.raises(RuntimeError, match="source changed"):
         runtime.exporter._get_plot_board()
@@ -893,9 +956,7 @@ def test_split_designator_rows_are_not_value_conflicts(
 ) -> None:
     """A large identical group split across lines must not look like a value conflict."""
     references = [f"R{index:05d}" for index in range(400)]
-    runtime.footprints[:] = [
-        make_footprint(ref, 0, 0, Point(10, 20)) for ref in references
-    ]
+    runtime.board.footprints = [_placed(ref) for ref in references]
     begin(runtime, *(part(ref) for ref in references))
     assert len(runtime.exporter.output_snapshot.bom_groups) == 1
     runtime.exporter.generate_bom()
