@@ -4,6 +4,7 @@ import gc
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 from tests.native_kicad_support import (
     Editor,
     _native_board,
+    _native_position,
     native_bindings,
     native_runtime,
     requires_native_plotting,
@@ -113,6 +115,94 @@ def test_native_view_nobody_closed_is_released_with_its_board(
     del board
     gc.collect()
     assert not release.alive
+
+
+def _join_on_an_inner_layer(pcbnew: ModuleType, board: Any) -> None:
+    """Join a via and a through-hole pad, both without unused lands, on In1.Cu."""
+    board.SetCopperLayerCount(4)
+    net = pcbnew.NETINFO_ITEM(board, "SIG")
+    board.Add(net)
+    via = pcbnew.PCB_VIA(board)
+    via.SetPosition(_native_position(pcbnew, 50, 30))
+    via.SetWidth(pcbnew.FromMM(0.6))
+    via.SetDrill(pcbnew.FromMM(0.3))
+    via.SetNet(net)
+    via.Padstack().SetUnconnectedLayerMode(
+        pcbnew.UNCONNECTED_LAYER_MODE_REMOVE_EXCEPT_START_AND_END
+    )
+    board.Add(via)
+    footprint = pcbnew.FOOTPRINT(board)
+    footprint.SetReference("J1")
+    pad = pcbnew.PAD(footprint)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+    pad.SetLayerSet(pcbnew.PAD.PTHMask())
+    pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+    pad.SetSize(_native_position(pcbnew, 1.6, 1.6))
+    pad.SetDrillSize(_native_position(pcbnew, 0.8, 0.8))
+    pad.SetPosition(_native_position(pcbnew, 60, 30))
+    pad.SetNet(net)
+    pad.Padstack().SetUnconnectedLayerMode(pcbnew.UNCONNECTED_LAYER_MODE_REMOVE_ALL)
+    footprint.Add(pad)
+    board.Add(footprint)
+    track = pcbnew.PCB_TRACK(board)
+    track.SetStart(via.GetPosition())
+    track.SetEnd(pad.GetPosition())
+    track.SetLayer(pcbnew.In1_Cu)
+    track.SetWidth(pcbnew.FromMM(0.2))
+    track.SetNet(net)
+    board.Add(track)
+    # The PCB editor keeps the open board's connectivity up to date.
+    board.BuildConnectivity()
+
+
+def _plotted_lands(
+    pcbnew: ModuleType, board: Any, directory: Path
+) -> dict[str, list[tuple[float, float]]]:
+    """Plot each copper layer and return where it flashes a land, in millimetres."""
+    directory.mkdir()
+    controller = pcbnew.PLOT_CONTROLLER(board)
+    options = controller.GetPlotOptions()
+    options.SetOutputDirectory(str(directory))
+    options.SetPlotFrameRef(False)
+    lands = {}
+    try:
+        for name in ("F_Cu", "In1_Cu", "In2_Cu", "B_Cu"):
+            controller.SetLayer(getattr(pcbnew, name))
+            assert controller.OpenPlotfile(name, pcbnew.PLOT_FORMAT_GERBER)
+            assert controller.PlotLayer()
+            path = Path(controller.GetPlotFileName())
+            controller.ClosePlot()
+            gerber = path.read_text(encoding="utf-8")
+            assert "%FSLAX46Y46*%" in gerber
+            # Gerber's Y axis points up; the board's points down.
+            lands[name] = sorted(
+                (int(x) / 1e6, -int(y) / 1e6)
+                for x, y in re.findall(r"^X(-?\d+)Y(-?\d+)D03\*$", gerber, re.M)
+            )
+    finally:
+        controller.ClosePlot()
+    return lands
+
+
+def test_native_variant_plot_keeps_lands_that_only_a_track_joins(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """KiCad drops an unused land by the board's connectivity, so the copy needs its own."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    _join_on_an_inner_layer(pcbnew, board)
+    opened = _plotted_lands(pcbnew, board, tmp_path / "open")
+    assert opened["In1_Cu"] == [(50, 30), (60, 30)]
+    assert opened["In2_Cu"] == []
+
+    view = runtime.session.board_session.backend.board_view("A")
+    try:
+        assert _plotted_lands(pcbnew, view.board, tmp_path / "variant") == opened
+    finally:
+        view.close()
 
 
 @pytest.mark.parametrize("start", ["cold", "warm", "reopened"])

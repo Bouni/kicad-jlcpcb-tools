@@ -59,6 +59,9 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def GetCurrentVariant(self) -> str:
             return self.variant
 
+        def BuildConnectivity(self) -> bool:
+            return state.failure != "connectivity"
+
         def SynchronizeProperties(self) -> None:
             if state.failure == "properties":
                 raise RuntimeError("properties unavailable")
@@ -118,7 +121,9 @@ def test_a_view_leaves_the_open_board_alone_and_is_released_once(
         _ = view.board
 
 
-@pytest.mark.parametrize("failure", ["variant", "project", "properties"])
+@pytest.mark.parametrize(
+    "failure", ["variant", "connectivity", "project", "properties"]
+)
 def test_a_view_that_cannot_be_made_releases_its_copy(
     native: SimpleNamespace, failure: str
 ) -> None:
@@ -230,6 +235,9 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
         copy.SetEnabledLayers.side_effect = lambda layers: layers.read()
         copy.GetCurrentVariant.side_effect = lambda: (
             calls.append("GetCurrentVariant") or "A"
+        )
+        copy.BuildConnectivity.side_effect = lambda: (
+            calls.append("BuildConnectivity") or True
         )
         copy.SynchronizeProperties.side_effect = lambda: read("project variables")
         copy.GetProperties.side_effect = lambda: calls.append("GetProperties") or {}

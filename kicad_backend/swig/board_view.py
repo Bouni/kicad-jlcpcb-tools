@@ -112,6 +112,11 @@ def _copy_board(
         clone.SetCurrentVariant(variant)
         if str(clone.GetCurrentVariant()) != variant:
             raise BackendError(f"KiCad could not select design variant {variant!r}")
+        # Opening a board works out what its copper joins; parsing one does not.
+        # KiCad goes by that to plot the land of a via or pad that drops its
+        # unused ones, and would leave out each land only a track joins.
+        if not clone.BuildConnectivity():
+            raise BackendError("KiCad could not work out what the copy's copper joins")
         guard()
         clone.SetFileName(source.GetFileName())
         guard()
