@@ -133,18 +133,30 @@ def _end_of_databases(parts: tuple[str, ...]) -> Optional[int]:
     return None
 
 
-def _new_place(path: str, folder: Path) -> Optional[Path]:
-    """Return where a file in the databases' old folder is once they are in another.
+def _is_file_itself(path: Path) -> bool:
+    """Whether this is a file, and not a link to one: the records name no links."""
+    return os.path.isfile(path) and _real(path) == path
 
-    None for a file that is there already, and unless the old one is an installed
+
+def _new_places(path: str, folder: Path) -> list[Path]:
+    """Return where a file in the databases' old folder can be once they moved.
+
+    Nowhere if it is in ``folder`` already, or if the old one is not an installed
     plugin's. Only then does the path itself say which part of it was the folder.
+
+    The first place is in ``folder``. If the file is not there, the user can have
+    chosen one inside the old folder, which now is above it. So add the nearest file
+    there.
     """
     if folder in Path(path).parents:
-        return None
+        return []
     # This reads both kinds of path: the files can come from another computer.
     parts = PureWindowsPath(path).parts
     end = _end_of_databases(parts)
-    return folder.joinpath(*parts[end:]) if end else None
+    if not end:
+        return []
+    places = [above.joinpath(*parts[end:]) for above in (folder, *folder.parents)]
+    return [places[0], next(filter(_is_file_itself, places), places[0])]
 
 
 def follow_moved_archives(database: Path, folder: Path) -> None:
@@ -161,26 +173,37 @@ def follow_moved_archives(database: Path, folder: Path) -> None:
     """
     folder = Path(*folder.parts[: _end_of_databases(folder.parts)]).resolve()
 
-    def new_record(key: object) -> Optional[tuple[str, str]]:
-        """Return the key and the path of an archive in the new folder."""
+    def new_records(key: object) -> list[tuple[str, Path]]:
+        """Return the keys and the paths an archive can have by now."""
         record = _IMPORT_KEY.fullmatch(key) if isinstance(key, str) else None
-        path = _new_place(record[1], folder) if record else None
-        return (f"rotation:{path}:rotation", str(path)) if path else None
+        paths = _new_places(record[1], folder) if record else []
+        return [(f"rotation:{path}:rotation", path) for path in paths]
 
     with closing(sqlite3.connect(database)) as con:
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master")}
         done, waiting = (
-            [key for (key,) in con.execute(f"SELECT migration_key FROM {table}")]
+            dict(con.execute(f"SELECT migration_key, source FROM {table}"))
             if table in tables
-            else []
+            else {}
             for table in ("correction_migrations", "correction_migration_state")
         )
-        finished = {record for key in done if (record := new_record(key))}
-        finished = {record for record in finished if record[0] not in done}
+        finished = {
+            (new, str(path))
+            for key in done
+            for new, path in new_records(key)
+            if new not in done
+        }
+        # Above the folder, only a file that a link beside the database leads to is
+        # the archive. The library would import any other one as well.
+        beside = {
+            key: _real(database.parent / PureWindowsPath(str(source)).name)
+            for key, source in waiting.items()
+        }
         unfinished = [
-            (*record, key)
+            (new, str(path), key)
             for key in waiting
-            if (record := new_record(key)) and os.path.exists(record[1])
+            for new, path in new_records(key)
+            if _is_file_itself(path) and (folder in path.parents or path == beside[key])
         ]
         if not finished and not unfinished:
             return

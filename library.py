@@ -389,6 +389,7 @@ class Library:
             self.correctionsdb_file = ""
             self.correction_scope_issues = error.issues
             self.logger.warning("Correction scope is unavailable: %s", error)
+            self._follow_moved_archives()
             return
 
         self.correction_scope_issues = ()
@@ -420,17 +421,17 @@ class Library:
             self.logger.warning("Correction storage is unavailable: %s", error)
 
     def _follow_moved_archives(self) -> None:
-        """Update the global records of imports for a project with its own rules.
+        """Update the global records of imports for a project that does not need them.
 
-        This version needs them only for the global rules. But an older one can open
-        the folder next, and would import the archives in it again.
+        An older version can open the folder next, with a project that uses the
+        global rules, and would import the archives in it again.
         """
         target = Path(self.globalcorrectionsdb_file)
-        if target.exists():
-            try:
+        try:
+            if target.exists():
                 follow_moved_archives(target, Path(self.datadir))
-            except (sqlite3.Error, OSError) as error:
-                self.logger.warning("Correction records are outdated: %s", error)
+        except (sqlite3.Error, OSError) as error:
+            self.logger.warning("Correction records are outdated: %s", error)
 
     def _sqlite_table_present(self, db_path: str, table: str) -> bool:
         """Return True when an ordinary table exists in a readable SQLite file."""

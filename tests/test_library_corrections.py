@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import FrozenInstanceError
+import errno
 import os
 from pathlib import Path
 import sqlite3
@@ -433,8 +434,13 @@ def test_a_library_not_selected_now_keeps_its_record_too(
     assert correction_values(moved) == []
 
 
-def test_an_archive_left_behind_is_still_transferred(installed: Any, new: Path) -> None:
+@pytest.mark.parametrize("other", [False, True])
+def test_an_archive_left_behind_is_still_transferred(
+    installed: Any, new: Path, tmp_path: Path, other: bool
+) -> None:
     """The user can copy global.db alone to the folder they chose."""
+    if other:
+        seed_legacy(tmp_path / Path(installed.rotationsdb_file).name, [("other", 180)])
     seed_legacy(installed.rotationsdb_file, [("custom", 90)])
     install_abort_trigger(installed.correctionsdb_file, pattern="custom")
     assert installed.migrate_corrections()
@@ -447,6 +453,114 @@ def test_an_archive_left_behind_is_still_transferred(installed: Any, new: Path) 
 
     assert moved.migrate_corrections() == ()
     assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
+
+
+@pytest.mark.parametrize("chosen", ["mine", "mine/deep", "jlcpcb"])
+@pytest.mark.parametrize("target", ["chosen by the user", "elsewhere/jlcpcb"])
+@pytest.mark.parametrize("before", ["finished", "unfinished"])
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_folder_from_among_the_databases_can_move_anywhere(
+    library: Any, tmp_path: Path, chosen: str, target: str, before: str, linked: bool
+) -> None:
+    """It moves with the others, as the log tells the user to."""
+    documents = tmp_path
+    if linked:
+        if os.name == "nt":
+            pytest.skip("links need a privilege on Windows")
+        documents = tmp_path / "Documents"
+        documents.symlink_to(tmp_path)
+    inside = moved_library(library, documents / INSTALLED / "jlcpcb" / chosen)
+    seed_legacy(inside.rotationsdb_file, [("custom", 90)])
+    if before == "finished":
+        assert inside.migrate_corrections() == ()
+        execute(inside.correctionsdb_file, "DELETE FROM correction")
+    else:
+        install_abort_trigger(inside.correctionsdb_file, pattern="custom")
+        assert inside.migrate_corrections()
+        execute(inside.correctionsdb_file, "DROP TRIGGER fail_write")
+
+    moved = moved_library(inside, tmp_path / target / chosen)
+
+    assert moved.migrate_corrections() == ()
+    expected = [] if before == "finished" else [("custom", 90, (0.0, 0.0))]
+    assert correction_values(moved) == expected
+    assert moved.unfinished_correction_transfers() == ()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("chosen", ["", "mine"])
+@pytest.mark.parametrize("name", ["custom.db", "rotations.db"])
+def test_a_linked_file_in_a_folder_keeps_its_place_in_every_move(
+    library: Any, tmp_path: Path, chosen: str, name: str
+) -> None:
+    """Its record names the file itself, and not where the plugin looked for it."""
+    moved = moved_library(library, tmp_path / INSTALLED / "jlcpcb" / chosen)
+    file = Path(moved.datadir) / "archive" / name
+    file.parent.mkdir()
+    seed_legacy(file, [("deleted", 90)])
+    Path(moved.rotationsdb_file).symlink_to(Path("archive") / name)
+    assert moved.migrate_corrections() == ()
+    execute(moved.correctionsdb_file, "DELETE FROM correction")
+
+    for place in (f"plugins/{PACKAGE_ID}/jlcpcb", "chosen by the user"):
+        moved = moved_library(moved, tmp_path / place / chosen)
+        assert moved.migrate_corrections() == ()
+        assert correction_values(moved) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("absolute", [False, True])
+def test_an_unfinished_transfer_of_a_linked_file_can_move_twice(
+    installed: Any, tmp_path: Path, absolute: bool
+) -> None:
+    """A project with its own rules does not finish it in between."""
+    file = Path(installed.datadir) / "archive" / "custom.db"
+    file.parent.mkdir()
+    seed_legacy(file, [("custom", 90)])
+    # An absolute link leads nowhere after the first move.
+    target = file if absolute else Path("archive", "custom.db")
+    Path(installed.rotationsdb_file).symlink_to(target)
+    install_abort_trigger(installed.correctionsdb_file, pattern="custom")
+    assert installed.migrate_corrections()
+    execute(installed.correctionsdb_file, "DROP TRIGGER fail_write")
+
+    moved = moved_library(installed, tmp_path / "plugins" / PACKAGE_ID / "jlcpcb")
+    moved._follow_moved_archives()
+    moved = moved_library(moved, tmp_path / "chosen by the user")
+
+    assert moved.migrate_corrections() == ()
+    assert correction_values(moved) == [("custom", 90, (0.0, 0.0))]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+@pytest.mark.parametrize("before", ["finished", "unfinished"])
+@pytest.mark.parametrize("name", ["archive/custom.db", "rotations.db"])
+def test_a_link_out_of_a_chosen_folder_stays_known_when_all_of_them_move(
+    library: Any, tmp_path: Path, name: str, before: str
+) -> None:
+    """The archive is beside the chosen folder then, and not in it."""
+    inside = moved_library(library, tmp_path / INSTALLED / "jlcpcb" / "mine")
+    file = Path(inside.datadir).parent / name
+    file.parent.mkdir(exist_ok=True)
+    seed_legacy(file, [("custom", 90)])
+    Path(inside.rotationsdb_file).symlink_to(Path("..", name))
+    if before == "finished":
+        assert inside.migrate_corrections() == ()
+        execute(inside.correctionsdb_file, "DELETE FROM correction")
+    else:
+        install_abort_trigger(inside.correctionsdb_file, pattern="custom")
+        assert inside.migrate_corrections()
+        execute(inside.correctionsdb_file, "DROP TRIGGER fail_write")
+
+    new = tmp_path / "chosen by the user"
+    (new / name).parent.mkdir(parents=True)
+    file.rename(new / name)
+    moved = moved_library(inside, new / "mine")
+
+    assert moved.migrate_corrections() == ()
+    expected = [] if before == "finished" else [("custom", 90, (0.0, 0.0))]
+    assert correction_values(moved) == expected
+    assert moved.unfinished_correction_transfers() == ()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
@@ -483,27 +597,66 @@ def test_a_chosen_folder_inside_the_plugins_own_gains_no_records(
     assert migration_rows(inside) == recorded
 
 
-@pytest.mark.parametrize("damaged", [False, True])
-def test_a_project_with_its_own_rules_keeps_a_transfer_finished_too(
-    installed: Any, new: Path, caplog: pytest.LogCaptureFixture, damaged: bool
+@pytest.mark.parametrize("project", ["own rules", "damaged"])
+@pytest.mark.parametrize("problem", ["", "damaged", "refused", "missing"])
+def test_a_transfer_stays_finished_whatever_the_project_uses(
+    installed: Any,
+    new: Path,
+    caplog: pytest.LogCaptureFixture,
+    project: str,
+    problem: str,
 ) -> None:
     """An older version can be the next to open the folder, with another project."""
     seed_legacy(installed.rotationsdb_file, [("deleted", 90)])
     assert installed.migrate_corrections() == ()
     execute(installed.correctionsdb_file, "DELETE FROM correction")
     installed.switch_to_global_correction_database(False)
+    if project == "damaged":
+        Path(installed.localcorrectionsdb_file).write_bytes(b"damaged" * 1000)
 
     moved = moved_library(installed, new)
     target = Path(moved.globalcorrectionsdb_file)
-    if damaged:
+    if problem == "damaged":
         target.write_bytes(b"damaged" * 1000)
+    elif problem == "refused":
+        execute(
+            target,
+            "CREATE TRIGGER deny BEFORE INSERT ON correction_migrations "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+    elif problem == "missing":
+        target.unlink()
     moved.initialize_correction_database()
 
-    assert moved.correctionsdb_file == moved.localcorrectionsdb_file
-    assert ("Correction records are outdated" in caplog.text) is damaged
-    if not damaged:
+    assert moved.correctionsdb_file != moved.globalcorrectionsdb_file
+    warned = "Correction records are outdated" in caplog.text
+    assert warned is (problem in ("damaged", "refused"))
+    assert target.exists() is (problem != "missing")
+    if not problem:
         recorded = dict(migration_rows(moved))
         assert moved._legacy_migration_key(moved.rotationsdb_file) in recorded
+
+
+@pytest.mark.parametrize("project", ["own rules", "damaged"])
+def test_a_data_folder_that_cannot_be_searched_only_warns(
+    installed: Any, monkeypatch: pytest.MonkeyPatch, project: str
+) -> None:
+    """Python tells so in ``exists`` already, up to 3.13."""
+    installed.switch_to_global_correction_database(False)
+    if project == "damaged":
+        Path(installed.localcorrectionsdb_file).write_bytes(b"damaged" * 1000)
+    target, real = Path(installed.globalcorrectionsdb_file), Path.exists
+
+    def exists(path: Path) -> bool:
+        if path == target:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "exists", exists)
+        installed.initialize_correction_database()
+
+    assert installed.correctionsdb_file != str(target)
 
 
 def test_records_that_cannot_follow_only_warn(
@@ -549,14 +702,15 @@ def test_records_of_both_folders_become_one(
     }
     for place, key in keys.items():
         table, values = (
-            ("correction_migration_state", "(?, 'source', 'pending', 'wait')")
+            ("correction_migration_state", "(?, ?, 'pending', 'wait')")
             if place in waiting.split()
-            else ("correction_migrations", "(?, 'source')")
+            else ("correction_migrations", "(?, ?)")
         )
+        source = key[len("rotation:") : -len(":rotation")]
         execute(
             library.globalcorrectionsdb_file,
             f"INSERT INTO {table} VALUES {values}",
-            (key,),
+            (key, source),
         )
 
     assert library.migrate_corrections() == ()

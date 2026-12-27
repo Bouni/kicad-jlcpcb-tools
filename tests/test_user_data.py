@@ -457,6 +457,29 @@ def test_settings_follow_a_folder_the_user_moved(
     assert not install.data().waiting
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_an_older_version_finds_its_imports_if_kicads_settings_are_a_link(
+    tmp_path: Path,
+) -> None:
+    """The records name the files themselves, the settings the folder KiCad gives."""
+    install = Install(tmp_path)
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    install.used(data_path=str(old / "mine"))
+    (old / "mine").mkdir()
+    (old / "global.db").rename(old / "mine" / "global.db")
+    add_import_records(old / "mine" / "global.db")
+    install.home.mkdir(parents=True)
+    old.rename(new)
+    install.kicad.symlink_to(install.kicad.rename(tmp_path / "drive"))
+
+    install.data().move()
+
+    redirect = read_json(install.plugin / "settings.json")["library"]["data_path"]
+    assert redirect == str(new / "mine")
+    finished, _ = import_records(new / "mine" / "global.db")
+    assert record_key(new / "mine", "rotations.db") in finished
+
+
 def test_a_setting_keeps_naming_the_old_folder_while_it_is_there(
     tmp_path: Path,
 ) -> None:
@@ -854,6 +877,55 @@ def import_records(database: Path) -> tuple[set[str], list[tuple[str, str]]]:
                 "SELECT migration_key, source FROM correction_migration_state"
             ).fetchall(),
         )
+
+
+def test_a_record_keeps_its_folder_on_the_way_home(tmp_path: Path) -> None:
+    """The archive of a folder inside is not the one beside the databases."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    add_import_records(old / "global.db")
+    archive = old / "mine" / "rotations.db"
+    with closing(sqlite3.connect(old / "global.db")) as con, con:
+        con.execute(
+            "UPDATE correction_migrations SET migration_key=?, source=?",
+            (record_key(old / "mine", "rotations.db"), str(archive)),
+        )
+
+    install.data().move()
+
+    finished, _ = import_records(new / "global.db")
+    assert finished == {
+        record_key(folder / "mine", "rotations.db") for folder in (old, new)
+    }
+
+
+@pytest.mark.parametrize("stop", ["between", "never"])
+def test_another_file_above_the_new_folder_is_not_taken_for_the_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """The archive is not in the new folder yet when the records follow first."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    add_import_records(old / "global.db")
+    for name in ("rotations.db", "waiting.db"):
+        (tmp_path / name).touch()
+    real = os.rename
+
+    def rename(source: Any, target: Any) -> None:
+        real(source, target)
+        if stop == "between":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(user_data_module.os, "rename", rename)
+        with pytest.raises(KeyboardInterrupt) if stop != "never" else nullcontext():
+            install.data().move()
+    assert record_key(new, "rotations.db") in import_records(new / "global.db")[0]
+
+    install.data().move()
+    _, waiting = import_records(new / "global.db")
+    path = new.resolve() / "waiting.db"
+    assert waiting == [(f"rotation:{path}:rotation", str(path))]
 
 
 @pytest.mark.parametrize("name", ["global.db", "corrections.db"])
@@ -1366,20 +1438,23 @@ class FailingStep:
 
     def __init__(self, patch: pytest.MonkeyPatch, step: int, error: Any) -> None:
         self.step, self.error, self.count = step, error, 0
+        self.taken: set[str] = set()
         for owner, name in (
             (os, "rename"),
             (os, "replace"),
             (Path, "mkdir"),
             (tempfile, "NamedTemporaryFile"),
-            (locking, "_open_to_lock"),
-            (user_data_module, "follow_moved_archives"),
+            # The window has modules of its own.
+            (sys.modules["user_data_tests.core.file_lock"], "_open_to_lock"),
+            (sys.modules["user_data_tests.core.user_data"], "follow_moved_archives"),
         ):
-            patch.setattr(owner, name, self.watched(getattr(owner, name)))
+            patch.setattr(owner, name, self.watched(name, getattr(owner, name)))
 
-    def watched(self, real: Any) -> Any:
+    def watched(self, name: str, real: Any) -> Any:
         """Return a function that does a step, unless it is the one to fail."""
 
         def run(*args: Any, **options: Any) -> Any:
+            self.taken.add(name)
             self.count += 1
             if self.count == self.step:
                 raise self.error(errno.EACCES, "denied")
@@ -1487,6 +1562,8 @@ def test_no_step_that_fails_hides_or_restores_anything(
             if steps.count < step:
                 break
         assert step > (3 if by_hand else 5)
+        assert "_open_to_lock" in steps.taken
+        assert ("follow_moved_archives" in steps.taken) is not stays_there
 
 
 @pytest.mark.parametrize("name", [INSTALLED, "kicad-jlcpcb-tools"])
