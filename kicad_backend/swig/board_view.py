@@ -5,20 +5,23 @@ Here the board's content is parsed into a board of its own, and that one is
 switched to the variant.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 import hashlib
 import re
 from typing import Any, Optional
 import weakref
 
-from .. import BOARD_REPLACED, BackendError, BoardChanged
+from .. import BOARD_REPLACED, BackendError, BoardChanged, Unsupported
 from ..records import BoardLayers, GerberJob
+from .board_items import collection_items
 from .fab import export_drill, export_gerbers
 from .read import board_identity, read_layers, unguarded
 
 # KiCad's reader refuses a line of this many bytes, its line end included.
 _LINE_LIMIT = 16_000_000
 _QUOTED = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+# What KiCad adds around an item's copper in x and y, by mask or paste layer.
+_Margins = dict[int, tuple[int, int]]
 
 
 def _digest(content: str) -> str:
@@ -123,6 +126,201 @@ def _text_variables(clone: Any) -> tuple[tuple[str, str], ...]:
     )
 
 
+def _uuid(item: Any) -> str:
+    """Return the UUID a board item is saved with."""
+    return str(item.m_Uuid.AsString())
+
+
+def _shapes_with_mask_openings(
+    container: Any, pcbnew: Any, guard: Callable[[], None]
+) -> Iterator[Any]:
+    """Yield the shapes KiCad draws in copper and opens the solder mask over.
+
+    Only those are cast to their own class, which costs more than the rest and
+    fails for a class KiCad's bindings lack.
+    """
+    for index in range(len(container)):
+        guard()
+        item = container[index]
+        copper = item.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu)
+        if copper and str(item.GetClass()) == "PCB_SHAPE":
+            shape = item.Cast()
+            if shape.HasSolderMask():
+                yield shape
+
+
+def _items_with_margins(
+    board: Any, pcbnew: Any, guard: Callable[[], None] = unguarded
+) -> Iterator[tuple[tuple[Any, ...], Any]]:
+    """Yield each item KiCad plots by a mask or paste margin, and a key to it.
+
+    A copy's item has the key of the one it was copied from. The UUID is not
+    enough on a board a script has changed, such as a panel that repeats a part.
+    KiCad gives such items UUIDs of their own only when it next opens the board.
+
+    ``guard`` runs before each item is read.
+    """
+    guard()
+    for track in collection_items(board, "GetTracks"):
+        guard()
+        if isinstance(track, pcbnew.PCB_VIA):
+            opened = any(map(track.IsOnLayer, (pcbnew.F_Mask, pcbnew.B_Mask)))
+        else:
+            opened = track.HasSolderMask()
+        if opened:
+            start = track.GetStart()
+            yield (_uuid(track), int(start.x), int(start.y)), track
+    guard()
+    for shape in _shapes_with_mask_openings(board.Drawings(), pcbnew, guard):
+        yield (_uuid(shape),), shape
+    guard()
+    for part in board.GetFootprints():
+        guard()
+        place = part.GetPosition()
+        owner = (_uuid(part), int(place.x), int(place.y))
+        for pad in part.Pads():
+            guard()
+            yield (*owner, _uuid(pad)), pad
+        guard()
+        graphics = part.GraphicalItems()
+        for shape in _shapes_with_mask_openings(graphics, pcbnew, guard):
+            yield (*owner, _uuid(shape)), shape
+
+
+def _margins(item: Any, pcbnew: Any) -> _Margins:
+    """Read the margins KiCad plots an item with now, in x and in y.
+
+    A via has two others. Up to KiCad 10.0.8 its margin is the board's, except
+    where mask webs have a minimum width: there KiCad takes it for a track.
+    """
+    if not isinstance(item, pcbnew.PAD):  # It has the same on either side.
+        margin = int(item.GetSolderMaskExpansion())
+        if isinstance(item, pcbnew.PCB_VIA):
+            as_track = int(pcbnew.PCB_TRACK.GetSolderMaskExpansion(item))
+            return {pcbnew.F_Mask: (margin, as_track)}
+        return {pcbnew.F_Mask: (margin, margin)}
+    margins = {}
+    for layer in (pcbnew.F_Mask, pcbnew.B_Mask):
+        if item.IsOnLayer(layer):
+            margin = int(item.GetSolderMaskExpansion(layer))
+            margins[layer] = (margin, margin)
+    for layer in (pcbnew.F_Paste, pcbnew.B_Paste):
+        if item.IsOnLayer(layer):
+            paste = item.GetSolderPasteMargin(layer)
+            margins[layer] = (int(paste.x), int(paste.y))
+    return margins
+
+
+def _board_margins(
+    board: Any, pcbnew: Any, guard: Callable[[], None]
+) -> dict[tuple[Any, ...], list[_Margins]]:
+    """Read the margins of the open board's items, by the items' keys.
+
+    KiCad works them out from the project's custom rules, which it loads as it
+    opens a board. A parsed copy has none. Loading them into one leaves KiCad's
+    DRC tests with a pointer to it, and KiCad can crash on that once the copy
+    is released.
+    """
+    found: dict[tuple[Any, ...], list[_Margins]] = {}
+    for key, item in _items_with_margins(board, pcbnew, guard):
+        found.setdefault(key, []).append(_margins(item, pcbnew))
+    return found
+
+
+def _in_order(margins: Iterable[_Margins]) -> list[Any]:
+    """Sort the margins of items with one key, which a copy can hold reordered."""
+    return sorted(sorted(of_item.items()) for of_item in margins)
+
+
+def _set_margins(item: Any, wanted: _Margins, pcbnew: Any) -> None:
+    """Give an item margins of its own where it needs them."""
+    current = _margins(item, pcbnew)
+    masks = [layer for layer in (pcbnew.F_Mask, pcbnew.B_Mask) if layer in wanted]
+    if any(current[layer] != wanted[layer] for layer in masks):
+        # The sides can differ by KiCad's own limit on a negative margin, which
+        # goes by the size the pad has on each. It limits the lower one again.
+        # A via heeds this only where KiCad takes it for a track.
+        item.SetLocalSolderMaskMargin(min(wanted[layer][1] for layer in masks))
+    pastes = {pcbnew.F_Paste: pcbnew.F_Cu, pcbnew.B_Paste: pcbnew.B_Cu}
+    pastes = {layer: copper for layer, copper in pastes.items() if layer in wanted}
+    if any(current[layer] != wanted[layer] for layer in pastes):
+        # A pad's paste margin is a length and a share of its size, on both sides.
+        points = set()
+        for layer, copper in pastes.items():
+            size = item.GetSize(copper)
+            points.update(zip((size.x, size.y), wanted[layer]))
+        # KiCad takes off no more than half of a size, so a margin at that limit
+        # tells the two only if there are not enough others.
+        limited = {(size, at) for size, at in points if at <= -(size // 2)}
+        points -= limited
+        if len(points) < 2 and limited:
+            points.add(max(limited))
+        (short, at_short), (long, at_long) = min(points), max(points)
+        share = (at_long - at_short) / (long - short) if long != short else 0.0
+        item.SetLocalSolderPasteMarginRatio(share)
+        item.SetLocalSolderPasteMargin(at_long - round(share * long))
+
+
+def _check_margins(item: Any, wanted: _Margins, pcbnew: Any) -> None:
+    """Refuse an item KiCad's bindings cannot give the margins it needs."""
+    given = _margins(item, pcbnew)
+    # Rounding can put a paste margin off by KiCad's smallest unit, 1 nm.
+    if all(
+        abs(got - want) <= 1
+        for layer, pair in wanted.items()
+        for got, want in zip(given[layer], pair)
+    ):
+        return
+    if isinstance(item, pcbnew.PCB_VIA):
+        raise Unsupported(
+            "The custom rules give the board's vias different solder mask "
+            "margins. KiCad cannot plot that for a design variant. Give all "
+            "vias without tenting the same margin."
+        )
+    number = str(item.GetNumber())
+    pad = f"pad {number}" if number else "a pad"
+    raise Unsupported(
+        f"The custom rules give the front and the back of {pad} of "
+        f"{item.GetParentFootprint().GetReference()} different solder mask or paste "
+        "margins. KiCad cannot plot that for a design variant. Give both sides the "
+        "same margins, or set the pad's own in its properties."
+    )
+
+
+def _give_margins(
+    clone: Any, margins: dict[tuple[Any, ...], list[_Margins]], pcbnew: Any
+) -> None:
+    """Give a copy's items the margins read from those they were copied from."""
+    copies: dict[tuple[Any, ...], list[Any]] = {}
+    for key, item in _items_with_margins(clone, pcbnew):
+        copies.setdefault(key, []).append(item)
+    if any(key not in margins for key in copies):
+        raise BackendError("KiCad's copy of the board does not match it")
+    vias = [
+        of_via[pcbnew.F_Mask][0]
+        for key, items in copies.items()
+        if isinstance(items[0], pcbnew.PCB_VIA)
+        for of_via in margins[key]
+    ]
+    if vias:
+        # A via's margin is the board's, a negative one as far as its size allows.
+        clone.GetDesignSettings().m_SolderMaskExpansion = min(vias)
+    for key, items in copies.items():
+        wanted = _in_order(margins[key])
+        if _in_order(_margins(item, pcbnew) for item in items) == wanted:
+            continue
+        if wanted[0] != wanted[-1]:
+            raise BackendError(
+                "The custom rules give items of the board that share a UUID "
+                "different solder mask or paste margins, so a copy's cannot be told "
+                "apart. Save the board and open it again: KiCad then gives each a "
+                "UUID of its own."
+            )
+        for item in items:
+            _set_margins(item, margins[key][0], pcbnew)
+            _check_margins(item, margins[key][0], pcbnew)
+
+
 def _copy_board(
     source: Any, content: str, pcbnew: Any, variant: str, guard: Callable[[], None]
 ) -> Any:
@@ -180,10 +378,12 @@ class SwigBoardView:
         self._source_identity = board_identity(source, guard)
         content = _board_content(source, pcbnew, guard)
         self._source_digest = _digest(content)
+        margins = _board_margins(source, pcbnew, guard)
         clone = _copy_board(source, content, pcbnew, variant, guard)
         try:
             self._source(guard)
             self._shown_variables = _text_variables(clone)
+            _give_margins(clone, margins, pcbnew)
             guard()
         except BaseException:
             _release(clone)

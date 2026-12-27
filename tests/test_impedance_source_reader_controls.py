@@ -520,6 +520,9 @@ class _FreeableBoard:
             "GetProject",
             "GetCurrentVariant",
             "GetVariantNamesForUI",
+            "Tracks",
+            "Drawings",
+            "GetFootprints",
         }
         if name in native_names and object.__getattribute__(self, "closed"):
             object.__getattribute__(self, "dead_reads").append(name)
@@ -543,6 +546,12 @@ class _FreeableBoard:
     def GetVariantNamesForUI(self) -> list[str]:
         self.while_reading()
         return ["< Default >"]
+
+    def Tracks(self) -> list[Any]:
+        self.while_reading()
+        return []
+
+    Drawings = GetFootprints = Tracks
 
 
 def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
