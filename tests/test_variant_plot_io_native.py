@@ -203,6 +203,40 @@ def test_native_variant_plot_keeps_lands_that_only_a_track_joins(
         view.close()
 
 
+def test_native_copy_of_a_very_large_board(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """KiCad writes the copy's text as one line and aborts reading one so long."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew = runtime.pcbnew
+    # Text that looks like the places a line may be broken, and an escaped quote.
+    text = '\\")(" µ)(' * 10_000
+    quoted = json.dumps(text, ensure_ascii=False)
+    texts = "\n".join(
+        f'(gr_text {quoted} (at {x} 10) (layer "F.SilkS"))' for x in range(170)
+    )
+    source = tmp_path / "large.kicad_pcb"
+    source.write_text(
+        f"(kicad_pcb (version {pcbnew.SEXPR_BOARD_FILE_VERSION}) "
+        f'(generator "pcbnew")\n{texts}\n)',
+        encoding="utf-8",
+    )
+    board = pcbnew.LoadBoard(str(source))
+    swig = type(runtime.session.board_session.backend)
+    content = _view_module(runtime.session.board_session.backend)._board_content(
+        board, pcbnew
+    )
+    assert max(map(len, content.split("\n"))) > 16_000_000
+    view = swig(Editor(pcbnew, board)).board_view("")
+    try:
+        copied = [str(item.GetText()) for item in view.board.Drawings()]
+    finally:
+        view.close()
+    assert copied == [text] * 170
+
+
 @pytest.mark.parametrize("start", ["cold", "warm", "reopened"])
 def test_native_project_variables_remain_separate(
     request: pytest.FixtureRequest, tmp_path: Path, start: str

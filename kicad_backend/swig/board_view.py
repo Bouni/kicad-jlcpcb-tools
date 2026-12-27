@@ -7,6 +7,7 @@ switched to the variant.
 
 from collections.abc import Callable
 import hashlib
+import re
 from typing import Any, Optional
 import weakref
 
@@ -14,6 +15,10 @@ from .. import BOARD_REPLACED, BackendError, BoardChanged
 from ..records import BoardLayers, GerberJob
 from .fab import export_drill, export_gerbers
 from .read import board_identity, read_layers, unguarded
+
+# KiCad's reader refuses a line of this many bytes, its line end included.
+_LINE_LIMIT = 16_000_000
+_QUOTED = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 
 
 def _digest(content: str) -> str:
@@ -41,9 +46,26 @@ def _release(board: Any) -> None:
         release()
 
 
+def _broken_into_lines(content: str) -> str:
+    """Break a line wherever one item follows another, but not in quoted text."""
+    pieces, end = [], 0
+    for quoted in _QUOTED.finditer(content):
+        pieces.append(content[end : quoted.start()].replace(")(", ")\n("))
+        pieces.append(quoted.group())
+        end = quoted.end()
+    pieces.append(content[end:].replace(")(", ")\n("))
+    return "".join(pieces)
+
+
 def _parse_board(content: str, name: str, pcbnew: Any) -> Any:
     """Parse content this KiCad wrote into a board of its own; errors cite ``name``."""
     # KiCad can abort on malformed input. Never use this for arbitrary user files.
+    # It aborts on a line over its limit too, and writes most of a board as one.
+    content = _broken_into_lines(content)
+    if any(len(line) + 1 >= _LINE_LIMIT for line in content.encode().split(b"\n")):
+        raise BackendError(
+            "The board holds an item too long for KiCad to read back from a copy"
+        )
     reader = pcbnew.STRING_LINE_READER(content, name)
     board = pcbnew.PCB_IO_KICAD_SEXPR().DoLoad(reader, None, None, None, 0)
     if board is None:

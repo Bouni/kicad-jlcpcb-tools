@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kicad_backend import BoardChanged
+from kicad_backend import BackendError, BoardChanged
 from kicad_backend.swig import SwigBackend, board_view
 
 from .swig_doubles import editor
@@ -136,6 +136,32 @@ def test_a_view_that_cannot_be_made_releases_its_copy(
     assert not native.clones[0]._jlcpcb_release.alive
     assert native.source.variant == "B"
     assert native.project.settings == "source"
+
+
+def test_a_copys_text_is_broken_only_between_its_items() -> None:
+    """KiCad's reader takes a line of limited length, and text as it stands."""
+    parsed: list[str] = []
+    pcbnew = SimpleNamespace(
+        STRING_LINE_READER=lambda content, _name: parsed.append(content),
+        PCB_IO_KICAD_SEXPR=lambda: SimpleNamespace(DoLoad=lambda *_args: MagicMock()),
+    )
+    content = '(a "1)(2 \\")(\\\\")(b "\\\\")(c)(d ")("(e)(f))'
+    board_view._parse_board(content, "copy", pcbnew)
+    assert parsed == ['(a "1)(2 \\")(\\\\")\n(b "\\\\")\n(c)\n(d ")("(e)\n(f))']
+
+
+def test_a_board_with_too_long_an_item_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """KiCad would abort rather than fail, so it is not asked to read the copy."""
+    monkeypatch.setattr(board_view, "_LINE_LIMIT", 20)
+    pcbnew = MagicMock()
+    # KiCad counts bytes and the line's end, 19 of them here and then 20.
+    board_view._parse_board('(a "' + "µ" * 6 + '")\n(b)', "copy", pcbnew)
+    pcbnew.reset_mock()
+    with pytest.raises(BackendError, match="too long"):
+        board_view._parse_board('(a "x' + "µ" * 6 + '")\n(b)', "copy", pcbnew)
+    assert pcbnew.mock_calls == []
 
 
 _BOARD_READS = frozenset(

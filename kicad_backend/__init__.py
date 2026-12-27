@@ -321,7 +321,7 @@ class BoardBackend(BoardOutput, Protocol):
 
         Raise BoardChanged when no board is open, Unsupported on a KiCad
         without design variants, and BackendError when the board has no such
-        variant.
+        variant or cannot be copied.
         """
         ...
 
