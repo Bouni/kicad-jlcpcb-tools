@@ -1,0 +1,113 @@
+"""The parts list's BOM and POS checkboxes: which rows a click changes."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Optional
+
+import wx
+import wx.dataview as dv
+
+if TYPE_CHECKING:
+    from .datamodel import PartListDataModel
+
+# Windows reduces a multi-selection to the clicked row when the button is
+# released, so the selection is put back after that.
+RESTORE_DELAY_MS = 50
+
+
+class InclusionCheckboxes:
+    """Turn a click on a checkbox into rows and a state, keeping the selection.
+
+    A click on a selected row changes every selected row, and one on any
+    other row changes that row alone. Each platform's list also treats the
+    click as a selection click, at a different moment, so the selection the
+    user had is remembered here and put back. ``holding`` is true until then:
+    a selection change that arrives meanwhile is the list's own.
+
+    ``change`` gets the rows, the model column and the new state after the
+    list has finished with the click. ``restored`` is called once the
+    selection is back.
+    """
+
+    def __init__(
+        self,
+        control: dv.DataViewCtrl,
+        model: PartListDataModel,
+        change: Callable[[list[list[Any]], int, bool], None],
+        restored: Callable[[], None],
+    ) -> None:
+        self.control = control
+        self.model = model
+        self._change = change
+        self._restored = restored
+        self._pressed: Optional[list[list[Any]]] = None
+        self._kept: Optional[list[list[Any]]] = None
+        body = control.GetMainWindow() or control
+        body.Bind(wx.EVT_LEFT_DOWN, self._on_press)
+        body.Bind(wx.EVT_LEFT_DCLICK, self._on_press)
+        model.on_inclusion_click = self._on_click
+
+    @property
+    def holding(self) -> bool:
+        """Return whether a click's selection is still to be put back."""
+        return self._kept is not None
+
+    def _selected(self) -> list[list[Any]]:
+        return [self.model.ItemToObject(i) for i in self.control.GetSelections()]
+
+    def _on_press(self, event: wx.MouseEvent) -> None:
+        """Remember the selection where the list changes it before the checkbox."""
+        self._pressed = self._selected()
+        wx.CallAfter(self._forget_press)
+        event.Skip()
+
+    def _forget_press(self) -> None:
+        self._pressed = None
+
+    def _on_click(self, row: list[Any], column: int, included: bool) -> None:
+        if self._kept is None:
+            self._kept = self._selected() if self._pressed is None else self._pressed
+            wx.CallLater(RESTORE_DELAY_MS, self._restore)
+        rows = self._kept if any(kept is row for kept in self._kept) else [row]
+        # The list is still handling the click; an edit can show a dialog or
+        # refill the list.
+        wx.CallAfter(self._deliver, list(rows), column, included)
+
+    def _deliver(self, rows: list[list[Any]], column: int, included: bool) -> None:
+        if self.control:
+            self._change(rows, column, included)
+
+    def _restore(self) -> None:
+        """Select the rows that were selected before the click, where they remain."""
+        if not self.control:
+            return
+        if wx.GetMouseState().LeftIsDown():
+            wx.CallLater(RESTORE_DELAY_MS, self._restore)
+            return
+        kept = self._kept or []
+        try:
+            shown = [row for row in self.model.data if any(row is k for k in kept)]
+            selected = self._selected()
+            if len(shown) != len(selected) or any(
+                all(row is not s for s in selected) for row in shown
+            ):
+                self._select(shown)
+        finally:
+            self._kept = None
+        self._restored()
+
+    def _select(self, rows: list[list[Any]]) -> None:
+        # Selecting moves the focus on some platforms, and focusing a row
+        # scrolls to it on others, so it goes back only when it moved.
+        focused = self.control.GetCurrentItem()
+        items = dv.DataViewItemArray()
+        for row in rows:
+            items.append(self.model.ObjectToItem(row))
+        self.control.UnselectAll()
+        if not rows:
+            return
+        self.control.SetSelections(items)
+        current = self.control.GetCurrentItem()
+        if focused.IsOk() and current != focused and self.control.IsSelected(focused):
+            self.control.SetCurrentItem(focused)

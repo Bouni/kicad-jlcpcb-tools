@@ -1,0 +1,93 @@
+"""The parts list's own actions: its checkboxes and its right-click menu (#975)."""
+
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from . import part_preferences_test_support as support
+from .part_preferences_test_support import Footprint
+
+mainwindow = support.mainwindow
+make_window = support.make_window
+
+BOM, POS, LCSC = 6, 7, 3
+
+
+def _columns(window: Any) -> None:
+    window.partlist_data_model.columns = {"BOM_COL": BOM, "POS_COL": POS}
+
+
+@pytest.mark.parametrize("column, bits", [(BOM, 0x08), (POS, 0x04)])
+def test_a_checkbox_sets_the_rows_on_the_board_and_in_the_list(
+    make_window: Callable[..., Any], column: int, bits: int
+) -> None:
+    """Unticking a mixed pair excludes both; the other flag is not touched."""
+    window = make_window(
+        footprints=[Footprint("R1", bom=True, pos=True), Footprint("R2")]
+    )
+    _columns(window)
+
+    window._set_inclusion([["R1"], ["R2"]], column, False)
+
+    board = window.pcbnew.GetBoard()
+    assert board.footprints["R1"].GetAttributes() == 0x0C
+    assert board.footprints["R2"].GetAttributes() == bits
+    assert [
+        call.args[0] for call in window.partlist_data_model.set_bom_pos.call_args_list
+    ] == ["R1", "R2"]
+    window.partlist_data_model.ItemChanged.assert_not_called()
+
+
+def test_a_refused_click_draws_the_boxes_again(
+    make_window: Callable[..., Any],
+) -> None:
+    """While generation runs nothing is written, and the list shows the board."""
+    window = make_window(footprints=[Footprint("R1")])
+    _columns(window)
+    window.session.generating = True
+
+    window._set_inclusion([["R1"]], BOM, False)
+
+    assert window.pcbnew.GetBoard().footprints["R1"].GetAttributes() == 0
+    window.partlist_data_model.set_bom_pos.assert_not_called()
+    window.partlist_data_model.ItemChanged.assert_called_once_with("R1")
+
+
+@pytest.mark.parametrize("column, opens", [(BOM, False), (POS, False), (LCSC, True)])
+def test_double_clicking_a_checkbox_does_not_open_the_part_selector(
+    make_window: Callable[..., Any], column: int, opens: bool
+) -> None:
+    """The event goes on, so the list can take the second click."""
+    window = make_window()
+    _columns(window)
+    window.select_part = MagicMock()
+    event = SimpleNamespace(GetColumn=lambda: column, Skip=MagicMock())
+
+    window.OnRowActivated(event)
+
+    assert window.select_part.called is opens
+    assert event.Skip.called is not opens
+
+
+def test_the_right_click_menu_removes_the_selected_numbers(
+    make_window: Callable[..., Any], mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remove LCSC number clears the selected rows, as the button does."""
+    window = make_window(footprints=[Footprint("R1"), Footprint("R2")])
+    window.footprint_list.GetSelections.return_value = ["R2"]
+    menu = MagicMock()
+    monkeypatch.setattr(mainwindow.wx, "Menu", lambda: menu, raising=False)
+    monkeypatch.setattr(
+        mainwindow.wx, "MenuItem", lambda _menu, _id, label: label, raising=False
+    )
+
+    window.OnRightDown()
+
+    actions = {call.args[2]: call.args[1] for call in menu.Bind.call_args_list}
+    actions["Remove LCSC number"](None)
+    board = window.pcbnew.GetBoard()
+    assert board.footprints["R1"].field.text == "C100"
+    assert board.footprints["R2"].field.text == ""

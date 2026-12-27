@@ -1,0 +1,244 @@
+"""A checkbox click names its rows and leaves the selection as it was.
+
+Each list below handles a click in one platform's order, as measured on
+wxGTK and as read in the wx source for Windows and macOS.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from .wx_harness import load_siblings, module, wx_stubs
+
+BOM = 6
+
+
+class _Item:
+    def __init__(self, row: Any) -> None:
+        self.row = row
+
+    def IsOk(self) -> bool:
+        return self.row is not None
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Item) and self.row is other.row
+
+    __hash__ = None
+
+
+class _List:
+    """A multi-selection list whose selection events reach the window."""
+
+    def __init__(self, order: str) -> None:
+        self.order = order
+        self.rows = [[f"R{index}"] for index in range(6)]
+        self.data = self.rows
+        self.selected: list[Any] = []
+        self.focused: Any = None
+        self.down = False
+        self.on_selection: Callable[[], None] = lambda: None
+        self.handlers: dict[Any, Any] = {}
+        self.on_inclusion_click: Any = None
+
+    ItemToObject = staticmethod(lambda item: item.row)
+    ObjectToItem = staticmethod(_Item)
+
+    def GetMainWindow(self) -> _List:
+        return self
+
+    def Bind(self, event: Any, handler: Any) -> None:
+        self.handlers[event] = handler
+
+    def GetSelections(self) -> list[_Item]:
+        return [_Item(row) for row in self.selected]
+
+    def IsSelected(self, item: _Item) -> bool:
+        return any(row is item.row for row in self.selected)
+
+    def GetCurrentItem(self) -> _Item:
+        return _Item(self.focused)
+
+    def SetCurrentItem(self, item: _Item) -> None:
+        self.focused = item.row
+
+    def UnselectAll(self) -> None:
+        self._select([])
+
+    def SetSelections(self, items: list[_Item]) -> None:
+        self._select([item.row for item in items])
+        if self.order == "windows":
+            self.focused = items[-1].row
+
+    def _select(self, rows: list[Any]) -> None:
+        self.selected = list(rows)
+        self.on_selection()
+
+    def press(self, row: Any) -> None:
+        """Press the button on a row's ticked checkbox."""
+        self.down = True
+        was_selected = any(row is s for s in self.selected)
+        if self.order == "windows":
+            self.handlers["EVT_LEFT_DOWN"](SimpleNamespace(Skip=lambda: None))
+            self.focused = row
+            if not was_selected:
+                self._select([row])
+            self.collapse = was_selected
+        self.on_inclusion_click(row, BOM, False)
+        if self.order == "gtk":
+            self.focused = row
+            self._select([row])
+
+    def release(self, row: Any) -> None:
+        """Release it; Windows only now reduces a multi-selection."""
+        self.down = False
+        if self.order == "windows" and self.collapse:
+            self._select([row])
+
+
+class _Loop:
+    """Deferred calls: ``after`` runs on the next pass, ``later`` on a timer."""
+
+    def __init__(self) -> None:
+        self.after: list[tuple] = []
+        self.later: list[tuple] = []
+
+    def turn(self) -> None:
+        pending, self.after = self.after, []
+        for function, args in pending:
+            function(*args)
+
+    def timers(self) -> None:
+        self.turn()
+        pending, self.later = self.later, []
+        for function, args in pending:
+            function(*args)
+
+
+@pytest.fixture(params=["gtk", "windows", "mac"])
+def clicks(request: pytest.FixtureRequest) -> Iterator[SimpleNamespace]:
+    """Return a list in one platform's order with the real click handling."""
+    loop = _Loop()
+    control = _List(request.param)
+    stubs = wx_stubs()
+    wx, dv = stubs["wx"], stubs["wx.dataview"]
+    wx.EVT_LEFT_DOWN, wx.EVT_LEFT_DCLICK = "EVT_LEFT_DOWN", "EVT_LEFT_DCLICK"
+    wx.CallAfter = lambda function, *args: loop.after.append((function, args))
+    wx.CallLater = lambda _ms, function, *args: loop.later.append((function, args))
+    wx.GetMouseState = lambda: SimpleNamespace(LeftIsDown=lambda: control.down)
+    dv.DataViewItemArray = list
+    with load_siblings(
+        "_inclusion_checkbox_tests",
+        ["inclusion_checkboxes"],
+        {**stubs, "_inclusion_checkbox_tests.datamodel": module("datamodel")},
+    ) as modules:
+        changes: list[Any] = []
+        restored: list[list[str]] = []
+        seen: list[list[str]] = []
+        handler = modules["inclusion_checkboxes"].InclusionCheckboxes(
+            control,
+            control,
+            lambda rows, column, state: changes.append(
+                ([row[0] for row in rows], column, state)
+            ),
+            lambda: restored.append([row[0] for row in control.selected]),
+        )
+
+        def on_selection() -> None:
+            if not handler.holding:
+                seen.append([row[0] for row in control.selected])
+
+        def click(index: int) -> None:
+            control.press(control.rows[index])
+            loop.turn()
+            control.release(control.rows[index])
+
+        def choose(*indexes: int) -> None:
+            control.selected = [control.rows[index] for index in indexes]
+            control.focused = control.selected[-1] if indexes else None
+
+        control.on_selection = on_selection
+        yield SimpleNamespace(
+            control=control,
+            loop=loop,
+            handler=handler,
+            changes=changes,
+            restored=restored,
+            seen=seen,
+            click=click,
+            choose=choose,
+            selected=lambda: [row[0] for row in control.selected],
+        )
+
+
+def test_a_click_on_a_selected_row_changes_them_all(clicks: SimpleNamespace) -> None:
+    """All three rows take the clicked state and stay selected."""
+    clicks.choose(1, 2, 3)
+
+    clicks.click(2)
+    clicks.loop.timers()
+
+    assert clicks.changes == [(["R1", "R2", "R3"], BOM, False)]
+    assert clicks.selected() == ["R1", "R2", "R3"]
+    assert clicks.restored == [["R1", "R2", "R3"]]
+    assert clicks.seen == []
+    assert not clicks.handler.holding
+
+
+@pytest.mark.parametrize("selection", [(1, 2, 3), ()])
+def test_a_click_on_another_row_changes_that_row_alone(
+    clicks: SimpleNamespace, selection: tuple[int, ...]
+) -> None:
+    """The rows that were selected keep their state and their selection."""
+    clicks.choose(*selection)
+
+    clicks.click(5)
+    clicks.loop.timers()
+
+    assert clicks.changes == [(["R5"], BOM, False)]
+    assert clicks.selected() == [f"R{index}" for index in selection]
+
+
+def test_a_second_click_before_the_selection_is_back_uses_the_users(
+    clicks: SimpleNamespace,
+) -> None:
+    """A double-click changes the same rows twice, not the clicked row the second time."""
+    clicks.choose(1, 2, 3)
+
+    clicks.click(2)
+    clicks.click(2)
+    clicks.loop.timers()
+
+    assert [rows for rows, _column, _state in clicks.changes] == [
+        ["R1", "R2", "R3"],
+        ["R1", "R2", "R3"],
+    ]
+    assert clicks.selected() == ["R1", "R2", "R3"]
+
+
+def test_the_selection_waits_for_the_button(clicks: SimpleNamespace) -> None:
+    """A held button would undo a selection put back before its release."""
+    clicks.choose(1, 2, 3)
+    row = clicks.control.rows[2]
+
+    clicks.control.press(row)
+    clicks.loop.timers()
+    assert clicks.handler.holding
+    clicks.control.release(row)
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R1", "R2", "R3"]
+
+
+def test_rows_the_edit_removed_are_not_selected_again(clicks: SimpleNamespace) -> None:
+    """A refilled list keeps what is left of the selection."""
+    clicks.choose(1, 2, 3)
+
+    clicks.click(2)
+    clicks.control.data = [clicks.control.rows[index] for index in (0, 1, 3)]
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R1", "R3"]

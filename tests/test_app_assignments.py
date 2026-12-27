@@ -503,29 +503,149 @@ def test_an_action_on_footprints_it_cannot_tell_apart_alone_writes_nothing(
     assert session.notices.texts == []
 
 
+def _exclusions(session: Any) -> dict[str, tuple[bool, bool]]:
+    """Return each footprint's BOM and position exclusion, as the board holds them."""
+    return {
+        component.reference: (
+            component.default.exclude_from_bom,
+            component.default.exclude_from_pos,
+        )
+        for component in session.backend.snapshot().components
+    }
+
+
+def _shown(outcome: Any) -> dict[str, tuple[bool, bool]]:
+    """Return the exclusions an outcome gives the rows."""
+    return {
+        update.reference: (update.exclude_from_bom, update.exclude_from_pos)
+        for update in outcome.updates
+    }
+
+
 @pytest.mark.parametrize(
-    "bom, pos, expected",
+    "bom, pos, first, second",
     [
-        (True, False, (False, False)),
-        (False, True, (True, True)),
-        (True, True, (False, True)),
+        (True, False, (False, False), (True, False)),
+        (False, True, (True, True), (True, False)),
+        (True, True, (False, False), (True, True)),
     ],
 )
-def test_a_toggle_flips_each_footprints_own_flags(
-    app: SimpleNamespace, bom: bool, pos: bool, expected: tuple[bool, bool]
+def test_a_toggle_leaves_every_footprint_alike(
+    app: SimpleNamespace,
+    bom: bool,
+    pos: bool,
+    first: tuple[bool, bool],
+    second: tuple[bool, bool],
 ) -> None:
-    """Each footprint's flags flip from what the board read says, not the list."""
+    """Any excluded footprint means include all; the next press excludes all.
+
+    An output that is not chosen keeps each footprint's own flag, and the
+    flags come from the board read, not the list.
+    """
     session = app.session(
         app.fake.component("R1", exclude_from_bom=True),
-        app.fake.component("R2", exclude_from_pos=False),
+        app.fake.component("R2"),
     )
 
     outcome = session.toggle(["R1", "R9", "R2"], bom=bom, pos=pos)
 
     assert outcome.references == ["R1", "R2"]
-    first = session.backend.snapshot().by_reference("R1")[0].default
-    assert (first.exclude_from_bom, first.exclude_from_pos) == expected
-    assert [
-        (u.reference, u.exclude_from_bom, u.exclude_from_pos) for u in outcome.updates
-    ][0] == ("R1", *expected)
+    assert _exclusions(session)["R1"] == first
+    assert _shown(outcome) == _exclusions(session)
     assert session.backend.applied == ["change assembly exclusions"]
+    chosen = [index for index, output in enumerate((bom, pos)) if output]
+    for index in chosen:
+        assert len({flags[index] for flags in _exclusions(session).values()}) == 1
+
+    session.toggle(["R1", "R2"], bom=bom, pos=pos)
+
+    assert _exclusions(session)["R1"] == second
+
+
+@pytest.mark.parametrize("excluded", [True, False])
+def test_setting_an_exclusion_gives_a_mixed_selection_one_state(
+    app: SimpleNamespace, excluded: bool
+) -> None:
+    """Three in the BOM and two not all end up as asked, in one undo step."""
+    session = app.session(
+        *(
+            app.fake.component(
+                f"R{index}", exclude_from_bom=index > 3, exclude_from_pos=index == 1
+            )
+            for index in range(1, 6)
+        )
+    )
+    references = [f"R{index}" for index in range(1, 6)]
+
+    outcome = session.set_exclusions(references, exclude_from_bom=excluded)
+
+    assert _exclusions(session) == {
+        reference: (excluded, reference == "R1") for reference in references
+    }
+    assert _shown(outcome) == _exclusions(session)
+    assert session.backend.applied == ["change assembly exclusions"]
+
+
+def _preferred(app: SimpleNamespace, remembered: str, **options: Any) -> Any:
+    """Return a session with one 10k assigned C1 and a preference for its key."""
+    return app.session(
+        app.fake.component(
+            "R1",
+            value="10k",
+            footprint="Resistor_SMD:R_0603",
+            fields={"LCSC": "C1"},
+        ),
+        catalog=app.Catalog(preferences={("R_0603", "10k"): remembered}),
+        **options,
+    )
+
+
+def test_clearing_forgets_the_preference_that_names_the_part(
+    app: SimpleNamespace,
+) -> None:
+    """Opening the plugin again leaves the assignment empty."""
+    session = _preferred(app, "C1")
+
+    outcome = session.clear(["R1"])
+
+    assert session.catalog.preferences == {}
+    assert [message.text for message in outcome.messages] == [
+        "Forgot 1 part preference(s)."
+    ]
+    assert not session.fill_empty_assignments().ok
+    assert lcsc(session, "R1") == ""
+
+
+@pytest.mark.parametrize(
+    "remembered, settings",
+    [
+        ("C2", {}),
+        ("C1", {"part_preferences": {"remember_lcsc_assignments": False}}),
+    ],
+    ids=["names another part", "remembering is off"],
+)
+def test_clearing_keeps_a_preference_it_did_not_make(
+    app: SimpleNamespace, remembered: str, settings: dict[str, Any]
+) -> None:
+    """Only a preference naming the cleared part goes, while remembering is on."""
+    session = _preferred(app, remembered, settings=settings)
+
+    outcome = session.clear(["R1"])
+
+    assert outcome.ok and outcome.messages == ()
+    assert session.catalog.preferences == {("R_0603", "10k"): remembered}
+
+
+def test_a_preference_that_cannot_be_forgotten_leaves_the_part_cleared(
+    app: SimpleNamespace,
+) -> None:
+    """The board edit stands; a notice names what failed."""
+    session = _preferred(app, "C1")
+    session.catalog.save_failure = sqlite3.OperationalError("database is locked")
+
+    outcome = session.clear(["R1"])
+
+    assert outcome.ok and lcsc(session, "R1") == ""
+    assert session.notices.texts == [
+        "Unable to forget part preferences: database is locked"
+    ]
