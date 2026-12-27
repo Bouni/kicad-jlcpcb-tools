@@ -20,7 +20,7 @@ Nothing here imports wx or pcbnew.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import closing, suppress
+from contextlib import closing, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 import errno
@@ -249,6 +249,12 @@ class UserData:
         return self.plugin if waits else self.home
 
     @property
+    def _left(self) -> list[str]:
+        """What is in use in the plugin's folder. Only that needs the lock."""
+        names = (SETTINGS_FILENAME, _DATABASES)
+        return [name for name in names if self._folder_of(name) == self.plugin]
+
+    @property
     def waiting(self) -> bool:
         """Whether there is something that ``move`` can do."""
         if self.home == self.plugin:
@@ -301,8 +307,10 @@ class UserData:
         self._error = None
         if self.waiting:
             try:
-                with lock_file(
-                    self._lock, "another window of the plugin is using them"
+                with (
+                    lock_file(self._lock, "another window of the plugin is using them")
+                    if self._left
+                    else nullcontext()
                 ):
                     self._move_all()
             except OSError as error:
@@ -352,10 +360,7 @@ class UserData:
         Raise TimeoutError while another window is moving them: files opened now
         would be gone in a moment. Raise OSError if one could do that unnoticed.
         """
-        if self.plugin.name != _INSTALLED_FOLDER or self.plugin not in (
-            self.settings,
-            self._folder_of(_DATABASES),
-        ):
+        if self.plugin.name != _INSTALLED_FOLDER or not self._left:
             return None
         try:
             return lock_file(
@@ -374,12 +379,21 @@ class UserData:
             if _is_read_only(self.plugin):
                 # Nothing can move out of a folder that is read-only.
                 return None
-            raise OSError(
+            message = (
                 f"JLCPCB Tools cannot lock {self._lock} ({error.strerror}). Without "
                 "that, another KiCad window could move the settings and databases "
                 "while this one uses them. Try again. If that does not help, allow "
                 "access to that file and its folder."
-            ) from error
+            )
+            if self.home != self.plugin:
+                # A settings file that is home already is newer than the one here.
+                message += (
+                    f" Or close all KiCad windows, and move {' and '.join(self._left)} "
+                    f"from {self.plugin} to {self.home} yourself. Create that folder if "
+                    "there is none. Dragging to another drive only copies, so delete "
+                    "what is left behind."
+                )
+            raise OSError(message) from error
 
     def _move_all(self) -> None:
         """Move the files while no window uses them."""

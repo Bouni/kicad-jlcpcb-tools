@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -1231,11 +1232,84 @@ def test_a_window_does_not_open_if_the_system_is_out_of_locks(
         with pytest.raises(OSError, match="No locks available.* Try again") as raised:
             data.move()
     assert str(data._lock) in str(raised.value)
+    # It can be a drive where that never gets better.
+    names = f"move settings.json and jlcpcb from {install.plugin} "
+    assert (names in str(raised.value)) is knows_home
+    assert (f"to {install.home} yourself" in str(raised.value)) is knows_home
     assert contents(install.plugin) == before
 
     held = data.move()
     assert bool(held) is not knows_home
     user_data_module.release_databases(held)
+
+
+@pytest.mark.parametrize("left", ["settings.json", "jlcpcb"])
+def test_the_way_out_without_a_lock_names_only_what_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    """The old settings file stays for an older version, and is out of date."""
+    install = Install(tmp_path)
+    old = install.plugin / "jlcpcb"
+    if left == "jlcpcb":
+        install.used(data_path=str(old / "mine"))
+        (old / "mine").mkdir()
+        user_data_module.release_databases(install.data().move())
+        settings = read_json(install.home / "settings.json")
+        settings["hooks"]["pre_script"] = "/changed/since.py"
+        write_json(install.home / "settings.json", settings)
+    else:
+        install.used(data_path=str(tmp_path / "elsewhere"))
+        old.rename(tmp_path / "elsewhere")
+    error = OSError(errno.ENOLCK, "No locks available")
+    for module in (locking, sys.modules["user_data_tests.core.file_lock"]):
+        monkeypatch.setattr(module, "_try_shared_lock", MagicMock(side_effect=error))
+
+    with pytest.raises(OSError, match=f"and move {left} from ") as raised:
+        install.data().move()
+    assert "Create that folder if there is none" in str(raised.value)
+    install.home.mkdir(parents=True, exist_ok=True)
+    (install.plugin / left).rename(install.home / left)
+
+    window = window_for(install, monkeypatch)
+    window.load_settings()
+    assert window._held_databases is None
+    hook = "/changed/since.py" if left == "jlcpcb" else "/home/me/pre.py"
+    assert window.settings["hooks"]["pre_script"] == hook
+    chosen = install.home / "jlcpcb" / "mine"
+    folder = chosen if left == "jlcpcb" else tmp_path / "elsewhere"
+    assert window.settings["library"]["data_path"] == str(folder)
+    assert not window.user_data.problem
+    # An older version finds the databases too.
+    if left == "jlcpcb":
+        old_settings = read_json(install.plugin / "settings.json")
+        assert old_settings["library"]["data_path"] == str(folder)
+
+
+@pytest.mark.parametrize("chosen", [False, True])
+def test_moving_everything_by_hand_needs_no_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chosen: bool
+) -> None:
+    """The message that there is none tells the user to."""
+    install = Install(tmp_path)
+    mine = install.plugin / "jlcpcb" / "mine"
+    install.used(data_path=str(mine) if chosen else "")
+    mine.mkdir()
+    install.home.mkdir(parents=True)
+    for name in ("settings.json", "jlcpcb"):
+        (install.plugin / name).rename(install.home / name)
+    monkeypatch.setattr(
+        sys.modules["user_data_tests.core.file_lock"],
+        "_try_shared_lock",
+        MagicMock(side_effect=OSError(errno.ENOLCK, "No locks available")),
+    )
+
+    window = window_for(install, monkeypatch)
+    window.load_settings()
+
+    assert window._held_databases is None
+    assert not window.user_data.problem
+    folder = window.settings["library"]["data_path"] or window.user_data.databases
+    assert Path(folder) == install.home / "jlcpcb" / ("mine" if chosen else "")
 
 
 @pytest.mark.parametrize("mode", [0o444, 0o000])

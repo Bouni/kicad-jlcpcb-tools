@@ -102,8 +102,8 @@ def lock_file(
 
     Many can share a lock, and nobody can have one alone in the meantime. Raise
     TimeoutError with ``message`` if it is not to be had, NoLocksHere if nobody can
-    ever have it, and another OSError if only this attempt failed. Never use this for
-    a file that ``file_lock`` locks, or remove that file.
+    ever have it, and another OSError if this attempt failed. Never use this for a
+    file that ``file_lock`` locks, or remove that file.
     """
     deadline = time.monotonic() + timeout
     handle = _open_to_lock(Path(path))
