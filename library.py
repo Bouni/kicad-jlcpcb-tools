@@ -394,6 +394,7 @@ class Library:
         self.correction_scope_issues = ()
         if not use_global:
             self.correctionsdb_file = self.localcorrectionsdb_file
+            self._follow_moved_archives()
             return
         self.correctionsdb_file = self.globalcorrectionsdb_file
         try:
@@ -417,6 +418,19 @@ class Library:
         except (CorrectionDataError, OSError) as error:
             # Recovery reads report these errors while keeping the manager usable.
             self.logger.warning("Correction storage is unavailable: %s", error)
+
+    def _follow_moved_archives(self) -> None:
+        """Update the global records of imports for a project with its own rules.
+
+        This version needs them only for the global rules. But an older one can open
+        the folder next, and would import the archives in it again.
+        """
+        target = Path(self.globalcorrectionsdb_file)
+        if target.exists():
+            try:
+                follow_moved_archives(target, Path(self.datadir))
+            except (sqlite3.Error, OSError) as error:
+                self.logger.warning("Correction records are outdated: %s", error)
 
     def _sqlite_table_present(self, db_path: str, table: str) -> bool:
         """Return True when an ordinary table exists in a readable SQLite file."""

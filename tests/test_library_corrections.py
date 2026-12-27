@@ -483,6 +483,29 @@ def test_a_chosen_folder_inside_the_plugins_own_gains_no_records(
     assert migration_rows(inside) == recorded
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_project_with_its_own_rules_keeps_a_transfer_finished_too(
+    installed: Any, new: Path, caplog: pytest.LogCaptureFixture, damaged: bool
+) -> None:
+    """An older version can be the next to open the folder, with another project."""
+    seed_legacy(installed.rotationsdb_file, [("deleted", 90)])
+    assert installed.migrate_corrections() == ()
+    execute(installed.correctionsdb_file, "DELETE FROM correction")
+    installed.switch_to_global_correction_database(False)
+
+    moved = moved_library(installed, new)
+    target = Path(moved.globalcorrectionsdb_file)
+    if damaged:
+        target.write_bytes(b"damaged" * 1000)
+    moved.initialize_correction_database()
+
+    assert moved.correctionsdb_file == moved.localcorrectionsdb_file
+    assert ("Correction records are outdated" in caplog.text) is damaged
+    if not damaged:
+        recorded = dict(migration_rows(moved))
+        assert moved._legacy_migration_key(moved.rotationsdb_file) in recorded
+
+
 def test_records_that_cannot_follow_only_warn(
     modules: SimpleNamespace, installed: Any, new: Path
 ) -> None:

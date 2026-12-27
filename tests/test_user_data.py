@@ -420,6 +420,8 @@ def test_settings_follow_a_folder_the_user_moved(
     old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
     (old / "mine").mkdir()
     (old / "mine" / "pre.py").touch()
+    (old / "global.db").replace(old / chosen / "global.db")
+    add_import_records(old / chosen / "global.db")
     settings = read_json(install.plugin / "settings.json")
     settings["library"]["data_path"] = str(old / chosen)
     settings["hooks"]["pre_script"] = str(old / "mine" / "pre.py")
@@ -445,9 +447,12 @@ def test_settings_follow_a_folder_the_user_moved(
         assert read_json(install.home / "settings.json") == before
         return
     assert read_json(install.home / "settings.json") == expected
-    # An older version finds them too.
+    # An older version finds them too, and what it has imported from there.
     expected["library"]["data_path"] = str(new / chosen)
     assert read_json(install.plugin / "settings.json") == expected
+    finished, waiting = import_records(new / chosen / "global.db")
+    assert record_key(new / chosen, "rotations.db") in finished
+    assert [source for _, source in waiting] == [str(new / chosen / "waiting.db")]
     assert not install.data().waiting
 
 
@@ -904,21 +909,27 @@ def test_no_stop_makes_a_finished_import_run_again(
 
 
 @pytest.mark.parametrize("cause", ["no write", "locked"])
-@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize(("moved", "chosen"), [(False, ""), (True, ""), (True, "mine")])
 def test_records_that_cannot_be_updated_hold_the_next_step_back(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     moved: bool,
+    chosen: str,
     cause: str,
 ) -> None:
     """The databases stay, or an older version is not sent to them yet."""
-    install = Install(tmp_path).used()
+    install = Install(tmp_path)
     old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
-    add_import_records(old / "global.db")
+    before = str(old / chosen) if chosen else ""
+    install.used(data_path=before)
+    if chosen:
+        (old / chosen).mkdir()
+        (old / "global.db").rename(old / chosen / "global.db")
+    add_import_records(old / chosen / "global.db")
     if moved:
         install.home.mkdir(parents=True)
         old.rename(new)
-    database = (new if moved else old) / "global.db"
+    database = (new if moved else old) / chosen / "global.db"
     connect = functools.partial(sqlite3.connect, timeout=0)
     monkeypatch.setattr(user_data_module.sqlite3, "connect", connect)
     with closing(sqlite3.connect(database, isolation_level=None)) as other:
@@ -934,11 +945,13 @@ def test_records_that_cannot_be_updated_hold_the_next_step_back(
         assert str(database) in data.problem
         assert database.exists()
         assert install.data().waiting
-        assert read_json(install.plugin / "settings.json")["library"]["data_path"] == ""
+        redirect = read_json(install.plugin / "settings.json")["library"]["data_path"]
+        assert redirect == before
         other.execute("ROLLBACK" if cause == "locked" else "DROP TRIGGER deny")
 
     install.data().move()
-    assert record_key(new, "rotations.db") in import_records(new / "global.db")[0]
+    place = new / chosen
+    assert record_key(place, "rotations.db") in import_records(place / "global.db")[0]
     assert not install.data().waiting
 
 
@@ -1301,12 +1314,19 @@ class FailingStep:
         return run
 
 
+@pytest.mark.parametrize("own_rules", [False, True])
+@pytest.mark.parametrize("by_hand", [False, True])
 @pytest.mark.parametrize("chosen", ["", "jlcpcb", "mine"])
 @pytest.mark.parametrize("error", [PermissionError, KeyboardInterrupt])
 def test_no_step_that_fails_hides_or_restores_anything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Any, chosen: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Any,
+    chosen: str,
+    by_hand: bool,
+    own_rules: bool,
 ) -> None:
-    """The window that is opening finds it all, and so does the next one."""
+    """The window that is opening finds it all, and so do the next and an older one."""
 
     def used(root: Path) -> Install:
         """Save a preference and a hook, and delete a rule from an old archive."""
@@ -1329,7 +1349,26 @@ def test_no_step_that_fails_hides_or_restores_anything(
             con.execute("CREATE TABLE rotation (regex, correction)")
             con.execute("INSERT INTO rotation VALUES ('^DELETED', 90)")
         add_import_records(folder / "global.db")
+        if by_hand:
+            install.home.mkdir(parents=True)
+            (install.plugin / "jlcpcb").rename(install.home / "jlcpcb")
+            if hook.parent == folder:
+                hook = install.home / "jlcpcb" / "mine" / "pre.py"
         return install
+
+    def check_older(install: Install) -> None:
+        """Check that an older version does not import again where it is sent to."""
+        library = read_json(install.plugin / "settings.json")["library"]
+        folder = Path(library["data_path"] or install.plugin / "jlcpcb")
+        if (folder / "global.db").exists():
+            finished, _ = import_records(folder / "global.db")
+            assert record_key(folder, "rotations.db") in finished
+
+    if own_rules:
+        # The project has corrections of its own.
+        (tmp_path / "jlcpcb").mkdir()
+        with closing(sqlite3.connect(tmp_path / "jlcpcb" / "project.db")) as con, con:
+            con.execute("CREATE TABLE correction (regex, rotation, offset_x, offset_y)")
 
     with load_correction_modules(names=("global_db",)) as loaded:
         monkeypatch.setattr(
@@ -1343,9 +1382,11 @@ def test_no_step_that_fails_hides_or_restores_anything(
             user_data_module.release_databases(window._held_databases)
             assert library.get_part_preference("R_0603", "10k") == "C25804"
             assert Path(window.settings["hooks"]["pre_script"]).is_file()
-            with closing(sqlite3.connect(library.global_db_file)) as con:
-                rules = con.execute("SELECT regex FROM correction").fetchall()
-            assert rules == []
+            assert library.uses_global_correction_database() is not own_rules
+            if not own_rules:
+                with closing(sqlite3.connect(library.global_db_file)) as con:
+                    rules = con.execute("SELECT regex FROM correction").fetchall()
+                assert rules == []
 
         for step in range(1, 50):
             install = used(tmp_path / str(step))
@@ -1356,16 +1397,22 @@ def test_no_step_that_fails_hides_or_restores_anything(
                     window.load_settings()
                 except (KeyboardInterrupt, OSError):
                     window = None
+            check_older(install)
             if window is not None:
                 look(window)
+                if window.settings_folder != install.home:
+                    window.save_settings()
+                    check_older(install)
             window = window_for(install, monkeypatch)
             window.load_settings()
+            check_older(install)
             look(window)
-            assert (install.plugin / "jlcpcb").exists() is (chosen == "mine")
+            stays_there = chosen == "mine" and not by_hand
+            assert (install.plugin / "jlcpcb").exists() is stays_there
             assert not install.data().waiting
             if steps.count < step:
                 break
-        assert step > 5
+        assert step > (3 if by_hand else 5)
 
 
 @pytest.mark.parametrize("name", [INSTALLED, "kicad-jlcpcb-tools"])

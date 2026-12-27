@@ -397,6 +397,10 @@ class UserData:
             self._follow_moved_archives(new)
             redirected = self._redirected_settings()
             if redirected is not None:
+                for _, name, path in _paths_in(redirected):
+                    # The user can have chosen a folder among the databases.
+                    if name == "data_path" and _real(new) in path.parents:
+                        self._follow_moved_archives(path)
                 write_settings_document(self.plugin, redirected)
 
     def _follow_moved_archives(self, databases: Path) -> None:
