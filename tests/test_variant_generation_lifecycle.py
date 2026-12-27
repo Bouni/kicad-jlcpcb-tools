@@ -19,7 +19,7 @@ from copper_zones import EmptyCopperZone
 
 from .fabrication_test_support import modules as fabrication_modules
 from .generation_window_support import record_steps
-from .impedance_backend_support import WindowBackend
+from .impedance_backend_support import WindowBackend, serve_snapshots
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
     _make_window,
@@ -574,18 +574,13 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
 ) -> None:
     """Only a reviewed output clone can accompany the variant's real ZIP and CSVs."""
     plan = _reviewed_plan(generation.module)
-    report_board = SimpleNamespace(
-        filename=generation.exporter.backend.info().file_name, variant="A"
-    )
-    report_board.GetFileName = lambda: report_board.filename
-    report_board.GetCurrentVariant = lambda: report_board.variant
-    snapshot = plan.snapshot
-    # Approval describes output A; the native reader below independently supplies
-    # the actual plot board snapshot when the real output verifier reads it.
+    report_view = SimpleNamespace(board=object(), variant="A")
+    shown = replace(plan.snapshot, context_digest="what output A shows")
+    # An approval of output A is for no other output that looks the same.
     output_context = hashlib.sha256(
-        json.dumps((snapshot.context_digest, "A"), ensure_ascii=True).encode("ascii")
+        json.dumps((shown.context_digest, "A"), ensure_ascii=True).encode("ascii")
     ).hexdigest()
-    approved_snapshot = replace(snapshot, context_digest=output_context)
+    approved_snapshot = replace(shown, context_digest=output_context)
     service = importlib.import_module(
         generation.module.export_impedance_reports.__module__
     )
@@ -619,12 +614,11 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     )
     monkeypatch.setattr(
         generation.exporter,
-        "get_report_board",
-        MagicMock(return_value=report_board),
+        "get_report_view",
+        MagicMock(return_value=report_view),
         raising=False,
     )
     steps = record_steps(generation.window)
-    reads: list[tuple[Any, Any, Any]] = []
     read_stages: list[str] = []
     boundaries = {
         "render": "Validating controlled-impedance output variant",
@@ -632,25 +626,16 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         "publication": "Validating controlled-impedance captures before publication",
     }
 
-    def read_snapshot(board: Any, pcbnew: Any, *, netclass_source: Any = None) -> Any:
+    def read_snapshot(output: Any) -> Any:
         """Read output state separately from the saved approval and production verifier."""
-        reads.append((board, pcbnew, netclass_source))
         stage = steps[-1]
         read_stages.append(stage)
-        assert board is report_board
-        assert netclass_source is generation.window.pcbnew.GetBoard()
+        assert output is report_view
         if change_at is not None and stage == boundaries[change_at]:
-            return replace(snapshot, context_digest="different output variant text")
-        return snapshot
+            return replace(shown, context_digest="different output variant text")
+        return shown
 
-    adapter = importlib.import_module(
-        f"{generation.module.ImpedanceControls.__module__.rsplit('.', 1)[0]}.pcbnew_adapter"
-    )
-    monkeypatch.setattr(
-        adapter,
-        "snapshot_board",
-        read_snapshot,
-    )
+    serve_snapshots(monkeypatch, integration, read_snapshot)
     rendered_boards = []
     scratch_paths = []
 
@@ -679,7 +664,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     assert all(not path.exists() for path in scratch_paths)
     if change_at is None:
         generation.wx.MessageBox.assert_not_called()
-        assert rendered_boards == [report_board]
+        assert rendered_boards == [report_view.board]
         generation.assert_generated_outputs()
         with ZipFile(generation.paths["gerber_zip"]) as archive:
             assert archive.read("Required_impedance_control.xlsx") == b"workbook"
@@ -698,7 +683,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
             "publication": "Validating controlled-impedance captures before publication",
         }[change_at]
         assert boundary in message
-        assert rendered_boards == ([] if change_at == "render" else [report_board])
+        assert rendered_boards == ([] if change_at == "render" else [report_view.board])
         generation.assert_previous_outputs()
         assert generation.store.get_generation_count() == 1
         assert generation.hooks == ["pre"]
@@ -714,11 +699,5 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         expected_stages = expected_stages[
             : expected_stages.index(boundaries[change_at]) + 1
         ]
-    expected_read = (
-        report_board,
-        generation.window.pcbnew,
-        generation.window.pcbnew.GetBoard(),
-    )
     assert read_stages == expected_stages
-    assert reads == [expected_read] * len(expected_stages)
     generation.assert_released()

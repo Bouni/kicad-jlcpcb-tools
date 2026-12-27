@@ -6,8 +6,8 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from impedance.board_snapshot import sample_arc
 from impedance.model import Section, Trace
-from impedance.pcbnew_adapter import sample_arc
 from impedance.render import annotated_svg, compose_layer_svgs
 
 

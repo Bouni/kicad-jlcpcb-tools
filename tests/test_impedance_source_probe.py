@@ -1,4 +1,4 @@
-"""Verify diagnostic source probes without substituting their native evidence."""
+"""Verify the diagnostic source probe without substituting its native reads."""
 
 import importlib
 from pathlib import Path
@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from .impedance_snapshot_support import snapshot_board
+from .test_impedance_copper_facts import _fixture
 from .test_impedance_native_ci_selection import run_lane
 
 
@@ -24,7 +26,7 @@ def test_manual_source_probe_runs_both_diagnostics_and_preserves_failure(
         },
     )
     assert len(run.calls) == 2
-    assert "tests/test_impedance_source_evidence_native.py" in run.calls[0]
+    assert "tests/test_impedance_source_reader_native.py" in run.calls[0]
     assert run.calls[1][0] == "scripts/native_impedance_source_probe.py"
     assert run.timeouts == ["300s", "300s"]
     assert (run.artifacts / "source-pytest.log").read_text() == "proof output\n"
@@ -93,65 +95,37 @@ def test_component_profile_observes_extra_reads_and_restores_callbacks(
     """Diagnostic wrappers apply only to extra samples and preserve real failures."""
     api = importlib.import_module("scripts.native_impedance_source_probe")
     calls: list[str] = []
-
-    def polygons() -> str:
-        calls.append("polygons")
-        return "native contour"
-
-    def features() -> str:
-        return adapter._copper_polygons()
-
-    adapter = SimpleNamespace(_copper_polygons=polygons)
-    source = SimpleNamespace(
-        _feature_evidence=features,
-        settings_records=lambda: "settings",
-        text_context_records=lambda: "text",
-        project_context_records=lambda: "project",
-        read_net_classes=lambda: "class records",
-        read_coupled_nets=lambda: "coupled records",
-        netclass_context=lambda: "classes",
-        pairing_context=lambda: "pairs",
+    owner = SimpleNamespace(
+        lands=lambda: calls.append("lands"), nets=lambda: calls.append("nets")
     )
-    original = source._feature_evidence
+    originals = dict(vars(owner))
     snapshot = object()
 
     def read() -> Any:
-        assert source._feature_evidence is not original
-        for owner, name in (
-            (source, "_feature_evidence"),
-            (source, "settings_records"),
-            (source, "text_context_records"),
-            (source, "project_context_records"),
-            (source, "read_net_classes"),
-            (source, "read_coupled_nets"),
-            (source, "netclass_context"),
-            (source, "pairing_context"),
-        ):
-            getattr(owner, name)()
+        assert owner.lands is not originals["lands"]
+        owner.lands()
+        owner.nets()
         if fail:
-            raise RuntimeError("diagnostic acquisition failed")
+            raise RuntimeError("diagnostic read failed")
         return snapshot
 
     def verify(value: Any) -> None:
         assert value is snapshot
         calls.append("verify")
 
+    targets = ((owner, "lands", "read.lands"), (owner, "nets", "read.nets"))
     if fail:
-        with pytest.raises(RuntimeError, match="diagnostic acquisition failed"):
-            api.profile_acquisition_components(source, adapter, read, verify, samples=2)
+        with pytest.raises(RuntimeError, match="diagnostic read failed"):
+            api.profile_components(targets, read, verify, samples=2)
     else:
-        result = api.profile_acquisition_components(
-            source, adapter, read, verify, samples=2
-        )
-        assert result["acquisition"]["calls"] == 2
-        assert result["copper_polygon_calls"] == 2
-        assert len(result["components"]) == 8
+        result = api.profile_components(targets, read, verify, samples=2)
+        assert result["total"]["calls"] == 2
+        assert set(result["components"]) == {"read.lands", "read.nets"}
         assert all(value["calls"] == 2 for value in result["components"].values())
-        assert calls == ["polygons", "verify"] * 2
+        assert calls == ["lands", "nets", "verify"] * 2
         assert result["diagnostic_only"] is True
         assert "overlap" in result["accounting"]
-    assert source._feature_evidence is original
-    assert adapter._copper_polygons is polygons
+    assert vars(owner) == originals
 
 
 def test_focused_source_profile_preserves_normal_native_and_smoke_coverage(
@@ -212,75 +186,61 @@ def test_synthetic_spacing_uuid_seed_covers_children_deterministically() -> None
     assert len({first.m_Uuid, *(item.m_Uuid for item in first.children)}) == 3
 
 
-def test_reader_receipts_count_every_fresh_check_build_and_failure() -> None:
-    """Full builds stay distinct from cheap checks, including failed callbacks."""
-    from scripts.native_impedance_workflow import record_source_snapshot_timings
+def test_snapshot_receipts_count_every_read_and_only_real_builds() -> None:
+    """An unchanged board is read again without its snapshot being built again."""
+    from impedance import board_snapshot
+    from impedance.source_reader import SourceSnapshotReader
+    from kicad_backend.records import CopperFacts
+    from scripts.native_impedance_workflow import record_call_timings, snapshot_targets
 
-    class Reader:
-        def __init__(self) -> None:
-            self.statistics = {"hits": 0, "builds": 0, "failures": 0}
-            self.cached = None
-
-        def read(
-            self, acquire: Any, build: Any, *, owner_key: Any, force: bool = False
-        ) -> Any:
-            acquire()
-            if self.cached is not None and not force:
-                self.statistics["hits"] += 1
-                return self.cached
-            self.statistics["builds"] += 1
-            try:
-                candidate = build()
-            except RuntimeError:
-                self.statistics["failures"] += 1
-                raise
-            acquire()
-            self.cached = candidate
-            return candidate
-
-    source = SimpleNamespace(
-        SourceSnapshotReader=Reader, acquire_source_evidence=lambda: "fresh"
-    )
-    native_read = Reader.read
-    native_acquire = source.acquire_source_evidence
+    targets = snapshot_targets(board_snapshot)
+    originals = [getattr(owner, name) for owner, name, _label in targets]
     phases: dict[str, Any] = {}
-    reader = Reader()
-    snapshot = object()
+    reader = SourceSnapshotReader()
 
-    def fail() -> Any:
-        raise RuntimeError("build failed")
+    def read(*records: str) -> Any:
+        facts = CopperFacts(("F.Cu", "B.Cu"))
+        source = board_snapshot.SnapshotSource(facts, records)
+        return reader.read(lambda _guard: source)
 
-    with record_source_snapshot_timings(phases, source):
-        assert (
-            reader.read(
-                source.acquire_source_evidence, lambda: snapshot, owner_key="owned"
-            )
-            is snapshot
-        )
-        assert (
-            reader.read(
-                source.acquire_source_evidence,
-                lambda: pytest.fail("cache hit rebuilt"),
-                owner_key="owned",
-            )
-            is snapshot
-        )
-        with pytest.raises(RuntimeError, match="build failed"):
-            reader.read(
-                source.acquire_source_evidence, fail, owner_key="owned", force=True
-            )
-
-        def nested_acquire() -> Any:
-            reader.read(source.acquire_source_evidence, fail, owner_key="owned")
-            return source.acquire_source_evidence()
-
-        assert reader.read(nested_acquire, fail, owner_key="owned") is snapshot
-    assert Reader.read is native_read
-    assert source.acquire_source_evidence is native_acquire
-    assert phases["source_snapshot.read"]["calls"] == 5
-    assert phases["source_snapshot.evidence"]["calls"] == 6
-    assert phases["source_snapshot.native_evidence"]["calls"] == 6
+    with record_call_timings(phases, targets):
+        assert read() is read()
+        read("changed rules")
+    assert [getattr(owner, name) for owner, name, _label in targets] == originals
+    assert phases["source_snapshot.read"]["calls"] == 3
     assert phases["source_snapshot.build"]["calls"] == 2
-    assert phases["source_snapshot.count.hits"]["calls"] == 3
-    assert phases["source_snapshot.count.builds"]["calls"] == 2
-    assert phases["source_snapshot.count.failures"]["calls"] == 1
+    assert phases["source_snapshot.build.net_classes"]["calls"] == 2
+
+
+def test_snapshot_receipts_cover_a_board_the_script_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The smoke stages read theirs without the plugin's reader."""
+    from impedance import board_snapshot
+    from scripts.native_impedance_workflow import record_call_timings, snapshot_targets
+
+    board, module, _state = _fixture(monkeypatch)
+    phases: dict[str, Any] = {}
+    with record_call_timings(phases, snapshot_targets(board_snapshot)):
+        for _read in range(2):
+            snapshot_board(board, module)
+    for part in ("lands", "context_records", "net_classes", "build"):
+        assert phases.get(f"source_snapshot.{part}", {}).get("calls") == 2, part
+
+
+def test_snapshot_receipts_name_what_the_backend_reads_a_board_with() -> None:
+    """A renamed reader would otherwise drop out of the native receipts unseen."""
+    from impedance import board_snapshot
+    from kicad_backend import swig
+    from kicad_backend.swig import board_view, copper
+    from scripts.native_impedance_workflow import snapshot_targets
+
+    targets = snapshot_targets(board_snapshot)
+    assert all(callable(getattr(owner, name)) for owner, name, _label in targets)
+    assert {(owner, name) for owner, name, _label in targets} >= {
+        (copper, "read_lands"),
+        (copper, "read_context_records"),
+        (copper, "read_coupled_nets"),
+        (swig, "read_net_classes"),
+        (board_view, "read_net_classes"),
+    }

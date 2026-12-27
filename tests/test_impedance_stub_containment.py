@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from impedance import matching
+from impedance.board_snapshot import sample_arc
 from impedance.matching import analyze, is_pad_via_stub, validate_review
 from impedance.model import (
     EXCLUSION_COVERED_STUB,
@@ -18,8 +19,9 @@ from impedance.model import (
     Trace,
     ValidationError,
 )
-from impedance.pcbnew_adapter import BoardSnapshotError, sample_arc, snapshot_board
 from impedance.review_tracking import ImageView, LayerApproval, ReviewTracking
+from kicad_backend import BackendError
+from tests.impedance_snapshot_support import snapshot_board
 
 
 def _circle(center: tuple[int, int], diameter: int = 200_000) -> CopperFeature:
@@ -93,7 +95,7 @@ def test_native_arc_without_midpoint_api_cannot_be_captured_as_a_straight_stub()
     None
 ):
     """Missing curve APIs fail capture instead of hiding a native arc behind its chord."""
-    with pytest.raises(BoardSnapshotError, match="arc midpoint"):
+    with pytest.raises(BackendError, match="arc midpoint"):
         _native_trace(True, missing_mid=True)
 
 

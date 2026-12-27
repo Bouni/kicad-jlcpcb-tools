@@ -13,9 +13,8 @@ from typing import Any
 
 import pytest
 
-from impedance.pcbnew_adapter import snapshot_board
-from impedance.source_evidence import acquire_source_evidence
 from kicad_backend.swig.board_items import generator_items
+from tests.impedance_snapshot_support import snapshot_board
 from tests.native_kicad_support import native_bindings
 
 pytestmark = [pytest.mark.native_kicad, pytest.mark.kicad_generators]
@@ -69,24 +68,16 @@ def test_a_tuning_pattern_is_reached_and_an_empty_one_counted(
 def test_the_review_reads_a_board_with_tuning_patterns(
     native_bindings: SimpleNamespace, tmp_path: Path, members: str
 ) -> None:
-    """#930: both reads raised a SWIG TypeError from Format() on such a board."""
+    """#930: the read raised a SWIG TypeError from Format() on such a board."""
     pcbnew = native_bindings.pcbnew
     path = tmp_path / "board.kicad_pcb"
     original = _fixture(members)
     board = _load(pcbnew, path, original)
-    before = (
-        snapshot_board(board, pcbnew).context_digest,
-        acquire_source_evidence(board, pcbnew).payload,
-    )
+    before = snapshot_board(board, pcbnew).context_digest
 
     # Only the tuning pattern's own setting changes, in the same file.
     changed = original.replace("(target_length 25)", "(target_length 26)", 1)
     assert changed != original
     board = _load(pcbnew, path, changed)
-    after = (
-        snapshot_board(board, pcbnew).context_digest,
-        acquire_source_evidence(board, pcbnew).payload,
-    )
 
-    assert after[0] != before[0]
-    assert after[1] != before[1]
+    assert snapshot_board(board, pcbnew).context_digest != before

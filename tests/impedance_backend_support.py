@@ -1,8 +1,12 @@
-"""A board backend for impedance tests whose window has a pcbnew double."""
+"""Board backends and reads for impedance tests whose window has a pcbnew double."""
 
 from collections.abc import Callable
-from types import SimpleNamespace
+from dataclasses import replace
+import importlib
+from types import ModuleType, SimpleNamespace
 from typing import Any, Optional
+
+import pytest
 
 from kicad_backend.fake import FakeBackend, board_info
 from kicad_backend.records import BoardInfo, Capabilities
@@ -39,3 +43,33 @@ class WindowBackend(FakeBackend):
         filename = str(board.GetFileName())
         guard()
         return board_info(filename, token=token)
+
+
+def serve_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+    integration: ModuleType,
+    read: Callable[[Any], Any],
+) -> None:
+    """Have the controls read each board snapshot from ``read``.
+
+    ``read`` is given the backend, or the view of an output variant. The checks
+    around a read, the reuse of an equal one and the binding of its digest to
+    the variant the controls name stay the controls' own.
+    """
+    source_reader = importlib.import_module(f"{integration.__package__}.source_reader")
+    bind = importlib.import_module(
+        f"{integration.__package__}.board_snapshot"
+    )._output_digest
+
+    def build(source: tuple[Any, Optional[str]]) -> Any:
+        snapshot, variant = source
+        if variant is None:
+            return snapshot
+        return replace(snapshot, context_digest=bind(snapshot.context_digest, variant))
+
+    monkeypatch.setattr(
+        integration,
+        "read_source",
+        lambda output, _path, variant, _guard: (read(output), variant),
+    )
+    monkeypatch.setattr(source_reader, "build_snapshot", build)

@@ -20,6 +20,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
+from tests import impedance_snapshot_support
+from tests.impedance_backend_support import serve_snapshots
 from tests.test_impedance_controls import harness
 
 __all__ = ["harness"]
@@ -167,7 +169,7 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
     failure: str,
 ) -> None:
     """Probe the real harness callbacks, with only rendering and controls replaced."""
-    from impedance import palette, pcbnew_adapter, render
+    from impedance import palette, render
     from impedance.service import CapturedImage, ExportPlan
     from tests.test_impedance_native_workflow import _spacing_fixture
     from tests.test_impedance_report_pipeline import _png
@@ -196,7 +198,6 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
         source_error=False,
         palette_error=False,
         reads=0,
-        evidence_reads=0,
         renders=[],
         renderers=[],
         checked=[],
@@ -209,9 +210,8 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
         GetBoard=lambda: object(), GetMajorMinorVersion=lambda: "10.0"
     )
 
-    def read_source(candidate: Any, _native: Any) -> Any:
+    def read_source(_backend: Any) -> Any:
         """Read the owned board afresh even when the PNG already exists."""
-        assert candidate is board
         state.reads += 1
         if state.source_error:
             raise RuntimeError("Fixture source is unavailable")
@@ -222,16 +222,6 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
         if state.palette_error:
             raise OSError("Fixture palette is unavailable")
         return state.palette
-
-    source = importlib.import_module(package + ".source_evidence")
-
-    def read_evidence(candidate: Any, _native: Any) -> Any:
-        """Keep every currentness boundary fresh while reusing a structured snapshot."""
-        assert candidate is board
-        state.evidence_reads += 1
-        if state.source_error:
-            raise RuntimeError("Fixture source is unavailable")
-        return source.SourceEvidence(state.snapshot.context_digest.encode())
 
     controls: list[Any] = []
     frames: list[Any] = []
@@ -312,9 +302,7 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
             "Repeated review callbacks rerasterized one unchanged native image"
         )
         assert all(image.sha256 == first.sha256 for image in repeated)
-        assert state.evidence_reads >= 3, "Cache hits did not validate the live source"
-        assert state.reads == 1, "Unchanged review callbacks rebuilt their source"
-        assert controls[0]._live_source_reader.statistics.hits >= 2
+        assert state.reads >= 3, "Cache hits did not validate the live source"
         assert config.review_tracking.spacing_images == ()
         refreshed = preview(entry, refresh=True)
         assert refreshed.sha256 != first.sha256 and len(state.renders) == 2
@@ -368,10 +356,7 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
     dialogs.SpecificationDialog = construct
     monkeypatch.setitem(sys.modules, "impedance.dialog", dialogs)
     monkeypatch.setitem(sys.modules, "impedance.integration", harness.integration)
-    monkeypatch.setattr(pcbnew_adapter, "snapshot_board", read_source)
-    private_adapter = importlib.import_module(package + ".pcbnew_adapter")
-    monkeypatch.setattr(private_adapter, "snapshot_board", read_source)
-    monkeypatch.setattr(source, "acquire_source_evidence", read_evidence)
+    serve_snapshots(monkeypatch, harness.integration, read_source)
     monkeypatch.setattr(harness.integration, "ImpedanceControls", make_controls)
     monkeypatch.setattr(palette, "read_theme_context", read_palette)
     monkeypatch.setattr(harness.integration, "read_theme_context", read_palette)
@@ -698,11 +683,11 @@ def test_native_plan_uses_all_combined_circuits_and_keeps_each_pair_together(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     """Substitute only the native snapshot; exercise production row matching."""
-    from impedance import pcbnew_adapter
-
     case, _source = runner().fixture(name)
     snapshot = case.snapshot()
-    monkeypatch.setattr(pcbnew_adapter, "snapshot_board", lambda *_args: snapshot)
+    monkeypatch.setattr(
+        impedance_snapshot_support, "snapshot_board", lambda *_args: snapshot
+    )
     plan = runner().class_plan(case, object(), object())
     assert len(plan.config.specifications) == 2
     assert {
@@ -718,7 +703,7 @@ def test_native_pair_plan_audits_via_covered_launches_without_exporting_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Actual 0.25 mm launch stubs fit a 0.6 mm via with 0.1 mm trace copper."""
-    from impedance import matching, pcbnew_adapter
+    from impedance import matching
     from impedance.model import EXCLUSION_COVERED_STUB, Config, CopperFeature
 
     case, _source = runner().fixture("usb-differential-90-ohm")
@@ -766,7 +751,9 @@ def test_native_pair_plan_audits_via_covered_launches_without_exporting_them(
         if row.exclusion_reason == EXCLUSION_COVERED_STUB
         for trace in row.traces
     } == expected_covered
-    monkeypatch.setattr(pcbnew_adapter, "snapshot_board", lambda *_args: snapshot)
+    monkeypatch.setattr(
+        impedance_snapshot_support, "snapshot_board", lambda *_args: snapshot
+    )
 
     plan = runner().class_plan(case, object(), object())
 
@@ -785,7 +772,7 @@ def test_native_plan_rejects_unproven_covered_stub_exclusions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ignoring an audit row may never hide a real routed pair from native acceptance."""
-    from impedance import matching, pcbnew_adapter
+    from impedance import matching
     from impedance.model import EXCLUSION_COVERED_STUB, Config
 
     case, _source = runner().fixture("usb-differential-90-ohm")
@@ -798,7 +785,9 @@ def test_native_plan_rejects_unproven_covered_stub_exclusions(
             *analysis.sections[1:],
         ),
     )
-    monkeypatch.setattr(pcbnew_adapter, "snapshot_board", lambda *_args: snapshot)
+    monkeypatch.setattr(
+        impedance_snapshot_support, "snapshot_board", lambda *_args: snapshot
+    )
     monkeypatch.setattr(matching, "analyze", lambda *_args: invalid)
 
     with pytest.raises(RuntimeError, match="covered-stub.*proof"):
@@ -2081,10 +2070,9 @@ def test_custom_palette_checks_the_canvas_under_translucent_copper(
         result = runner().check_png(image_path, section, object(), wx, custom=True)
         assert result["light_canvas_pixels"] == 0
         assert result["light_plane_pixels"] > 1000
+
         # The gallery has the same valid policy when every capture is entirely
         # inside its pour. Do not require an exposed-canvas pixel elsewhere.
-        from impedance import pcbnew_adapter
-
         def synthetic_capture(
             _section: Any, destination: Path, _width: int, _height: int
         ) -> Path:
@@ -2093,7 +2081,9 @@ def test_custom_palette_checks_the_canvas_under_translucent_copper(
             return destination
 
         snapshot = object()
-        monkeypatch.setattr(pcbnew_adapter, "snapshot_board", lambda *_args: snapshot)
+        monkeypatch.setattr(
+            impedance_snapshot_support, "snapshot_board", lambda *_args: snapshot
+        )
         monkeypatch.setattr(
             render,
             "SectionRenderer",

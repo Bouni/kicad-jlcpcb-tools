@@ -8,8 +8,8 @@ import pytest
 
 from impedance.matching import analyze, validate_review
 from impedance.model import Config, LayerSettings, Specification, ValidationError
-from impedance.pcbnew_adapter import snapshot_board
 
+from .impedance_snapshot_support import snapshot_board
 from .test_impedance_netclass_native import NativeBoard, NativeNet, OpaqueKeyMap
 from .test_impedance_render import FakeTrack, pcbnew
 

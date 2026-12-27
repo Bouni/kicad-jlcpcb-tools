@@ -44,6 +44,9 @@ from .records import (
     ComponentEdit,
     ComponentRecord,
     ComponentState,
+    CopperFacts,
+    CopperLand,
+    CopperTrack,
     CourtyardShape,
     EmptyZone,
     FieldRecord,
@@ -256,15 +259,44 @@ def _write_drill(shown: BoardSnapshot, directory: str) -> None:
         _write(shown, directory, name, "Holes")
 
 
+def _shown_facts(
+    copper: CopperFacts,
+    context_layers: Mapping[str, frozenset[str]],
+    unplotted_layers: frozenset[str],
+    wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+) -> CopperFacts:
+    """Leave out the context and the outlines the caller does not want."""
+
+    def shown(track: CopperTrack) -> CopperTrack:
+        """Ask about an arc before its outline is there to see, as KiCad's reader does."""
+        bare = replace(track, outline=())
+        wanted = track.arc_mid_nm and wants_outline(bare, copper.lands)
+        return track if wanted else bare
+
+    return replace(
+        copper,
+        tracks=tuple(shown(track) for track in copper.tracks),
+        context_records=tuple(
+            record
+            for record in copper.context_records
+            if not (layers := context_layers.get(record))
+            or not layers <= unplotted_layers
+        ),
+    )
+
+
 class FakeBoardView:
     """A design variant's view: the board as it was, with that variant current."""
 
     def __init__(self, backend: "FakeBackend", variant: str) -> None:
         self.closed = False
+        self.variant = variant
         self._backend = backend
         self._shown = replace(backend.snapshot(), current_variant=variant)
         self._layers = backend.layers()
         self._zones = backend.zones
+        self._copper = backend.copper
+        self._context_layers = dict(backend.context_layers)
         self._text_variables = dict(backend.text_variables)
 
     @property
@@ -281,6 +313,25 @@ class FakeBoardView:
         """Return the layers the board had."""
         self._check_open()
         return self._layers
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Return the copper the board had, with the net classes it has now."""
+        if guard is not None:
+            guard()
+        self._check_source()
+        self._check_open()
+        copper = replace(self._copper, net_classes=self._backend.copper.net_classes)
+        facts = _shown_facts(
+            copper, self._context_layers, unplotted_layers, wants_outline
+        )
+        if guard is not None:
+            guard()
+        return facts
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Write a file for each layer, as plotted from the variant."""
@@ -311,10 +362,13 @@ class FakeBoardView:
         current = replace(
             self._backend.snapshot(), current_variant=self._shown.current_variant
         )
-        return (current, self._backend.layers(), self._backend.zones) != (
+        # KiCad keeps net classes in the project, so editing one leaves the board.
+        copper = replace(self._backend.copper, net_classes=self._copper.net_classes)
+        return (current, self._backend.layers(), self._backend.zones, copper) != (
             self._shown,
             self._layers,
             self._zones,
+            self._copper,
         )
 
     def text_variables_changed(self) -> bool:
@@ -348,6 +402,10 @@ class FakeBackend:
     ``zones`` holds the zones without copper. A refill gives each of them
     copper but those ``unfillable`` names by UUID. ``gerber_jobs`` keeps each
     job plotted from the board or a view of it. The files hold a line of text.
+
+    ``copper`` holds the board's copper, each arc with its outline, and every
+    context record. ``context_layers`` names the layers a record's thing lies
+    on; one it does not name is never left out.
     """
 
     def __init__(
@@ -378,6 +436,12 @@ class FakeBackend:
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
         self.gerber_jobs: list[GerberJob] = []
+        self.copper = CopperFacts(("F.Cu", "B.Cu"))
+        self.context_layers: dict[str, frozenset[str]] = {}
+
+    def _major(self) -> int:
+        """Return the major version of the KiCad this stands for."""
+        return int(self.capabilities.kicad_version.partition(".")[0])
 
     def settings_dir(self) -> str:
         """Return the settings folder the test gave, or ""."""
@@ -434,7 +498,7 @@ class FakeBackend:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> FakeBoardView:
         """Show the board as one of its design variants has it."""
-        major = int(self.capabilities.kicad_version.partition(".")[0])
+        major = self._major()
         if major < 10:
             raise Unsupported(f"KiCad {major} has no design variants")
         if guard is not None:
@@ -450,6 +514,26 @@ class FakeBackend:
         """Return the layers the test gave the board."""
         self.info()
         return self.board_layers
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Return the copper the test gave the board."""
+        major = self._major()
+        if major < 9:
+            raise Unsupported(
+                f"KiCad {major} does not say what copper a pad or via has on each layer"
+            )
+        self.info(guard)
+        facts = _shown_facts(
+            self.copper, self.context_layers, unplotted_layers, wants_outline
+        )
+        if guard is not None:
+            guard()
+        return facts
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Write a file for each layer, as plotted from the open board."""

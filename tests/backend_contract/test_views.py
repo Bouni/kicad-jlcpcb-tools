@@ -23,6 +23,7 @@ def test_a_view_is_there_until_it_is_closed(
     view = backend.board_view(variant)
 
     assert view.board is not None
+    assert view.variant == variant
     assert not view.closed
     view.close()
     view.close()

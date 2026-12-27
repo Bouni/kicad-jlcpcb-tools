@@ -7,10 +7,10 @@ to make one footprint's writes fail.
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 MM = 1_000_000  # KiCad's nanometres in a millimetre
 
@@ -131,6 +131,32 @@ class ZoneSpec:
         return tuple((round(cx * MM), round(cy * MM)) for cx, cy in corners)
 
 
+@dataclass(frozen=True)
+class TrackSpec:
+    """A track on one copper layer, or an arc for one with a middle (mm)."""
+
+    net: str
+    start: tuple[float, float]
+    end: tuple[float, float]
+    middle: Optional[tuple[float, float]] = None  # noqa: UP045
+    width: float = 0.2
+    layer: str = "F.Cu"
+
+
+@dataclass(frozen=True)
+class ViaSpec:
+    """A via through the whole board (mm)."""
+
+    net: str
+    at: tuple[float, float]
+    size: float = 0.6
+
+
+def point_nm(point: tuple[float, float]) -> tuple[int, int]:
+    """Return a point of a spec as KiCad holds it."""
+    return round(point[0] * MM), round(point[1] * MM)
+
+
 ZONE_MIN_WIDTH = 0.25  # mm; a narrower zone holds no copper
 
 
@@ -145,15 +171,18 @@ class Board:
     ``BOARD.Add`` adds a footprint. ``set_aux_origin(x, y)`` moves the drill
     and place file origin (nm). ``set_layers(count, names)`` gives the board
     that many copper layers and names layers, by KiCad's names. ``add_zone``
-    adds a zone that has not been filled.
+    adds a zone that has not been filled. ``add_track`` and ``add_via`` add
+    copper, a via with a land on each copper layer, ``add_text(text, layer)`` a
+    text, and ``add_net_class(name)`` a net class no net has.
 
     The rest says what the backend's KiCad holds: the fields every footprint
     has, in order, whether a footprint has a DNP flag, whether it keeps two
     fields with one name, whether a field other than Reference and Value
     can be shown, whether the fields after the built-in ones are sorted by
-    name, whether an edit may set Reference, and whether the layers of a board
-    copy can be plotted. The SWIG builder takes them from its KiCad's dialect;
-    the defaults, KiCad 10's, are the fake's.
+    name, whether an edit may set Reference, whether the layers of a board
+    copy can be plotted, and whether a pad can have a land of its own on each
+    copper layer. The SWIG builder takes them from its KiCad's dialect; the
+    defaults, KiCad 10's, are the fake's.
     """
 
     backend: Any
@@ -164,6 +193,10 @@ class Board:
     set_aux_origin: Callable[[int, int], None]
     set_layers: Callable[[int, dict[str, str]], None]
     add_zone: Callable[[ZoneSpec], None]
+    add_track: Callable[[TrackSpec], None]
+    add_via: Callable[[ViaSpec], None]
+    add_text: Callable[[str, str], None]
+    add_net_class: Callable[[str], None]
     holds_variants: bool = True
     builtin_fields: tuple[str, ...] = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp: bool = True
@@ -172,6 +205,7 @@ class Board:
     sorts_fields: bool = False
     edits_reference: bool = True
     layer_plots: bool = True
+    padstacks: bool = True
 
 
 def fake_board(
@@ -268,6 +302,9 @@ def fake_board(
 
     def set_layers(copper_count: int, names: dict[str, str]) -> None:
         backend.board_layers = fake.board_layers(copper_count, names)
+        enabled = [layer.name for layer in backend.board_layers.enabled]
+        copper = tuple(name for name in enabled if name.endswith(".Cu"))
+        backend.copper = replace(backend.copper, copper_layers=copper)
 
     def add_zone(spec: ZoneSpec) -> None:
         names = {layer.name: layer for layer in backend.board_layers.enabled}
@@ -285,6 +322,52 @@ def fake_board(
         if spec.size < ZONE_MIN_WIDTH:
             backend.unfillable.add(zone.uuid)
 
+    def add_track(spec: TrackSpec) -> None:
+        track = modules.records.CopperTrack(
+            f"track-{len(backend.copper.tracks)}",
+            spec.layer,
+            spec.net,
+            round(spec.width * MM),
+            point_nm(spec.start),
+            point_nm(spec.end),
+        )
+        if spec.middle:
+            corners = (track.start_nm, point_nm(spec.middle), track.end_nm)
+            track = replace(track, arc_mid_nm=corners[1], outline=((corners,),))
+        tracks = (*backend.copper.tracks, track)
+        backend.copper = replace(backend.copper, tracks=tracks)
+
+    def add_via(spec: ViaSpec) -> None:
+        names = [layer.name for layer in backend.board_layers.enabled]
+        copper = tuple(name for name in names if name.endswith(".Cu"))
+        size = round(spec.size * MM)
+        lands = tuple(
+            modules.records.CopperLand(
+                f"via-{len(backend.copper.lands)}",
+                "via",
+                layer,
+                spec.net,
+                "circle",
+                point_nm(spec.at),
+                (size, size),
+            )
+            for layer in copper
+        )
+        backend.copper = replace(backend.copper, lands=backend.copper.lands + lands)
+
+    def add_text(text: str, layer: str) -> None:
+        record = f"{layer}: {text}"
+        records = (*backend.copper.context_records, record)
+        backend.context_layers[record] = frozenset({layer})
+        backend.copper = replace(backend.copper, context_records=records)
+
+    def add_net_class(name: str) -> None:
+        classes = backend.copper.net_classes
+        settings = modules.records.NetClassSettings(0, (), None)
+        definitions = (*classes.definitions, (name, settings))
+        classes = replace(classes, definitions=definitions)
+        backend.copper = replace(backend.copper, net_classes=classes)
+
     return Board(
         backend,
         close,
@@ -294,4 +377,8 @@ def fake_board(
         set_aux_origin,
         set_layers,
         add_zone,
+        add_track,
+        add_via,
+        add_text,
+        add_net_class,
     )

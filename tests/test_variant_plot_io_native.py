@@ -69,7 +69,7 @@ def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
         exporter.begin_generation(snapshot, name, (), session.validate_generation)
         staging = Path(exporter._generation.directory.name)
         try:
-            clone = exporter.get_report_board()
+            clone = exporter.get_report_view().board
             assert int(clone.this) != int(board.this)
             release = clone._jlcpcb_release
             assert release.alive, "The detached plot board must have an owner"
@@ -489,7 +489,7 @@ def test_native_project_variables_remain_separate(
             backend.snapshot,
         )
         try:
-            clone = exporter.get_report_board()
+            clone = exporter.get_report_view().board
             assert int(clone.GetProject()) == identity
             assert _properties(clone)["EXPORT_TEST"] == token
             assert str(clone.GetCurrentVariant()) == "A"

@@ -543,9 +543,9 @@ def class_plan(case: Any, board: Any, pcbnew: Any) -> Any:
     """Use actual native memberships/pairs and actual widths, never fixture snapshots."""
     from impedance.matching import analyze, is_pad_via_stub
     from impedance.model import EXCLUSION_COVERED_STUB, Config
-    from impedance.pcbnew_adapter import snapshot_board
     from impedance.service import ExportPlan
     from impedance.spacing_checks import SpacingContext
+    from tests.impedance_snapshot_support import snapshot_board
 
     snapshot = snapshot_board(board, pcbnew)
     require(not snapshot.net_class_error, snapshot.net_class_error)
@@ -835,8 +835,8 @@ def render_rows(
     plan: Any, board: Any, pcbnew: Any, wx: Any, output: Path, custom: bool = False
 ) -> list[dict[str, Any]]:
     """Exercise the real PLOT_CONTROLLER renderer and scoped native cleanup."""
-    from impedance.pcbnew_adapter import snapshot_board
     from impedance.render import SectionRenderer
+    from tests.impedance_snapshot_support import snapshot_board
 
     before = snapshot_board(board, pcbnew)
     renderer = SectionRenderer(board, pcbnew)
@@ -2046,7 +2046,7 @@ def worker(
                 with measure_phase(phases, "class_plan"):
                     plan = class_plan(case, board, pcbnew)
                 if stage != "generate":
-                    from impedance import pcbnew_adapter, render
+                    from impedance import board_snapshot, render
                     from scripts import native_impedance_workflow
 
                     dialog_module = (
@@ -2055,7 +2055,7 @@ def worker(
                         else None
                     )
                     owner.enter_context(
-                        record_impedance_timings(phases, pcbnew_adapter, dialog_module)
+                        record_impedance_timings(phases, board_snapshot, dialog_module)
                     )
                     owner.enter_context(
                         record_renderer_timings(render.SectionRenderer, phases)

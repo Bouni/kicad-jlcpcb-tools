@@ -326,8 +326,6 @@ def test_native_generator_lookup_failure_restores_controls_and_discards_cached_s
                 original = controls._live_snapshot()
                 assert controls._live_snapshot() is original
                 reader = controls._live_source_reader
-                builds, hits = reader.statistics.builds, reader.statistics.hits
-                failed_reads = reader.statistics.failures
                 calls: list[str] = []
                 with monkeypatch.context() as fault:
                     native_generators = pcbnew.BOARD.Generators
@@ -349,9 +347,7 @@ def test_native_generator_lookup_failure_restores_controls_and_discards_cached_s
                 assert not controls.checkbox.GetValue()
                 assert controls.checkbox.IsEnabled()
                 assert controls.configure_button.IsEnabled()
-                assert reader.statistics.builds == builds
-                assert reader.statistics.hits == hits
-                assert reader.statistics.failures == failed_reads + 1
+                assert reader._snapshot is original
                 assert repository.load() == (saved, revision)
 
                 generator = board.ResolveItem(pcbnew.KIID(_GENERATOR_UUID))
@@ -365,7 +361,6 @@ def test_native_generator_lookup_failure_restores_controls_and_discards_cached_s
                 assert len(snapshots) == 2
                 assert snapshots[-1] != original
                 assert drafts[-1] == saved
-                assert reader.statistics.builds == builds + 1
                 assert not controls.checkbox.GetValue()
                 assert repository.load() == (saved, revision)
             finally:

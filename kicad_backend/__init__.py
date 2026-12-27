@@ -6,8 +6,8 @@ tests. The ``swig`` package implements the interface over KiCad's SWIG
 bindings, and writes edits inside KiCad's undo step. ``BoardLock`` says
 whether the board may still be trusted, for every reader and editor of
 it. Other code still works on SWIG objects, among them controlled
-impedance, DRC and the editor's selection, until later changes move it
-behind the interface.
+impedance's plots, DRC and the editor's selection, until later changes move
+it behind the interface.
 """
 
 from collections.abc import Callable, Iterator, Sequence
@@ -23,6 +23,9 @@ from .records import (
     ComponentEdit,
     ComponentRecord,
     ComponentState,
+    CopperFacts,
+    CopperLand,
+    CopperTrack,
     CoupledNets,
     CourtyardShape,
     EmptyZone,
@@ -192,12 +195,39 @@ class BoardOutput(Protocol):
     The backend is one, for the open board as the editor shows it, and so is
     a view, for the variant it shows. On the backend each of these raises
     BoardChanged when no board is open, and on a view RuntimeError once it is
-    closed. A view's exports raise BoardChanged too, once the editor has
-    another board or none.
+    closed. On a view all but ``layers`` raise BoardChanged too, once the
+    editor has another board or none.
     """
 
     def layers(self) -> BoardLayers:
         """Return the board's layers, with the names it gives them."""
+        ...
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Read the board's copper, its nets' classes and what surrounds the copper.
+
+        The context records leave out text and graphics that lie on none but
+        ``unplotted_layers``, by the names KiCad's board files give layers.
+
+        KiCad takes milliseconds to trace one arc, so ``wants_outline`` is
+        asked about each arc, with all of the board's lands. One it declines
+        comes without its outline.
+
+        A view's net classes are the open board's as they are now, since a
+        copy of a board can have lost its own.
+
+        ``guard`` is the caller's, as for the backend's ``info``: it is called
+        before the open board is read and after the last read of all.
+
+        Raise BackendError when KiCad could not give something the facts need,
+        and Unsupported on a KiCad before 9, whose pads and vias do not say
+        what copper they have on each layer.
+        """
         ...
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
@@ -234,9 +264,13 @@ class BoardView(BoardOutput, Protocol):
     def board(self) -> Any:
         """Return the backend's own board object; raise RuntimeError once closed.
 
-        Transitional: for impedance, which reads its copper from KiCad's
-        object and plots its reports from it.
+        Transitional: for impedance, which plots its images from it.
         """
+        ...
+
+    @property
+    def variant(self) -> str:
+        """The design variant it shows, "" being Default."""
         ...
 
     @property
@@ -406,6 +440,9 @@ __all__ = [
     "ComponentEdit",
     "ComponentRecord",
     "ComponentState",
+    "CopperFacts",
+    "CopperLand",
+    "CopperTrack",
     "CoupledNets",
     "CourtyardShape",
     "EditRecoveryFailed",

@@ -4,14 +4,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from impedance.board_copy import copy_for_render
-from impedance.pcbnew_adapter import snapshot_board
-from impedance.source_evidence import acquire_source_evidence
 from kicad_backend.swig.board_items import (
     collection_items,
     container_items,
     has_collection,
 )
 from kicad_backend.swig.text_context import resolve_text_context
+from tests.impedance_snapshot_support import snapshot_board
 from tests.test_impedance_board_copy import Board, module
 from tests.test_impedance_text_context import Footprint, NativeText
 
@@ -124,8 +123,8 @@ def test_impedance_board_copy_and_text_context_handle_swig45_containers() -> Non
         assert len(container_items(detached_fp.GraphicalItems())) == 1
 
 
-def test_snapshot_board_and_source_evidence_handle_swig45_containers() -> None:
-    """snapshot_board and collect_source_evidence avoid SWIG 4.5 GetTracks/GetDrawings."""
+def test_a_snapshot_handles_swig45_containers() -> None:
+    """Reading the copper and its context avoids SWIG 4.5 GetTracks/GetDrawings."""
 
     class _FakeTrack:
         def __init__(self) -> None:
@@ -182,6 +181,3 @@ def test_snapshot_board_and_source_evidence_handle_swig45_containers() -> None:
     snapshot = snapshot_board(board, pcbnew_module)
     assert len(snapshot.traces) == 1
     assert snapshot.traces[0].net == "SIG"
-
-    evidence = acquire_source_evidence(board, pcbnew_module)
-    assert evidence.payload

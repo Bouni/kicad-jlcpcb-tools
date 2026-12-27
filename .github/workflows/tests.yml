@@ -17,7 +17,7 @@ on:  # yamllint disable-line rule:truthy
         type: boolean
         default: false
       source_snapshot_probe:
-        description: Verify and measure complete source evidence
+        description: Verify and measure reading a board for impedance
         type: boolean
         default: false
       generate_runs:

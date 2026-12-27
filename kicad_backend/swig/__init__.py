@@ -15,12 +15,17 @@ from ..records import (
     BoardSnapshot,
     Capabilities,
     ComponentEdit,
+    CopperFacts,
+    CopperLand,
+    CopperTrack,
     EmptyZone,
     GerberJob,
 )
 from .board_view import SwigBoardView
+from .copper import read_copper_facts
 from .dialects import select
 from .fab import export_drill, export_gerbers
+from .net_classes import read_net_classes
 from .read import board_identity, read_info, read_layers, read_snapshot, unguarded
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
@@ -101,6 +106,31 @@ class SwigBackend:
     def layers(self) -> BoardLayers:
         """Read which layers the open board has and what it calls them."""
         return read_layers(self._board())
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Read the open board's copper as it is, without a copy of it."""
+        if not self._dialect.padstacks:
+            raise Unsupported(
+                f"KiCad {self._dialect.major} does not say what copper a pad or "
+                "via has on each layer"
+            )
+        guard = guard or unguarded
+        guard()
+        board = self._board()
+        facts = read_copper_facts(
+            board,
+            read_net_classes(board),
+            self._pcbnew,
+            unplotted_layers,
+            wants_outline,
+        )
+        guard()
+        return facts
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot layers of the open board as it is, without a copy of it."""

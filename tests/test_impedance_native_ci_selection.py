@@ -22,14 +22,14 @@ FIXTURE_CASES = {
     "tests/test_impedance_capture_optimizations.py": 1,
     "tests/test_impedance_connector_captures.py": 2,
     "tests/test_impedance_generator_controls_native.py": 6,
-    "tests/test_impedance_generator_snapshots_native.py": 10,
+    "tests/test_impedance_generator_snapshots_native.py": 9,
     "tests/test_impedance_golden_native.py": 5,
     "tests/test_impedance_metadata_native.py": 15,
     "tests/test_impedance_netclass_fixtures.py": 28,
     "tests/test_impedance_performance_native.py": 3,
     "tests/test_impedance_spacing_native.py::test_native_spacing_closeup_preserves_manufacturing_png_and_reads_actual_gap": 2,
     "tests/test_impedance_spacing_guides_native.py::test_native_reported_spacing_guides_approval_save_reopen_and_export": 4,
-    "tests/test_impedance_source_evidence_native.py": 31,
+    "tests/test_impedance_source_reader_native.py": 31,
     "tests/test_rf_impedance_fixture_realism.py": 16,
     "tests/test_rf_impedance_native.py": 168,
     "tests/test_rf_impedance_showcases.py": 2,
@@ -102,7 +102,7 @@ def run_lane(
         " ready.write_text(json.dumps({'pid':os.getpid(),'output':str(output)}))\n"
         " ready.replace(root/'native-ready.json')\n"
         " while True: signal.pause()\n"
-        "proof='tests/test_impedance_source_evidence_native.py' in args\n"
+        "proof='tests/test_impedance_source_reader_native.py' in args\n"
         "probe='scripts/native_impedance_source_probe.py' in args\n"
         "print('proof output' if proof else 'probe output' if probe else 'native stdout')\n"
         "if not proof and not probe: print('native stderr',file=sys.stderr)\n"

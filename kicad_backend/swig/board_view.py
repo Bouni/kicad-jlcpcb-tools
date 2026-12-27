@@ -5,7 +5,7 @@ Here the board's content is parsed into a board of its own, and that one is
 switched to the variant.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 import hashlib
 from operator import getitem
 import re
@@ -13,8 +13,10 @@ from typing import Any, Optional
 import weakref
 
 from .. import BOARD_REPLACED, BackendError, BoardChanged, Unsupported
-from ..records import BoardLayers, GerberJob
+from ..records import BoardLayers, CopperFacts, CopperLand, CopperTrack, GerberJob
+from .copper import read_copper_facts
 from .fab import export_drill, export_gerbers
+from .net_classes import read_net_classes
 from .read import board_identity, read_layers, unguarded
 
 # KiCad's reader refuses a line of this many bytes, its line end included.
@@ -392,8 +394,8 @@ class SwigBoardView:
     """The open board as it was when the view was made, showing one design variant.
 
     The copy borrows the open board's project, which KiCad frees with that
-    board. So plotting and the two checks refuse once the editor has another
-    board or none, and so does making the view.
+    board. So plotting, reading its copper and the two checks refuse once the
+    editor has another board or none, and so does making the view.
 
     ``guard`` runs before every read of the open board and after the last.
     """
@@ -405,6 +407,7 @@ class SwigBoardView:
         variant: str,
         guard: Callable[[], None],
     ) -> None:
+        self.variant = variant
         self._open_board = open_board
         self._pcbnew = pcbnew
         guard()
@@ -445,6 +448,24 @@ class SwigBoardView:
     def layers(self) -> BoardLayers:
         """Read which layers the copy has, which are the open board's."""
         return read_layers(self.board)
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Read the copy's copper, with the net classes of the open board."""
+        guard = guard or unguarded
+        # The copy can hold KiCad's default net settings after it is given its
+        # project. Only these come from the open board, so they are read first,
+        # while the board is known to be there.
+        net_classes = read_net_classes(self._source(guard))
+        facts = read_copper_facts(
+            self.board, net_classes, self._pcbnew, unplotted_layers, wants_outline
+        )
+        guard()
+        return facts
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot layers of the copy, with the variant's text and parts."""
