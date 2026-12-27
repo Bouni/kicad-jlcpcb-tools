@@ -45,6 +45,20 @@ def test_other_resistances_are_unchanged(description, expected):
     assert _resistor(description) == expected
 
 
+@pytest.mark.parametrize("missing", ["description", "category", "part_no", "package"])
+def test_a_catalog_record_can_miss_any_of_its_texts(missing):
+    """A damaged catalog holds NULL there, which reads like an empty text."""
+    part = {
+        "description": "SOT-23 Schottky 1A",
+        "category": "Diodes",
+        "part_no": "BAT54",
+        "package": "SOT-23",
+    }
+    assert params_for_part({**part, missing: None}) == params_for_part(
+        {**part, missing: ""}
+    )
+
+
 def test_the_module_table_of_real_descriptions_still_holds():
     """derive_params keeps its own table of LCSC descriptions; run it here."""
     derive_params.test_params_for_part()

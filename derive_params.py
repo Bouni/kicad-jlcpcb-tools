@@ -36,10 +36,11 @@ def _with_ohms(resistance: str) -> str:
 
 def params_for_part(part) -> str:
     """Derive parameters from the part description and package."""
-    description = part.get("description", "")
-    category = part.get("category", "")
-    part_no = part.get("part_no", "")
-    package = part.get("package", "")
+    # A damaged catalog can hold NULL for any of them.
+    description = part.get("description") or ""
+    category = part.get("category") or ""
+    part_no = part.get("part_no") or ""
+    package = part.get("package") or ""
 
     result = []
 
