@@ -20,6 +20,9 @@ _LOCKS: dict[str, Lock] = {}
 _REGISTRY_LOCK = Lock()
 # How many can share a lock on Windows.
 _SHARES = 100
+# What a system says about a drive that has no file locks. Any other error can be
+# gone a moment later, such as ENOLCK, which Linux gives when it is out of them.
+_NO_LOCKS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
 
 
 def _try_file_lock(handle: BinaryIO) -> None:
@@ -99,8 +102,8 @@ def lock_file(
 
     Many can share a lock, and nobody can have one alone in the meantime. Raise
     TimeoutError with ``message`` if it is not to be had, NoLocksHere if nobody can
-    have it, and another OSError if the file cannot be opened. Never use this for a
-    file that ``file_lock`` locks, or remove that file.
+    ever have it, and another OSError if only this attempt failed. Never use this for
+    a file that ``file_lock`` locks, or remove that file.
     """
     deadline = time.monotonic() + timeout
     handle = _open_to_lock(Path(path))
@@ -108,7 +111,7 @@ def lock_file(
         _wait_for_lock(lambda: _try_shared_lock(handle, shared), deadline, message)
     except BaseException as error:
         handle.close()
-        if isinstance(error, OSError) and not isinstance(error, TimeoutError):
+        if isinstance(error, OSError) and error.errno in _NO_LOCKS:
             raise NoLocksHere(error.errno, error.strerror, str(path)) from error
         raise
     return handle

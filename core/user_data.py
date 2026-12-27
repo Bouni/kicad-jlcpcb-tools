@@ -375,10 +375,10 @@ class UserData:
                 # Nothing can move out of a folder that is read-only.
                 return None
             raise OSError(
-                f"JLCPCB Tools cannot open {self._lock} ({error.strerror}). Without "
-                "it, another KiCad window could move the settings and databases while "
-                "this one uses them. Allow access to that file and its folder, and "
-                "try again."
+                f"JLCPCB Tools cannot lock {self._lock} ({error.strerror}). Without "
+                "that, another KiCad window could move the settings and databases "
+                "while this one uses them. Try again. If that does not help, allow "
+                "access to that file and its folder."
             ) from error
 
     def _move_all(self) -> None:

@@ -1194,7 +1194,7 @@ def test_no_window_opens_what_another_could_move_unnoticed(
             # A full drive has room again later.
             error = OSError(errno.ENOSPC, "full")
             patch.setattr(Path, "mkdir", MagicMock(side_effect=error))
-        with pytest.raises(OSError, match="Allow access to that file") as raised:
+        with pytest.raises(OSError, match="allow access to that file") as raised:
             data.move()
     assert str(data._lock) in str(raised.value)
     assert contents(install.plugin) == before
@@ -1202,6 +1202,27 @@ def test_no_window_opens_what_another_could_move_unnoticed(
     data._lock.rmdir()
     install.data().move()
     assert not install.data().waiting
+
+
+@pytest.mark.parametrize("knows_home", [True, False])
+def test_a_window_does_not_open_if_the_system_is_out_of_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, knows_home: bool
+) -> None:
+    """The next window can get one, and would move what this one uses."""
+    install = Install(tmp_path).used()
+    before = contents(install.plugin)
+    data = install.data() if knows_home else UserData(install.plugin, install.plugin)
+    with monkeypatch.context() as patch:
+        error = OSError(errno.ENOLCK, "No locks available")
+        patch.setattr(locking, "_try_shared_lock", MagicMock(side_effect=error))
+        with pytest.raises(OSError, match="No locks available.* Try again") as raised:
+            data.move()
+    assert str(data._lock) in str(raised.value)
+    assert contents(install.plugin) == before
+
+    held = data.move()
+    assert bool(held) is not knows_home
+    user_data_module.release_databases(held)
 
 
 @pytest.mark.parametrize("mode", [0o444, 0o000])
@@ -1215,7 +1236,7 @@ def test_a_lock_file_of_another_account_still_keeps_windows_apart(
     moving = lock_file(install.data()._lock, "")
     install.data()._lock.chmod(mode)
 
-    with pytest.raises(OSError, match="cannot open|Try again"):
+    with pytest.raises(OSError, match="Try again"):
         install.data().move()
     moving.close()
 

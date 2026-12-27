@@ -105,9 +105,25 @@ def test_a_lock_can_be_waited_for(tmp_path: Path) -> None:
     timer.join()
 
 
-@pytest.mark.parametrize("error", [errno.EACCES, errno.ENOLCK])
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (errno.EACCES, TimeoutError),
+        (errno.ENOTSUP, NoLocksHere),
+        (errno.EOPNOTSUPP, NoLocksHere),
+        (errno.ENOSYS, NoLocksHere),
+        # The next attempt can succeed, or another process have one.
+        (errno.ENOLCK, OSError),
+        (errno.ENOMEM, OSError),
+        # Windows says this for whatever it has no other number for.
+        (errno.EINVAL, OSError),
+    ],
+)
 def test_a_file_that_is_not_locked_is_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: int,
+    expected: type[OSError],
 ) -> None:
     """Only a lock that another has is worth waiting for."""
     seen = []
@@ -117,7 +133,6 @@ def test_a_file_that_is_not_locked_is_closed(
         raise OSError(error, "no")
 
     monkeypatch.setattr(locking, "_try_shared_lock", refuse)
-    expected = TimeoutError if error == errno.EACCES else NoLocksHere
     with pytest.raises(OSError) as raised:
         lock_file(tmp_path / "lock", "wait", timeout=0.1)
     assert type(raised.value) is expected
