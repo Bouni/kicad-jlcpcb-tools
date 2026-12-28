@@ -51,7 +51,9 @@ def _findings(
             {"C14663": {"100n": ["C3", "C4"], "0.1uF": ["C7"]}}
         ),
         *review.placeholder_findings(0),
-        *review.empty_zone_findings([EmptyCopperZone("ground", "GND", 0, "B.Cu", ())]),
+        *review.empty_zone_findings(
+            [EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())]
+        ),
         *review.drc_findings(len(drc_messages), drc_messages),
         review.Finding(
             review.Severity.INFO,

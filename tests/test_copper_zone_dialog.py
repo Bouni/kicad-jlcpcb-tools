@@ -122,7 +122,7 @@ def test_outline_dimensions_and_identity_survive_zoom_and_reopening(
     region = EmptyCopperZone(
         "teardrop-location",
         "VEXT",
-        0,
+        "F.Cu",
         "F.Cu",
         (
             (
@@ -152,12 +152,12 @@ def test_failed_selection_retains_its_location_and_discards_previous_image(
     """A failed second item must not leave the first item's plausible picture."""
     regions = [
         EmptyCopperZone(
-            "first", "VEXT", 0, "F.Cu", (((0, 0), (1_000_000, 0), (0, 1_000_000)),)
+            "first", "VEXT", "F.Cu", "F.Cu", (((0, 0), (1_000_000, 0), (0, 1_000_000)),)
         ),
         EmptyCopperZone(
             "broken",
             "VEXT",
-            0,
+            "F.Cu",
             "F.Cu",
             (),
             "Outline read failed",
@@ -188,7 +188,7 @@ def test_teardrop_detail_explains_type_name_and_refill_result(
     region = EmptyCopperZone(
         "teardrop-id",
         "VEXT",
-        0,
+        "F.Cu",
         "F.Cu",
         boundary,
         is_teardrop=True,
@@ -207,7 +207,7 @@ def test_teardrop_detail_explains_type_name_and_refill_result(
     stale = EmptyCopperZone(
         "teardrop-id",
         "VEXT",
-        0,
+        "F.Cu",
         "F.Cu",
         boundary,
         is_teardrop=True,

@@ -24,7 +24,7 @@ def test_physical_scale_label_survives_native_rasterization(
     selected = records.EmptyCopperZone(
         "small-teardrop",
         "VEXT",
-        0,
+        "F.Cu",
         "F.Cu",
         (((12_000_000, 8_000_000), (12_995_000, 8_000_000), (12_000_000, 8_300_000)),),
     )

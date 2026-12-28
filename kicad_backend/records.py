@@ -46,6 +46,63 @@ class Capabilities:
 
 
 @dataclass(frozen=True)
+class BoardLayer:
+    """A layer of the board."""
+
+    name: str  # KiCad's own name for it: "F.Cu", "In1.Cu", "F.Silkscreen"
+    user_name: str  # the board's name for it, KiCad's unless the user renamed it
+
+
+@dataclass(frozen=True)
+class BoardLayers:
+    """The layers a board has."""
+
+    # KiCad keeps B.Cu enabled on a board of one copper layer, so this is not
+    # how many copper layers are enabled
+    copper_count: int
+    enabled: tuple[BoardLayer, ...]  # in KiCad's order
+
+
+@dataclass(frozen=True)
+class GerberLayer:
+    """One layer to plot, and what to name its file."""
+
+    layer: str  # as BoardLayer.name
+    suffix: str  # ends the file's name, after the board's
+    description: str  # what to call it in the log and in errors
+
+
+@dataclass(frozen=True)
+class GerberJob:
+    """The layers to plot, in order, and what the user chooses to have on them."""
+
+    layers: tuple[GerberLayer, ...]
+    plot_values: bool
+    plot_references: bool
+    subtract_mask_from_silk: bool
+
+
+@dataclass(frozen=True)
+class EmptyZone:
+    """A copper zone with no filled copper on one of its copper layers or more.
+
+    A flag is None where KiCad did not give it.
+    """
+
+    uuid: str
+    name: str  # "" for none
+    net: str  # "" for none
+    empty_layers: tuple[BoardLayer, ...]  # those without copper, in the zone's order
+    # every outline the zone was drawn with, each followed by its holes
+    contours_nm: tuple[tuple[tuple[int, int], ...], ...] = ()
+    outline_error: str = ""  # why there are no contours
+    position_nm: Optional[tuple[int, int]] = None  # its place, where there are none
+    is_teardrop: Optional[bool] = None
+    is_filled: Optional[bool] = None
+    needs_refill: Optional[bool] = None
+
+
+@dataclass(frozen=True)
 class NetClassSettings:
     """What a net class sets, or what a net gets from all its classes."""
 

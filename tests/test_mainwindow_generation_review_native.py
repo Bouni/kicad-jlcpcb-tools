@@ -50,7 +50,7 @@ def _prepare(ui: Any) -> Any:
     exporter.generate_geber = partial(plot, "copper.gbr")
     exporter.generate_excellon = partial(plot, "drill.drl")
     exporter.fill_zone_regions = lambda: [
-        EmptyCopperZone("ground", "GND", 0, "B.Cu", ())
+        EmptyCopperZone("ground", "GND", "B.Cu", "B.Cu", ())
     ]
     exporter.get_part_consistency_warnings = lambda: {
         "C999": {"10k": ["R1"], "22k": ["R2"]}

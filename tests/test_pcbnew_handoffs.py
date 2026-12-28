@@ -34,7 +34,7 @@ _PLAIN_TYPES = {"BoardSnapshot", "BoardInfo", "ComponentRecord", "str"}
 _LIVE_TYPE = "BoardView"
 # What gives live objects: pcbnew itself, the window's accessors for code still
 # to move, fabrication's report board, and the backend's board view, whose board is
-# KiCad's until impedance and fabrication read and plot through the view itself.
+# KiCad's until impedance reads and plots through the view itself.
 _LIVE_ACCESSORS = (
     "GetBoard",
     "_legacy_board",
@@ -56,10 +56,9 @@ _HOLDERS = {
     "impedance/board_items.py",
     "impedance/render.py",
     "impedance/service.py",
-    # PR 4: fabrication.
-    "copper_zones.py",
+    # Impedance slice 4: what impedance takes from the window, and the variant's
+    # board, which fabrication hands it.
     "fabrication.py",
-    # Impedance slice 4: what impedance takes from the window.
     "impedance/integration.py",
     # PR 5: DRC, saving, selection, schematic and project lookups.
     "kicad_drc.py",
@@ -97,7 +96,7 @@ def _handoff(node: ast.AST, importers: set[str]) -> str:
         name = ast.unparse(node.target).rpartition(".")[2]
         return name if _holds_live(name, node.annotation) else ""
     if isinstance(node, ast.Attribute):
-        owner, name = node.value, node.attr
+        name = node.attr
     elif (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -105,12 +104,9 @@ def _handoff(node: ast.AST, importers: set[str]) -> str:
         and len(node.args) > 1
         and isinstance(node.args[1], ast.Constant)
     ):
-        owner, name = node.args[0], str(node.args[1].value)
+        name = str(node.args[1].value)
     else:
         return ""
-    # Fabrication's live board has the name a snapshot has elsewhere.
-    if name == "board" and "fabrication" in ast.unparse(owner):
-        return "fabrication.board"
     return name if "pcbnew" in name or name in _LIVE_ACCESSORS else ""
 
 
@@ -174,9 +170,6 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ("board = window._legacy_board()", ["line 1: _legacy_board"]),
         ('getattr(window, "_legacy_board", None)', ["line 1: _legacy_board"]),
         ("window._legacy_footprints(keys)", ["line 1: _legacy_footprints"]),
-        ("window.fabrication.board.Zones()", ["line 1: fabrication.board"]),
-        ('getattr(fabrication, "board", None)', ["line 1: fabrication.board"]),
-        ('getattr(w, "fabrication", None).board', ["line 1: fabrication.board"]),
         ("fabrication.get_report_board()", ["line 1: get_report_board"]),
         ("backend.board_view(name)", ["line 1: board_view"]),
         ("def f(view: BoardView): ...", ["line 1: view"]),

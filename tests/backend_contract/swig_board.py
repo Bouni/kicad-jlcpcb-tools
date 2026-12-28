@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from ..native_kicad_support import Editor, add_native_field, set_native_field
-from .support import Board, Part, Variants, uuid_owner
+from .support import ZONE_MIN_WIDTH, Board, Part, Variants, ZoneSpec, uuid_owner
 
 _PAD_LAYOUTS = {
     "smd": ("PAD_ATTRIB_SMD", "SMDMask", False),
@@ -311,6 +311,32 @@ def swig_board(
     def set_aux_origin(x: int, y: int) -> None:
         board.GetDesignSettings().SetAuxOrigin(editor.VECTOR2I(x, y))
 
+    def number(layer: str) -> int:
+        return next(
+            number
+            for number in range(editor.PCB_LAYER_ID_COUNT)
+            if board.GetStandardLayerName(number) == layer
+        )
+
+    def set_layers(copper_count: int, names: dict[str, str]) -> None:
+        board.SetCopperLayerCount(copper_count)
+        for layer, name in names.items():
+            assert board.SetLayerName(number(layer), name)
+
+    def add_zone(spec: ZoneSpec) -> None:
+        zone = editor.ZONE(board._board)
+        layers = editor.LSET()
+        for layer in spec.layers:
+            layers.AddLayer(number(layer))
+        zone.SetLayerSet(layers)
+        zone.SetZoneName(spec.name)
+        zone.SetMinThickness(editor.FromMM(ZONE_MIN_WIDTH))
+        outline = zone.Outline()
+        outline.NewOutline()
+        for x, y in spec.outline:
+            outline.Append(x, y)
+        board.Add(zone)
+
     return Board(
         modules.swig.SwigBackend(editor),
         close,
@@ -318,6 +344,8 @@ def swig_board(
         delete,
         move_first,
         set_aux_origin,
+        set_layers,
+        add_zone,
         holds_variants=dialect.holds_variants,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,

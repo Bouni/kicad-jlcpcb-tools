@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from .native_kicad_support import (
+    editor_backend,
     native_bindings,  # noqa: F401 -- pytest discovers this imported fixture.
     requires_native_plotting,
 )
@@ -35,7 +36,7 @@ def preview() -> Iterator[ModuleType]:
         yield modules["copper_zone_preview"]
 
 
-def region(preview: ModuleType, *, layer: int = 0, error: str = "") -> Any:
+def region(preview: ModuleType, *, layer: str = "F.Cu", error: str = "") -> Any:
     """Use a concave outer boundary, a hole, and a separate island."""
     records = __import__(preview.__package__ + ".copper_zones", fromlist=["*"])
     return records.EmptyCopperZone(
@@ -142,7 +143,7 @@ def test_small_teardrop_has_physical_scale_in_overview_and_zoom(
     selected = records.EmptyCopperZone(
         "small-teardrop",
         "VEXT",
-        0,
+        "F.Cu",
         "F.Cu",
         (
             (
@@ -212,7 +213,7 @@ def test_boundary_preserves_a_real_narrow_protrusion(preview: ModuleType) -> Non
         (4 * NM, 3 * NM),
         (3 * NM, 3 * NM),
     )
-    selected = records.EmptyCopperZone("spur", "VEXT", 0, "F.Cu", (contour,))
+    selected = records.EmptyCopperZone("spur", "VEXT", "F.Cu", "F.Cu", (contour,))
     root = parse(preview.zone_preview_svg(SVG, selected, zoom=True))
     assert len(paths(root)) == 1
     plotted = xy(paths(root)[0])
@@ -223,9 +224,9 @@ def test_boundary_preserves_a_real_narrow_protrusion(preview: ModuleType) -> Non
     ) == pytest.approx(12, abs=0.002)
 
 
-@pytest.mark.parametrize("layer,canonical", [(0, "F.Cu"), (4, "In1.Cu"), (2, "B.Cu")])
-def test_renderer_uses_numeric_layer_and_caches_native_context(
-    preview: ModuleType, monkeypatch: pytest.MonkeyPatch, layer: int, canonical: str
+@pytest.mark.parametrize("layer", ["F.Cu", "In1.Cu", "B.Cu"])
+def test_renderer_uses_kicads_layer_and_caches_native_context(
+    preview: ModuleType, monkeypatch: pytest.MonkeyPatch, layer: str
 ) -> None:
     """Renamed labels cannot choose the wrong copper plane; copies stay scoped."""
     render = __import__(preview.__package__ + ".impedance.render", fromlist=["*"])
@@ -272,10 +273,12 @@ def test_renderer_uses_numeric_layer_and_caches_native_context(
     with preview.ZonePreviewRenderer(board, api, rasterizer=rasterize) as renderer:
         first = renderer.render(region(preview, layer=layer))
         second = renderer.render(region(preview, layer=layer), zoom=True)
+        with pytest.raises(preview.RenderError, match="In2.Cu is no longer enabled"):
+            renderer.render(region(preview, layer="In2.Cu"))
     renderer.close()
     assert (first.width, first.height) == (1000, 600)
     assert (second.width, second.height) == (1000, 600)
-    assert plotted == [canonical]
+    assert plotted == [layer]
     assert len(copies) == 1 and closed == [True]
     assert not any(path.exists() for path in temporaries)
     assert board.__dict__ == original
@@ -314,7 +317,9 @@ def test_native_unfilled_zone_renders_without_refill_or_live_board_changes(
         outline.Append(x, y)
     board.Add(zone)
     records = __import__(preview.__package__ + ".copper_zones", fromlist=["*"])
-    (selected,) = records.collect_empty_copper_zones(board, pcbnew.IsCopperLayer)
+    swig = __import__(preview.__package__ + ".kicad_backend.swig", fromlist=["*"])
+    backend = editor_backend(swig, pcbnew, board)
+    (selected,) = records.empty_copper_zones(backend.empty_zones())
     before = (
         zone.IsFilled(),
         zone.NeedRefill(),
@@ -336,7 +341,7 @@ def test_native_unfilled_zone_renders_without_refill_or_live_board_changes(
             # Every unsupported runtime must explain its textual fallback.
             with pytest.raises(preview.RenderError, match=r"\S"):
                 renderer.render(selected)
-    after_region = records.collect_empty_copper_zones(board, pcbnew.IsCopperLayer)[0]
+    (after_region,) = records.empty_copper_zones(backend.empty_zones())
     assert before == (
         zone.IsFilled(),
         zone.NeedRefill(),
@@ -413,7 +418,9 @@ def test_native_asymmetric_copper_and_teardrop_align_in_pixels(
         outline.Append(*point)
     board.Add(zone)
     records = __import__(preview.__package__ + ".copper_zones", fromlist=["*"])
-    (selected,) = records.collect_empty_copper_zones(board, pcbnew.IsCopperLayer)
+    swig = __import__(preview.__package__ + ".kicad_backend.swig", fromlist=["*"])
+    backend = editor_backend(swig, pcbnew, board)
+    (selected,) = records.empty_copper_zones(backend.empty_zones())
     before = (zone.IsFilled(), zone.NeedRefill())
 
     with preview.ZonePreviewRenderer(board, pcbnew) as renderer:

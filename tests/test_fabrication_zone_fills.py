@@ -1,17 +1,15 @@
 """Regression tests for copper-zone refill and empty-pour reporting."""
 
-import importlib.util
+from collections.abc import Iterator
 from pathlib import Path
-import sys
 import types
 from typing import Any
 from unittest.mock import MagicMock, call
-import uuid
 from zipfile import ZipFile
 
 import pytest
 
-_ROOT = Path(__file__).parent.parent
+from .wx_harness import load_siblings
 
 _LAYER_ID_PROFILES = (
     pytest.param(
@@ -50,64 +48,32 @@ _LAYER_ID_PROFILES = (
 
 
 @pytest.fixture(params=_LAYER_ID_PROFILES)
-def zone_harness(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> types.SimpleNamespace:
-    """Load Fabrication with isolated KiCad mocks for one layer-ID profile."""
-    pcbnew = types.ModuleType("pcbnew")
-    constants = {
-        "PLOT_FORMAT_GERBER": 1,
-        "DRILL_MARKS_NO_DRILL_SHAPE": 0,
-        **request.param,
-    }
-    for name, value in constants.items():
-        setattr(pcbnew, name, value)
-
-    copper_ids = {
-        constants["F_Cu"],
-        constants["In1_Cu"],
-        constants["In2_Cu"],
-        constants["B_Cu"],
-    }
-    pcbnew.IsCopperLayer = MagicMock(side_effect=copper_ids.__contains__)
-
-    for name in ("EXCELLON_WRITER", "PLOT_CONTROLLER", "VECTOR2I"):
-        setattr(pcbnew, name, MagicMock(name=name))
-
+def zone_harness(request: pytest.FixtureRequest) -> Iterator[types.SimpleNamespace]:
+    """Load Fabrication and a KiCad of one layer-number profile for its backend."""
+    constants = request.param
+    copper_ids = {constants[name] for name in ("F_Cu", "In1_Cu", "In2_Cu", "B_Cu")}
     zone_filler = MagicMock(name="zone_filler")
-    pcbnew.ZONE_FILLER = MagicMock(name="ZONE_FILLER", return_value=zone_filler)
-    pcbnew.Refresh = MagicMock(name="Refresh")
-    monkeypatch.setitem(sys.modules, "pcbnew", pcbnew)
-
-    package_name = f"_zone_fill_test_{uuid.uuid4().hex}"
-    package = types.ModuleType(package_name)
-    package.__path__ = [str(_ROOT)]
-    monkeypatch.setitem(sys.modules, package_name, package)
-
-    module_name = f"{package_name}.fabrication"
-    spec = importlib.util.spec_from_file_location(module_name, _ROOT / "fabrication.py")
-    assert spec is not None and spec.loader is not None
-    fabrication_module = importlib.util.module_from_spec(spec)
-    fabrication_module.__package__ = package_name
-    monkeypatch.setitem(sys.modules, module_name, fabrication_module)
-    spec.loader.exec_module(fabrication_module)
-
-    layer_names = {
-        constants["F_Cu"]: "F.Cu",
-        constants["In1_Cu"]: "In1.Cu",
-        constants["In2_Cu"]: "In2.Cu",
-        constants["B_Cu"]: "B.Cu",
-        constants["F_Mask"]: "F.Mask",
-        constants["Edge_Cuts"]: "Edge.Cuts",
-    }
-    return types.SimpleNamespace(
-        Fabrication=fabrication_module.Fabrication,
-        ArchiveEntry=fabrication_module.ArchiveEntry,
-        constants=constants,
-        layer_names=layer_names,
-        pcbnew=pcbnew,
-        zone_filler=zone_filler,
+    pcbnew = types.SimpleNamespace(
+        GetBuildVersion=lambda: "9.0.0",
+        GetMajorMinorVersion=lambda: "9.0",
+        IsCopperLayer=MagicMock(side_effect=copper_ids.__contains__),
+        ZONE_FILLER=MagicMock(name="ZONE_FILLER", return_value=zone_filler),
+        Refresh=MagicMock(name="Refresh"),
     )
+    with load_siblings(
+        "_zone_fill_tests", ("fabrication", "kicad_backend.swig"), {}
+    ) as modules:
+        yield types.SimpleNamespace(
+            Fabrication=modules["fabrication"].Fabrication,
+            ArchiveEntry=modules["fabrication"].ArchiveEntry,
+            swig=modules["kicad_backend.swig"],
+            constants=constants,
+            layer_names={
+                number: name.replace("_", ".") for name, number in constants.items()
+            },
+            pcbnew=pcbnew,
+            zone_filler=zone_filler,
+        )
 
 
 def _make_zone(layers, areas, *, netname="GND", rule_area=False):
@@ -126,16 +92,20 @@ def _make_zone(layers, areas, *, netname="GND", rule_area=False):
 
 
 def _make_fabrication(harness, zones, settings=None):
-    """Return a bare Fabrication instance and its board mock."""
+    """Return a bare Fabrication instance and the board mock its backend has open."""
     board = MagicMock(name="board")
     board.Zones.return_value = zones
+    board.GetStandardLayerName.side_effect = harness.layer_names.__getitem__
     board.GetLayerName.side_effect = harness.layer_names.__getitem__
+    harness.pcbnew.GetBoard = lambda: board
 
     fabrication = object.__new__(harness.Fabrication)
     fabrication.parent = types.SimpleNamespace(
         settings={} if settings is None else settings
     )
-    fabrication.board = board
+    fabrication.backend = harness.swig.SwigBackend(
+        harness.pcbnew, lock=harness.swig.BoardLock()
+    )
     fabrication.logger = MagicMock(name="logger")
     return fabrication, board
 
@@ -494,34 +464,23 @@ def test_failed_native_fill_stops_before_inspecting_partial_copper(
     zone_harness.pcbnew.Refresh.assert_called_once_with()
 
 
-@pytest.mark.parametrize("refill", [True, False])
-def test_explicit_board_preparation_does_not_use_retained_fabrication_board(
-    zone_harness: types.SimpleNamespace, refill: bool
+def test_a_board_opened_since_is_not_refilled(
+    zone_harness: types.SimpleNamespace,
 ) -> None:
-    """Review may target a reloaded native board without changing output ownership."""
+    """The lock refuses another board before its copper is touched."""
     front = zone_harness.constants["F_Cu"]
-    original_zone = _make_zone([front], {front: 12})
-    fabrication, original_board = _make_fabrication(
-        zone_harness, [original_zone], {"gerber": {"fill_zones": refill}}
+    fabrication, _board = _make_fabrication(
+        zone_harness, [_make_zone([front], {front: 12})]
     )
-    active_zone = _make_zone([front], {front: 0}, netname="ACTIVE_GND")
-    active_board = MagicMock(name="active_board")
-    active_board.Zones.return_value = [active_zone]
-    active_board.GetLayerName.return_value = "Active copper"
+    assert fabrication.fill_zones() == []
+    other = MagicMock(name="other_board")
+    zone_harness.pcbnew.GetBoard = lambda: other
 
-    assert fabrication.fill_zones(active_board) == ["ACTIVE_GND on Active copper"]
+    with pytest.raises(zone_harness.swig.BoardChanged):
+        fabrication.fill_zones()
 
-    assert fabrication.board is original_board
-    original_board.Zones.assert_not_called()
-    original_board.GetLayerName.assert_not_called()
-    original_zone.GetFilledPolysList.assert_not_called()
-    active_zone.GetFilledPolysList.assert_called_once_with(front)
-    active_board.GetLayerName.assert_called_once_with(front)
-    if refill:
-        zone_harness.pcbnew.ZONE_FILLER.assert_called_once_with(active_board)
-        zone_harness.zone_filler.Fill.assert_called_once_with([active_zone])
-    else:
-        zone_harness.pcbnew.ZONE_FILLER.assert_not_called()
+    zone_harness.pcbnew.ZONE_FILLER.assert_called_once()
+    other.Zones.assert_not_called()
 
 
 def test_fill_zones_reports_only_empty_copper(zone_harness):
@@ -592,10 +551,11 @@ def test_fill_zones_excludes_non_copper_layers(zone_harness):
 def _make_output_fabrication(
     harness: types.SimpleNamespace, project: Path, board_name: str
 ) -> Any:
-    """Create a real fabrication output layout using an isolated board mock."""
-    board = MagicMock(name=board_name)
-    board.GetFileName.return_value = str(project / board_name)
-    return harness.Fabrication(types.SimpleNamespace(settings={}), board)
+    """Create a real fabrication output layout for a board saved in ``project``."""
+    info = types.SimpleNamespace(file_name=str(project / board_name))
+    return harness.Fabrication(
+        types.SimpleNamespace(settings={}), types.SimpleNamespace(info=lambda: info)
+    )
 
 
 def test_same_project_boards_have_independent_plot_directories_and_archives(

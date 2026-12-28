@@ -479,16 +479,6 @@ def window_ui(
         )
         pcbnew = module(
             "pcbnew",
-            **dict.fromkeys(
-                "EXCELLON_WRITER PCB_PLOT_PARAMS PLOT_CONTROLLER ZONE_FILLER".split(),
-                object,
-            ),
-            **dict.fromkeys(
-                "PLOT_FORMAT_GERBER B_Cu B_Mask B_Paste B_SilkS Edge_Cuts F_Cu F_Mask "
-                "F_Paste F_SilkS DRILL_MARKS_NO_DRILL_SHAPE".split(),
-                0,
-            ),
-            IsCopperLayer=lambda layer: layer in (0, 31),
             Refresh=lambda: None,
             GetBuildVersion=lambda: "10.0-test",
             GetMajorMinorVersion=lambda: "10.0",

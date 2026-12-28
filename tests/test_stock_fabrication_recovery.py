@@ -273,7 +273,7 @@ def assert_ready(context: SimpleNamespace) -> None:
     assert window.upper_toolbar.enabled[context.module.ID_GENERATE]
     assert isinstance(window.fabrication, context.fabrication.Fabrication)
     assert window.fabrication.parent is window
-    assert window.fabrication.board is window.pcbnew.GetBoard()
+    assert window.fabrication.backend is window.backend
     assert window.upper_toolbar.ready_snapshots
     for snapshot in window.upper_toolbar.ready_snapshots:
         assert isinstance(snapshot.generator, context.fabrication.Fabrication)

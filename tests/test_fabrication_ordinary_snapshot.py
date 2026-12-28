@@ -4,6 +4,7 @@ from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -133,6 +134,25 @@ def test_assembly_state_changes_reject_captured_output(
     setattr(runtime.footprints[0], field, changed)
     with pytest.raises(RuntimeError, match="changed.*generation"):
         exporter.validate_generation()
+
+
+@pytest.mark.parametrize("plot", ["generate_geber", "generate_excellon"])
+def test_another_board_opened_since_is_not_plotted(
+    runtime: SimpleNamespace, tmp_path: Path, plot: str
+) -> None:
+    """The backend plots whichever board is open, so each plot checks it first."""
+    exporter = runtime.exporter
+    exporter.backend = MagicMock()
+    exporter.begin_ordinary_generation(runtime.corrections)
+    previous = Path(exporter.gerberdir) / "previous.gbr"
+    previous.write_bytes(b"previous copper")
+
+    runtime.board.file_name = str(tmp_path / "another.kicad_pcb")
+
+    with pytest.raises(RuntimeError, match="changed.*generation"):
+        getattr(exporter, plot)()
+    assert exporter.backend.mock_calls == []
+    assert previous.read_bytes() == b"previous copper"
 
 
 def test_catalog_refresh_does_not_invalidate_board_mapping(

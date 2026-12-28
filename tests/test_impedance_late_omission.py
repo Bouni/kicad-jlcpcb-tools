@@ -61,7 +61,7 @@ def _generation(
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     controls.parent = window
-    exporter = modules.fabrication.Fabrication(window, state.live)
+    exporter = modules.fabrication.Fabrication(window, harness.backend)
     window.fabrication = exporter
     exporter.variant_name = variant_name
     public = {key: Path(value) for key, value in exporter.get_artifact_paths().items()}
@@ -97,7 +97,6 @@ def _generation(
             selected,
             corrections,
             state.session.validate_generation,
-            harness.backend.board_view,
         )
         result.staging.append(Path(exporter._generation.directory.name))
         if result.failure_stage == "early":

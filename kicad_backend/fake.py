@@ -9,6 +9,8 @@ variant changes, as KiCad does.
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
+from pathlib import Path
+import re
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
 
@@ -35,13 +37,17 @@ from .edits import (
 )
 from .records import (
     BoardInfo,
+    BoardLayer,
+    BoardLayers,
     BoardSnapshot,
     Capabilities,
     ComponentEdit,
     ComponentRecord,
     ComponentState,
     CourtyardShape,
+    EmptyZone,
     FieldRecord,
+    GerberJob,
     PadRecord,
     VariantDefinition,
     VariantRecord,
@@ -55,6 +61,30 @@ def board_info(
 ) -> BoardInfo:
     """Describe a board saved as ``file_name``."""
     return BoardInfo(token, file_name)
+
+
+def board_layers(
+    copper_count: int = 2,
+    names: Optional[Mapping[str, str]] = None,  # noqa: UP045
+) -> BoardLayers:
+    """Give a board this many copper layers and the usual others.
+
+    ``names`` holds the user's own name for a layer by KiCad's, and adds the
+    layer if it is not one of them. KiCad keeps B.Cu enabled on a board of
+    one copper layer.
+    """
+    names = names or {}
+    inner = (f"In{layer}.Cu" for layer in range(1, copper_count - 1))
+    sides = (
+        f"{side}.{layer}"
+        for layer in ("Mask", "Silkscreen", "Paste")
+        for side in ("F", "B")
+    )
+    enabled = dict.fromkeys(("F.Cu", *inner, "B.Cu", *sides, "Edge.Cuts", *names))
+    return BoardLayers(
+        copper_count,
+        tuple(BoardLayer(name, names.get(name, name)) for name in enabled),
+    )
 
 
 def _box_around(
@@ -193,6 +223,39 @@ def _reference(state: ComponentState, current: str) -> str:
     return held[0][0] if held else current
 
 
+# KiCad's own names for the layers a board can have
+_KICAD_LAYER = re.compile(
+    r"[FB]\.(Cu|Mask|Paste|Silkscreen|Adhesive|Courtyard|Fab)|In[1-9]\d?\.Cu"
+    r"|Edge\.Cuts|Margin|User\.(Drawings|Comments|Eco[12]|[1-9]\d?)"
+)
+
+
+def _write(shown: BoardSnapshot, directory: str, name: str, text: str) -> None:
+    """Write a line of text to a file named for the board, and say which variant."""
+    path = Path(directory, f"{Path(shown.info.file_name).stem}-{name}")
+    try:
+        path.write_text(
+            f"{text} of {shown.current_variant or 'Default'}\n", encoding="utf-8"
+        )
+    except OSError as error:
+        raise BackendError(f"Could not write {path.name}") from error
+
+
+def _write_gerbers(shown: BoardSnapshot, directory: str, job: GerberJob) -> None:
+    """Write a file for each layer, naming the layer."""
+    for plotted in job.layers:
+        if not _KICAD_LAYER.fullmatch(plotted.layer):
+            raise BackendError(f"KiCad has no layer named {plotted.layer}")
+    for plotted in job.layers:
+        _write(shown, directory, f"{plotted.suffix}.gbr", plotted.layer)
+
+
+def _write_drill(shown: BoardSnapshot, directory: str) -> None:
+    """Write KiCad's drill files and maps."""
+    for name in ("PTH.drl", "NPTH.drl", "PTH-drl_map.pdf", "NPTH-drl_map.pdf"):
+        _write(shown, directory, name, "Holes")
+
+
 class FakeBoardView:
     """A design variant's view: the board as it was, with that variant current."""
 
@@ -200,18 +263,42 @@ class FakeBoardView:
         self.closed = False
         self._backend = backend
         self._shown = replace(backend.snapshot(), current_variant=variant)
+        self._layers = backend.layers()
+        self._zones = backend.zones
         self._text_variables = dict(backend.text_variables)
 
     @property
     def board(self) -> BoardSnapshot:
         """Return the board as it was; raise RuntimeError once the view is closed."""
-        if self.closed:
-            raise RuntimeError("The board view is closed.")
+        self._check_open()
         return self._shown
 
     def close(self) -> None:
         """Close the view; closing again does nothing."""
         self.closed = True
+
+    def layers(self) -> BoardLayers:
+        """Return the layers the board had."""
+        self._check_open()
+        return self._layers
+
+    def export_gerbers(self, directory: str, job: GerberJob) -> None:
+        """Write a file for each layer, as plotted from the variant."""
+        self._check_source()
+        self._check_open()
+        self._backend.gerber_jobs.append(job)
+        _write_gerbers(self._shown, directory, job)
+
+    def export_drill(self, directory: str) -> None:
+        """Write the variant's drill files and maps."""
+        self._check_source()
+        self._check_open()
+        _write_drill(self._shown, directory)
+
+    def _check_open(self) -> None:
+        """Raise RuntimeError once the view is closed."""
+        if self.closed:
+            raise RuntimeError("The board view is closed.")
 
     def _check_source(self) -> None:
         """Raise BoardChanged unless the board the view was made from is still open."""
@@ -224,13 +311,16 @@ class FakeBoardView:
         current = replace(
             self._backend.snapshot(), current_variant=self._shown.current_variant
         )
-        return current != self._shown
+        return (current, self._backend.layers(), self._backend.zones) != (
+            self._shown,
+            self._layers,
+            self._zones,
+        )
 
     def text_variables_changed(self) -> bool:
         """Return whether the test changed the project's text variables since."""
         self._check_source()
-        if self.closed:
-            raise RuntimeError("The board view is closed.")
+        self._check_open()
         return self._backend.text_variables != self._text_variables
 
 
@@ -253,7 +343,11 @@ class FakeBackend:
     ``capabilities`` are KiCad 10's, and ``settings_folder`` is what
     ``settings_dir`` returns; a test sets either to stand for another KiCad.
     ``text_variables`` are the project's, and ``aux_origin_nm`` is the
-    board's drill and place file origin.
+    board's drill and place file origin. ``board_layers`` are its layers.
+
+    ``zones`` holds the zones without copper. A refill gives each of them
+    copper but those ``unfillable`` names by UUID. ``gerber_jobs`` keeps each
+    job plotted from the board or a view of it. The files hold a line of text.
     """
 
     def __init__(
@@ -280,6 +374,10 @@ class FakeBackend:
         self.settings_folder = ""
         self.text_variables: dict[str, str] = {}
         self.aux_origin_nm = (0, 0)
+        self.board_layers = board_layers()
+        self.zones: tuple[EmptyZone, ...] = ()
+        self.unfillable: set[str] = set()
+        self.gerber_jobs: list[GerberJob] = []
 
     def settings_dir(self) -> str:
         """Return the settings folder the test gave, or ""."""
@@ -347,6 +445,37 @@ class FakeBackend:
         if variant not in {definition.name for definition in view.board.variants}:
             raise BackendError(f"The board has no design variant {variant!r}")
         return view
+
+    def layers(self) -> BoardLayers:
+        """Return the layers the test gave the board."""
+        self.info()
+        return self.board_layers
+
+    def export_gerbers(self, directory: str, job: GerberJob) -> None:
+        """Write a file for each layer, as plotted from the open board."""
+        shown = self.snapshot()
+        self.gerber_jobs.append(job)
+        _write_gerbers(shown, directory, job)
+
+    def export_drill(self, directory: str) -> None:
+        """Write the open board's drill files and maps."""
+        _write_drill(self.snapshot(), directory)
+
+    def refill_zones(self) -> None:
+        """Give every zone copper but the unfillable ones, which it marks filled."""
+        with self.lock.watch():
+            self.lock.check()
+            self.lock.admit(self.info().board_token)
+        self.zones = tuple(
+            replace(zone, is_filled=True, needs_refill=False)
+            for zone in self.zones
+            if zone.uuid in self.unfillable
+        )
+
+    def empty_zones(self) -> tuple[EmptyZone, ...]:
+        """Return the zones without copper."""
+        self.info()
+        return self.zones
 
     def _prepare(self, edits: Sequence[ComponentEdit]) -> list[_Planned]:
         """Check a batch against the board, and work out what each edit leads to."""

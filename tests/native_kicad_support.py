@@ -193,6 +193,11 @@ class Editor:
         return getattr(self._pcbnew, name)
 
 
+def editor_backend(swig: ModuleType, pcbnew: Any, board: Any) -> Any:
+    """Open the SWIG backend on ``board``, as if the editor had it open."""
+    return swig.SwigBackend(Editor(pcbnew, board), lock=swig.BoardLock())
+
+
 VARIANT_SESSION_MODULES = (
     "kicad_backend",
     "kicad_backend.swig",
@@ -215,9 +220,7 @@ def variant_session(
     ``load`` returns each of ``VARIANT_SESSION_MODULES`` by name. The board
     is read through the SWIG backend as if the editor had it open.
     """
-    backend = load("kicad_backend.swig").SwigBackend(
-        Editor(pcbnew, board), lock=load("kicad_backend").BoardLock()
-    )
+    backend = editor_backend(load("kicad_backend.swig"), pcbnew, board)
     plugin = load("app.session").PluginSession(
         backend, SimpleNamespace(), SimpleNamespace()
     )

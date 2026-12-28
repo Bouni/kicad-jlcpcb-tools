@@ -214,7 +214,6 @@ split-on-trailing-comma = false
 # Modules that still import pcbnew themselves. Each migration to kicad_backend
 # removes its module from this list until none is left; a module that does not
 # import pcbnew is never listed, so the ban covers it.
-"./fabrication.py" = ["TID251"]
 "./mainwindow.py" = ["TID251"]
 "./schematicexport.py" = ["TID251"]
 

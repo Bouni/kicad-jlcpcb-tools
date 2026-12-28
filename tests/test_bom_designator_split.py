@@ -26,7 +26,9 @@ def bom_factory(modules: SimpleNamespace, tmp_path: Path) -> BomFactory:
     """Construct the real exporter over one group, as the store returns it."""
 
     def make(refs: list[str], **fields: str) -> Any:
-        board = SimpleNamespace(GetFileName=lambda: str(tmp_path / "board.kicad_pcb"))
+        backend = SimpleNamespace(
+            info=lambda: SimpleNamespace(file_name=str(tmp_path / "board.kicad_pcb"))
+        )
         group = {
             "refs": ",".join(refs),
             "value": "WS2812B",
@@ -41,7 +43,7 @@ def bom_factory(modules: SimpleNamespace, tmp_path: Path) -> BomFactory:
                 read_bom_parts=lambda _parts: [group] if refs else [],
             ),
         )
-        return modules.fabrication.Fabrication(parent, board)
+        return modules.fabrication.Fabrication(parent, backend)
 
     return make
 

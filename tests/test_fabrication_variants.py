@@ -108,7 +108,9 @@ def begin(
     """Freeze one explicit output context.
 
     Its source validation reads the board, as the variant session's does.
+    ``board_view`` stands in for the backend's.
     """
+    runtime.exporter.backend.board_view = kwargs.pop("board_view", _no_view)
     runtime.exporter.begin_generation(
         snapshot(
             *(parts or (part(),)),
@@ -118,7 +120,6 @@ def begin(
         kwargs.pop("variant_name", "A"),
         kwargs.pop("corrections", ()),
         kwargs.pop("validate_source", runtime.parent._read_board),
-        kwargs.pop("board_view", _no_view),
     )
 
 
@@ -210,7 +211,7 @@ def test_output_lcsc_correction_is_frozen_with_variant_bom_and_cpl(
     before_components = source.components
     before_rules = tuple(rule.db_row() for rule in corrections)
     runtime.exporter.begin_generation(
-        source, variant_name, corrections, runtime.parent._read_board, _no_view
+        source, variant_name, corrections, runtime.parent._read_board
     )
     runtime.footprint.value = "Changed after capture"
     runtime.exporter.generate_cpl()
@@ -459,10 +460,10 @@ def test_boards_keep_independent_gerber_sources_and_archives(
 ) -> None:
     """Generating another board in one project never imports or replaces its plots."""
     first = runtime.exporter
-    second_board = SimpleNamespace(
-        GetFileName=lambda: str(tmp_path / "display.kicad_pcb")
+    display = SimpleNamespace(file_name=str(tmp_path / "display.kicad_pcb"))
+    second = runtime.modules.fabrication.Fabrication(
+        runtime.parent, SimpleNamespace(info=lambda: display)
     )
-    second = runtime.modules.fabrication.Fabrication(runtime.parent, second_board)
     assert first.gerberdir != second.gerberdir
     first_source = Path(first.gerberdir) / "copper.gbr"
     second_source = Path(second.gerberdir) / "copper.gbr"
@@ -878,7 +879,15 @@ def test_expired_named_context_never_falls_back_to_base(
 
 def _view(**changes: bool) -> MagicMock:
     """Stand for the backend's view of a board that has, or has not, changed since."""
-    view = MagicMock(spec=["board", "close", "board_changed", "text_variables_changed"])
+    view = MagicMock(
+        spec=[
+            "board",
+            "board_changed",
+            "close",
+            "export_drill",
+            "text_variables_changed",
+        ]
+    )
     view.board_changed.return_value = changes.get("board", False)
     view.text_variables_changed.return_value = changes.get("text_variables", False)
     return view
@@ -890,16 +899,16 @@ def test_plots_and_reports_share_one_view_of_the_output_variant(
     """The view is made for the first plot, and closed when the generation ends."""
     exporter = runtime.exporter
     board_view = MagicMock(return_value=_view())
-    assert exporter._get_plot_board() is exporter.board
     begin(runtime, board_view=board_view)
     board_view.assert_not_called()
 
-    plotted = exporter._get_plot_board()
+    exporter.generate_excellon()
 
-    assert plotted is board_view.return_value.board
-    assert exporter.get_report_board() is plotted
+    view = board_view.return_value
+    view.export_drill.assert_called_once_with(exporter.gerberdir)
+    assert exporter.get_report_board() is view.board
     board_view.assert_called_once_with("A")
-    board_view.return_value.close.assert_not_called()
+    view.close.assert_not_called()
     staging = Path(exporter._generation.directory.name)
     board_view.return_value.close.side_effect = RuntimeError("KiCad failed")
     with pytest.raises(RuntimeError, match="KiCad failed"):
@@ -907,6 +916,20 @@ def test_plots_and_reports_share_one_view_of_the_output_variant(
     board_view.return_value.close.assert_called_once_with()
     assert exporter._generation is None
     assert not staging.exists()
+
+
+def test_without_an_output_variant_the_open_board_is_plotted(
+    runtime: SimpleNamespace,
+) -> None:
+    """An ordinary board is plotted itself, and has no variant to report on."""
+    exporter = runtime.exporter
+    exporter.backend.export_drill = MagicMock()
+
+    exporter.generate_excellon()
+
+    exporter.backend.export_drill.assert_called_once_with(exporter.gerberdir)
+    with pytest.raises(RuntimeError, match="No staged fabrication generation"):
+        exporter.get_report_board()
 
 
 def test_a_board_that_changed_while_it_was_copied_is_not_plotted(
@@ -922,9 +945,27 @@ def test_a_board_that_changed_while_it_was_copied_is_not_plotted(
     validate = MagicMock(side_effect=runtime.parent._read_board)
     begin(runtime, validate_source=validate, board_view=board_view)
     with pytest.raises(RuntimeError, match="source changed"):
-        runtime.exporter._get_plot_board()
+        runtime.exporter.generate_excellon()
+    view.export_drill.assert_not_called()
     view.close.assert_called_once_with()
     assert runtime.exporter._generation.view is None
+    runtime.exporter.abort_generation()
+
+
+def test_a_board_that_changed_since_its_last_plot_is_not_plotted_again(
+    runtime: SimpleNamespace,
+) -> None:
+    """Each plot checks the board first, though the view was made before."""
+    view = _view()
+    validate = MagicMock(side_effect=runtime.parent._read_board)
+    begin(runtime, validate_source=validate, board_view=lambda _variant: view)
+    runtime.exporter.generate_excellon()
+
+    validate.side_effect = RuntimeError("source changed since")
+
+    with pytest.raises(RuntimeError, match="source changed since"):
+        runtime.exporter.generate_excellon()
+    view.export_drill.assert_called_once_with(runtime.exporter.gerberdir)
     runtime.exporter.abort_generation()
 
 
@@ -940,7 +981,7 @@ def test_changed_plot_source_preserves_previous_artifacts(
 ) -> None:
     """Publication asks the plotted view about the board and the project's text."""
     begin(runtime, board_view=lambda _variant: _view(**{change: True}))
-    runtime.exporter._get_plot_board()
+    runtime.exporter.generate_excellon()
     public = runtime.exporter.get_artifact_paths()
     for path in public.values():
         Path(path).write_bytes(b"previous")
@@ -1158,7 +1199,7 @@ def test_native_serialization_and_production_plot_clone_preserve_rendering(
     session.set_output_variant("A")
     snapshot, name = session.begin_generation()
     exporter = native_runtime.fabrication.Fabrication(
-        SimpleNamespace(settings={}), board
+        SimpleNamespace(settings={}), session.board_session.backend
     )
     try:
         exporter.begin_generation(
@@ -1166,9 +1207,8 @@ def test_native_serialization_and_production_plot_clone_preserve_rendering(
             name,
             (),
             session.validate_generation,
-            session.board_session.backend.board_view,
         )
-        clone = exporter._get_plot_board()
+        clone = exporter.get_report_board()
         assert str(clone.GetCurrentVariant()) == "A"
         assert str(board.GetCurrentVariant()) == "B"
         assert _svg_content(
@@ -1202,7 +1242,7 @@ def test_native_exports_publish_each_variant_with_shared_physical_corrections(
     board.SetCurrentVariant("A")
     session = native_runtime.session
     exporter = native_runtime.fabrication.Fabrication(
-        SimpleNamespace(settings={}), board
+        SimpleNamespace(settings={}), session.board_session.backend
     )
     corrections = (
         native_runtime.correction_data.Correction("^BASEVALUE$", 180, (0.5, -0.25)),
@@ -1219,7 +1259,6 @@ def test_native_exports_publish_each_variant_with_shared_physical_corrections(
                 output_name,
                 corrections,
                 session.validate_generation,
-                session.board_session.backend.board_view,
             )
             exporter.generate_geber(2)
             exporter.generate_excellon()

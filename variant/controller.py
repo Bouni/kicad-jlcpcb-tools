@@ -730,7 +730,6 @@ class VariantMainController:
             variant,
             corrections,
             self.session.validate_generation,
-            self.dialog.session.backend.board_view,
         )
 
     def end_generation(self) -> None:

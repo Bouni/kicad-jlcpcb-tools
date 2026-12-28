@@ -59,17 +59,15 @@ def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
     saved_project = project_path.read_bytes()
     text = next(item for item in board.Drawings() if hasattr(item, "GetText"))
     text.SetText("Unsaved text: ${EXPORT_TEST}")
-    exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), board)
     backend = session.board_session.backend
+    exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), backend)
     session.set_output_variant("A")
     for _ in range(20):
         snapshot, name = session.begin_generation()
-        exporter.begin_generation(
-            snapshot, name, (), session.validate_generation, backend.board_view
-        )
+        exporter.begin_generation(snapshot, name, (), session.validate_generation)
         staging = Path(exporter._generation.directory.name)
         try:
-            clone = exporter._get_plot_board()
+            clone = exporter.get_report_board()
             assert int(clone.this) != int(board.this)
             release = clone._jlcpcb_release
             assert release.alive, "The detached plot board must have an owner"
@@ -150,17 +148,18 @@ def test_native_project_variables_remain_separate(
         board.SetCurrentVariant("B")
         saved, saved_project = filename.read_bytes(), project.read_bytes()
         identity = int(board.GetProject())
-        exporter = runtime.fabrication.Fabrication(SimpleNamespace(settings={}), board)
         backend = swig(Editor(pcbnew, board))
+        exporter = runtime.fabrication.Fabrication(
+            SimpleNamespace(settings={}), backend
+        )
         exporter.begin_generation(
             runtime.read(board, f"project-{token}"),
             "A",
             (),
             backend.snapshot,
-            backend.board_view,
         )
         try:
-            clone = exporter._get_plot_board()
+            clone = exporter.get_report_board()
             assert int(clone.GetProject()) == identity
             assert _properties(clone)["EXPORT_TEST"] == token
             assert str(clone.GetCurrentVariant()) == "A"

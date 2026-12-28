@@ -149,7 +149,7 @@ def _population_window(runtime: SimpleNamespace, library: Any = None) -> Any:
         f"{runtime.mainwindow.__package__}.kicad_backend.fake"
     )
     window.session.backend = SimpleNamespace(
-        info=lambda _guard: fake.board_info(),
+        info=lambda _guard=None: fake.board_info(board.GetFileName()),
         snapshot=lambda: fake.FakeBackend(
             fake.component(row["reference"]) for row in window.store.read_all()
         ).snapshot(),

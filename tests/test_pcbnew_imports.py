@@ -27,9 +27,6 @@ _PERMANENT_EXEMPTIONS = {
     "tools/jlcfootprint/check_live_adapter.py",
     "tools/jlcfootprint/make_corner_case_board.py",
 }
-# Imports by name not yet behind the backend, by module, with their count.
-# Fabrication's goes when gerber and drill output move to the backend.
-_ALLOWED = {"fabrication.py": 1}
 
 
 def _names(name: str, module: str) -> bool:
@@ -218,8 +215,8 @@ def _runtime_modules(root: Path = ROOT) -> Iterator[tuple[str, Path]]:
         yield relative, path
 
 
-def test_only_allowed_modules_import_pcbnew_by_name() -> None:
-    """A new import by name fails here; removing one means shrinking the list."""
+def test_no_module_imports_pcbnew_by_name() -> None:
+    """An import by name fails here, since ruff's ban cannot see it."""
     found = Counter(
         {
             relative: count
@@ -227,7 +224,7 @@ def test_only_allowed_modules_import_pcbnew_by_name() -> None:
             if (count := imports_by_name(path.read_text(encoding="utf-8")))
         }
     )
-    assert dict(found) == _ALLOWED
+    assert not found
 
 
 def test_only_modules_that_import_pcbnew_are_exempt_from_the_ban() -> None:

@@ -5,9 +5,9 @@ immutable records in ``records``; ``fake`` holds a board in memory for
 tests. The ``swig`` package implements the interface over KiCad's SWIG
 bindings, and writes edits inside KiCad's undo step. ``BoardLock`` says
 whether the board may still be trusted, for every reader and editor of
-it. Other code still works on SWIG objects, among them fabrication, DRC,
-the variant adapter and the editor's selection, until later changes move
-it behind the interface.
+it. Other code still works on SWIG objects, among them controlled
+impedance, DRC and the editor's selection, until later changes move it
+behind the interface.
 """
 
 from collections.abc import Callable, Iterator, Sequence
@@ -16,6 +16,8 @@ from typing import Any, Optional, Protocol
 
 from .records import (
     BoardInfo,
+    BoardLayer,
+    BoardLayers,
     BoardSnapshot,
     Capabilities,
     ComponentEdit,
@@ -23,7 +25,10 @@ from .records import (
     ComponentState,
     CoupledNets,
     CourtyardShape,
+    EmptyZone,
     FieldRecord,
+    GerberJob,
+    GerberLayer,
     NetClassFacts,
     NetClassMembership,
     NetClassSettings,
@@ -181,7 +186,44 @@ class BoardLock:
             raise
 
 
-class BoardView(Protocol):
+class BoardOutput(Protocol):
+    """A board that fabrication files are written from.
+
+    The backend is one, for the open board as the editor shows it, and so is
+    a view, for the variant it shows. On the backend each of these raises
+    BoardChanged when no board is open, and on a view RuntimeError once it is
+    closed. A view's exports raise BoardChanged too, once the editor has
+    another board or none.
+    """
+
+    def layers(self) -> BoardLayers:
+        """Return the board's layers, with the names it gives them."""
+        ...
+
+    def export_gerbers(self, directory: str, job: GerberJob) -> None:
+        """Plot each layer of the job into ``<board>-<suffix>.gbr``.
+
+        The files are Gerber X2 with net attributes, measured from the drill
+        and place file origin, without the drawing sheet or drill marks. A
+        copper layer leaves out the pads of unplated holes. A job may name a
+        layer the board does not have. Raise BackendError for a name that is
+        not one of KiCad's, before anything is written, and when a layer could
+        not be plotted; files written before that one stay.
+        """
+        ...
+
+    def export_drill(self, directory: str) -> None:
+        """Write Excellon drill files and a map of each.
+
+        They are metric and measured from the drill and place file origin,
+        with plated and unplated holes in files of their own. Raise
+        BackendError when KiCad could not write them all; a drill file left in
+        ``directory`` by an earlier export can hide that.
+        """
+        ...
+
+
+class BoardView(BoardOutput, Protocol):
     """The open board as it was when the view was made, showing one design variant.
 
     The PCB editor goes on showing the variant it showed. Whoever asked for
@@ -193,7 +235,7 @@ class BoardView(Protocol):
         """Return the backend's own board object; raise RuntimeError once closed.
 
         Transitional: for impedance, which reads its copper from KiCad's
-        object, and fabrication, which plots from it.
+        object and plots its reports from it.
         """
         ...
 
@@ -222,7 +264,7 @@ class BoardView(Protocol):
         ...
 
 
-class BoardBackend(Protocol):
+class BoardBackend(BoardOutput, Protocol):
     """The board operations shared code may use.
 
     ``lock`` is the board's lock. The backend trips it as ``apply`` says,
@@ -283,6 +325,24 @@ class BoardBackend(Protocol):
         """
         ...
 
+    def refill_zones(self) -> None:
+        """Fill every zone of the open board again, and redraw it.
+
+        KiCad gives it no undo step. It writes to the board, so the lock is
+        asked first: raise BoardChanged when it refuses the board, or no board
+        is open. Raise BackendError when KiCad could not fill them; some may
+        have been filled by then.
+        """
+        ...
+
+    def empty_zones(self) -> tuple[EmptyZone, ...]:
+        """Return the open board's zones that have a copper layer without copper.
+
+        They are as last filled, in board order. Rule areas are not among
+        them. Raise BoardChanged when no board is open.
+        """
+        ...
+
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch without writing; return whether it changes the board.
 
@@ -333,7 +393,10 @@ __all__ = [
     "BoardBackend",
     "BoardChanged",
     "BoardInfo",
+    "BoardLayer",
+    "BoardLayers",
     "BoardLock",
+    "BoardOutput",
     "BoardSnapshot",
     "BoardUnread",
     "BoardView",
@@ -345,7 +408,10 @@ __all__ = [
     "CourtyardShape",
     "EditRecoveryFailed",
     "EditRejected",
+    "EmptyZone",
     "FieldRecord",
+    "GerberJob",
+    "GerberLayer",
     "NetClassFacts",
     "NetClassMembership",
     "NetClassSettings",

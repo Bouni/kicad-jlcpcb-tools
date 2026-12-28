@@ -16,6 +16,8 @@ from typing import Any, Optional
 from .. import BoardChanged
 from ..records import (
     BoardInfo,
+    BoardLayer,
+    BoardLayers,
     BoardSnapshot,
     ComponentRecord,
     ComponentState,
@@ -177,6 +179,21 @@ class _CourtyardLayers:
             name = str(self._board.GetStandardLayerName(layer))
             self._known[layer] = name in _COURTYARD_NAMES
         return self._known[layer]
+
+
+def board_layer(board: Any, layer: int) -> BoardLayer:
+    """Name one of KiCad's layer numbers, which changed in KiCad 9."""
+    return BoardLayer(
+        str(board.GetStandardLayerName(layer)), str(board.GetLayerName(layer))
+    )
+
+
+def read_layers(board: Any) -> BoardLayers:
+    """Read which layers a board has and what it calls them."""
+    return BoardLayers(
+        int(board.GetCopperLayerCount()),
+        tuple(board_layer(board, layer) for layer in board.GetEnabledLayers().Seq()),
+    )
 
 
 def _courtyard(

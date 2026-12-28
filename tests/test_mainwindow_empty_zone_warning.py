@@ -70,14 +70,13 @@ def _make_window(
                 EmptyCopperZone(
                     str(index),
                     pour.split(" on ")[0],
-                    index,
+                    pour.split(" on ")[1],
                     pour.split(" on ")[1],
                     (((index * 1000000, 0), (10000000, 0), (10000000, 5000000)),),
                 )
                 for index, pour in enumerate(empty_pours)
             ]
         ),
-        board=MagicMock(name="retained_board"),
         generate_geber=MagicMock(),
         generate_excellon=MagicMock(),
         zip_gerber_excellon=MagicMock(),
@@ -206,7 +205,7 @@ def test_generate_reviews_zone_records_without_parsing_labels(
         "Generation must retain the structured zone result"
     )
     window.fabrication.fill_zone_regions.return_value = [
-        EmptyCopperZone("zone", "VEXT", 0, "F.Cu", (), is_teardrop=is_teardrop)
+        EmptyCopperZone("zone", "VEXT", "F.Cu", "F.Cu", (), is_teardrop=is_teardrop)
     ]
 
     mainwindow.JLCPCBTools.generate_fabrication_data(window)
@@ -357,15 +356,13 @@ def _set_dialog_result(mainwindow: Any, result: int) -> MagicMock:
 def test_review_preparation_reuses_fill_without_generating_outputs(
     mainwindow_module: Any, fill_zones: bool
 ) -> None:
-    """Review runs the existing operation on the active board, not export work."""
+    """Review runs the existing copper operation, not export work."""
     mainwindow, wx = mainwindow_module
     window, steps = _review_window(mainwindow, [], fill_zones=fill_zones)
 
     assert window.prepare_copper_zones() is True
 
-    window.fabrication.fill_zone_regions.assert_called_once_with(
-        window.pcbnew.GetBoard()
-    )
+    window.fabrication.fill_zone_regions.assert_called_once_with()
     window.fabrication.fill_zones.assert_not_called()
     assert steps == [
         "Filling copper zones" if fill_zones else "Checking copper zone fills"
@@ -383,21 +380,6 @@ def test_review_preparation_reuses_fill_without_generating_outputs(
     ):
         getattr(window.fabrication, name).assert_not_called()
     assert window.store.mock_calls == []
-    window.reset_gauge.assert_called_once_with()
-
-
-def test_standalone_review_prepares_the_active_board(
-    mainwindow_module: Any,
-) -> None:
-    """Standalone review uses current editor copper, independent of retained exports."""
-    mainwindow, _wx = mainwindow_module
-    window, _steps = _review_window(mainwindow, [])
-    active_board = window.pcbnew.GetBoard.return_value
-    window.fabrication.board = object()
-    assert active_board is not window.fabrication.board
-    assert window.prepare_copper_zones() is True
-    window.fabrication.fill_zone_regions.assert_called_once_with(active_board)
-    window.pcbnew.GetBoard.assert_called_once_with()
     window.reset_gauge.assert_called_once_with()
 
 
@@ -465,12 +447,12 @@ def test_review_preserves_distinct_locations_and_refreshes_when_reopened(
     mainwindow, wx = mainwindow_module
     window, _steps = _review_window(mainwindow, [])
     first = EmptyCopperZone(
-        "left", "VIN", 0, "F.Cu", (((0, 0), (1000000, 0), (0, 1000000)),)
+        "left", "VIN", "F.Cu", "F.Cu", (((0, 0), (1000000, 0), (0, 1000000)),)
     )
     second = EmptyCopperZone(
         "right",
         "VIN",
-        0,
+        "F.Cu",
         "F.Cu",
         (((20000000, 0), (21000000, 0), (20000000, 1000000)),),
     )
@@ -540,7 +522,6 @@ def _use_real_copper_preparation(
     fabrication.logger = window.logger
     window.fabrication.fill_zone_regions = fabrication.fill_zone_regions
     window.fabrication.fill_zones = fabrication.fill_zones
-    window.fabrication.board = board
     window.pcbnew.GetBoard.return_value = board
     harness.zone_filler.Fill.return_value = True
 
