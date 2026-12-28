@@ -19,14 +19,15 @@ Nothing here imports wx or pcbnew.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 import errno
+import filecmp
 import logging
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePath, PureWindowsPath
 import re
 import sqlite3
 from typing import IO, Any, Optional, Union
@@ -43,6 +44,8 @@ _LOCK_TIMEOUT_SECONDS = 5.0
 # These record which old archives of rotations the plugin has imported.
 _IMPORT_RECORDS = ("global.db", "corrections.db")
 _IMPORT_KEY = re.compile("rotation:(.*):rotation", re.DOTALL)
+# The name of every parts library ends so.
+_PARTS_DATABASE = "parts-fts5.db"
 # These settings can name something in the databases' folder.
 _PATH_SETTINGS = (
     ("library", "data_path"),
@@ -121,46 +124,116 @@ def _paths_in(settings: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str, P
             yield values, name, _real(path)
 
 
-def _end_of_databases(parts: tuple[str, ...]) -> Optional[int]:
-    """Return how many parts of a path lead to the databases of an installed plugin.
+def _import_key(archive: Path) -> str:
+    """Return the key by which the library records an old archive."""
+    return f"rotation:{archive}:rotation"
 
-    None if it does not lead there. This knows the folder before and after the move.
+
+def _archive(key: object) -> str:
+    """Return the path of the archive that a record is about, if it is about one."""
+    record = _IMPORT_KEY.fullmatch(key) if isinstance(key, str) else None
+    return record[1] if record else ""
+
+
+def _folders_so_far(records: Iterable[tuple[object, object]]) -> Iterator[PurePath]:
+    """Yield the folders a database has been in, by its records of old archives.
+
+    The library looks for rules in its parts database too. The source of that record
+    is where it looked, and the key is where that led.
     """
-    for end in range(2, len(parts) + 1):
-        plugin, databases = parts[end - 2 : end]
-        if plugin in (_INSTALLED_FOLDER, PACKAGE_ID) and databases == _DATABASES:
-            return end
-    return None
+    for key, source in records:
+        if str(source).endswith(_PARTS_DATABASE):
+            # This reads both kinds of path: the files can come from another computer.
+            looked, led = (
+                PureWindowsPath(path).parent for path in (source, _archive(key))
+            )
+            yield looked
+            # Else the parts database can be a link itself, to one in any folder.
+            if led.name == looked.name:
+                yield led
 
 
-def _is_file_itself(path: Path) -> bool:
-    """Whether this is a file, and not a link to one: the records name no links."""
-    return os.path.isfile(path) and _real(path) == path
+def _way(folder: PurePath, file: PurePath) -> list[str]:
+    """Return the steps from a folder to a file, on this computer or another."""
+    names = [[os.path.normcase(part) for part in path.parts] for path in (folder, file)]
+    shared = len(os.path.commonprefix(names))
+    return [os.pardir] * (len(folder.parts) - shared) + list(file.parts[shared:])
 
 
-def _new_places(path: str, folder: Path) -> list[Path]:
-    """Return where a file in the databases' old folder can be once they moved.
+def _is_another_file(old: str, new: Path) -> bool:
+    """Whether the old file is still there, and the new one is no copy of it."""
+    # Parts databases have gigabytes, and none of this name has ever had rules.
+    if new.name.endswith(_PARTS_DATABASE):
+        return False
+    try:
+        return os.path.exists(old) and os.path.exists(new) and not filecmp.cmp(old, new)
+    except OSError:
+        # Only files of the same size are read.
+        return False
 
-    Nowhere if it is in ``folder`` already, or if the old one is not an installed
-    plugin's. Only then does the path itself say which part of it was the folder.
 
-    The first place is in ``folder``. If the file is not there, the user can have
-    chosen one inside the old folder, which now is above it. So add the nearest file
-    there.
+def _moved_records(
+    done: dict[Any, Any], waiting: dict[Any, Any], folder: Path, arrived: bool
+) -> tuple[dict[str, str], dict[str, Path]]:
+    """Return the records to add to the finished imports, and new paths for others.
+
+    An archive that moves with the database is still at the same place as seen from
+    there. What is recorded for its new path already counts more than the old record.
     """
-    if folder in Path(path).parents:
-        return []
-    # This reads both kinds of path: the files can come from another computer.
-    parts = PureWindowsPath(path).parts
-    end = _end_of_databases(parts)
-    if not end:
-        return []
-    places = [above.joinpath(*parts[end:]) for above in (folder, *folder.parents)]
-    return [places[0], next(filter(_is_file_itself, places), places[0])]
+    places = list(_folders_so_far((*done.items(), *waiting.items())))
+    known = {
+        os.path.dirname(archive)
+        for archive in map(_archive, (*done, *waiting))
+        if archive.endswith(_PARTS_DATABASE)
+    }
+    first_look = bool(places) and str(folder) not in known
+    if first_look:
+        # A link can have led to the folder, and another one to the parts database.
+        places += [PureWindowsPath(os.path.realpath(p.as_posix())) for p in places]
+    places.insert(0, PureWindowsPath(folder))
+
+    def moved(key: str) -> tuple[str, Path, bool]:
+        """Return the old and the new path, and whether it is in the folder."""
+        old = _archive(key)
+        # The nearest folder counts, for one of them can be inside another.
+        way = min((_way(place, PureWindowsPath(old)) for place in places), key=len)
+        new = Path(os.path.normpath(folder.joinpath(*way)))
+        return old, new, os.pardir not in way
+
+    finished, unfinished, awaited = {}, {}, set()
+    for key in filter(_archive, waiting):
+        old, new, inside = moved(key)
+        if _is_another_file(old, new):
+            continue
+        if _import_key(new) in done and os.path.exists(old):
+            # The library reads it there. It can have found none in the new place.
+            continue
+        awaited.add(_import_key(new))
+        # A missing one is awaited beside the database, once that is there.
+        lost = inside and arrived and not os.path.exists(old)
+        # The library would not find a record that names a link.
+        if (os.path.isfile(new) or lost) and Path(os.path.realpath(new)) == new:
+            unfinished[key] = new
+    parts = folder / _PARTS_DATABASE
+    if first_look and _import_key(parts) not in awaited:
+        # The library does not record this folder if its parts database is a link.
+        finished[_import_key(parts)] = str(parts)
+    for key in filter(_archive, done):
+        old, new, inside = moved(key)
+        # The library also calls a missing archive finished, as it is in the old folder
+        # now. That does not finish one that waits.
+        if _import_key(new) in done or _import_key(new) in awaited:
+            continue
+        # From outside the folder it came along only if the user moved it too. After
+        # the first look here, a file there can also be a new one.
+        follows = inside or (first_look and os.path.exists(new))
+        if follows and not _is_another_file(old, new):
+            finished[_import_key(new)] = str(new)
+    return finished, unfinished
 
 
 def follow_moved_archives(database: Path, folder: Path) -> None:
-    """Record imports of old archives by the paths in the databases' new folder.
+    """Record imports of old archives by their paths with the database in ``folder``.
 
     By its old path, a finished import would run again and bring back rules the
     user has deleted, and an unfinished one could not finish. This can come before
@@ -168,17 +241,9 @@ def follow_moved_archives(database: Path, folder: Path) -> None:
     finished one stays recorded by the old path too, in case nothing moves after
     all, or the user moves it back.
 
-    ``folder`` can also be one inside the databases' folder, which moves with it.
     Raise sqlite3.Error if the records cannot be read, OSError if not written.
     """
-    folder = Path(*folder.parts[: _end_of_databases(folder.parts)]).resolve()
-
-    def new_records(key: object) -> list[tuple[str, Path]]:
-        """Return the keys and the paths an archive can have by now."""
-        record = _IMPORT_KEY.fullmatch(key) if isinstance(key, str) else None
-        paths = _new_places(record[1], folder) if record else []
-        return [(f"rotation:{path}:rotation", path) for path in paths]
-
+    folder = folder.resolve()
     with closing(sqlite3.connect(database)) as con:
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master")}
         done, waiting = (
@@ -187,39 +252,27 @@ def follow_moved_archives(database: Path, folder: Path) -> None:
             else {}
             for table in ("correction_migrations", "correction_migration_state")
         )
-        finished = {
-            (new, str(path))
-            for key in done
-            for new, path in new_records(key)
-            if new not in done
-        }
-        # Above the folder, only a file that a link beside the database leads to is
-        # the archive. The library would import any other one as well.
-        beside = {
-            key: _real(database.parent / PureWindowsPath(str(source)).name)
-            for key, source in waiting.items()
-        }
-        unfinished = [
-            (new, str(path), key)
-            for key in waiting
-            for new, path in new_records(key)
-            if _is_file_itself(path) and (folder in path.parents or path == beside[key])
+        arrived = database.parent.resolve() == folder
+        finished, unfinished = _moved_records(done, waiting, folder, arrived)
+        updates = [
+            (_import_key(new), str(new), key)
+            for key, new in unfinished.items()
+            if _import_key(new) != key
         ]
-        if not finished and not unfinished:
+        if not finished and not updates:
             return
         try:
             with con:
                 con.executemany(
                     "INSERT OR IGNORE INTO correction_migrations VALUES (?, ?)",
-                    finished,
+                    finished.items(),
                 )
-                if waiting:
+                if updates:
                     con.executemany(
                         "UPDATE OR REPLACE correction_migration_state "
                         "SET migration_key=?, source=? WHERE migration_key=?",
-                        unfinished,
+                        updates,
                     )
-                    # Finished in one of the folders is finished.
                     con.execute(
                         "DELETE FROM correction_migration_state WHERE migration_key IN "
                         "(SELECT migration_key FROM correction_migrations)"
@@ -429,23 +482,23 @@ class UserData:
             self._move_settings()
             if self.databases == old and self._reason_to_stay() is None:
                 # First, so that no stop from here on can bring deleted rules back.
-                self._follow_moved_archives(old)
+                self._follow_moved_archives(old, new)
                 os.rename(old, new)
-            self._follow_moved_archives(new)
+            self._follow_moved_archives(new, new)
             redirected = self._redirected_settings()
             if redirected is not None:
                 for _, name, path in _paths_in(redirected):
                     # The user can have chosen a folder among the databases.
                     if name == "data_path" and _real(new) in path.parents:
-                        self._follow_moved_archives(path)
+                        self._follow_moved_archives(path, path)
                 write_settings_document(self.plugin, redirected)
 
-    def _follow_moved_archives(self, databases: Path) -> None:
-        """Update the records in databases that are home, or about to go there."""
+    def _follow_moved_archives(self, databases: Path, folder: Path) -> None:
+        """Update the records in databases that are in a folder, or about to go there."""
         for database in [databases / name for name in _IMPORT_RECORDS]:
             if database.is_file():
                 try:
-                    follow_moved_archives(database, self.home / _DATABASES)
+                    follow_moved_archives(database, folder)
                 except sqlite3.OperationalError as error:
                     raise OSError(f"cannot read {database}: {error}") from error
                 except sqlite3.DatabaseError as error:

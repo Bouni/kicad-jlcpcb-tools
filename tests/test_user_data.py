@@ -26,6 +26,7 @@ from core import file_lock as locking, user_data as user_data_module
 from core.file_lock import file_lock, lock_file
 from core.settings_persistence import load_settings_document
 from core.user_data import PACKAGE_ID, UserData
+from dblib import LIBRARY_CONFIGS
 
 from .test_settings_defaults import shipped_defaults
 from .wx_harness import (
@@ -776,7 +777,7 @@ def test_a_second_kicad_waits_for_the_move(
     monkeypatch.setattr(user_data_module, "_LOCK_TIMEOUT_SECONDS", 0.0)
     real, refused = UserData._follow_moved_archives, []
 
-    def move_second(self: UserData, databases: Path) -> None:
+    def move_second(self: UserData, databases: Path, folder: Path) -> None:
         if databases.parent == install.plugin or not knows_home:
             for step in (second.move, second.hold_databases):
                 with pytest.raises(TimeoutError, match="Try again"):
@@ -786,7 +787,7 @@ def test_a_second_kicad_waits_for_the_move(
             # All that is left concerns an older version.
             assert second.move() is None
             assert second.databases == databases
-        real(self, databases)
+        real(self, databases, folder)
 
     monkeypatch.setattr(UserData, "_follow_moved_archives", move_second)
     install.data().move()
@@ -842,7 +843,10 @@ def record_key(folder: Path, name: str) -> str:
 
 
 def add_import_records(database: Path) -> None:
-    """Record one old archive beside a database as imported, and one as waiting."""
+    """Record one old archive beside a database as imported, and one as waiting.
+
+    The library also records that it looked for rules in its parts database.
+    """
     folder = database.parent
     (folder / "waiting.db").touch()
     with closing(sqlite3.connect(database)) as con, con:
@@ -853,9 +857,12 @@ def add_import_records(database: Path) -> None:
             "CREATE TABLE correction_migration_state "
             "(migration_key PRIMARY KEY, source, status, message)"
         )
-        con.execute(
-            "INSERT INTO correction_migrations VALUES (?, 'source')",
-            (record_key(folder, "rotations.db"),),
+        con.executemany(
+            "INSERT INTO correction_migrations VALUES (?, ?)",
+            [
+                (record_key(folder, name), str(folder / name))
+                for name in ("rotations.db", "current-parts-fts5.db")
+            ],
         )
         con.execute(
             "INSERT INTO correction_migration_state VALUES (?, ?, 'pending', 'wait')",
@@ -864,13 +871,17 @@ def add_import_records(database: Path) -> None:
 
 
 def import_records(database: Path) -> tuple[set[str], list[tuple[str, str]]]:
-    """Return the recorded imports: the finished ones, and those that wait."""
+    """Return the recorded imports: the finished ones, and those that wait.
+
+    Leave out the parts database, which has no rules.
+    """
     with closing(sqlite3.connect(database)) as con:
         return (
             {
                 key
                 for (key,) in con.execute(
-                    "SELECT migration_key FROM correction_migrations"
+                    "SELECT migration_key FROM correction_migrations "
+                    "WHERE migration_key NOT LIKE '%parts-fts5.db:%'"
                 )
             },
             con.execute(
@@ -887,7 +898,8 @@ def test_a_record_keeps_its_folder_on_the_way_home(tmp_path: Path) -> None:
     archive = old / "mine" / "rotations.db"
     with closing(sqlite3.connect(old / "global.db")) as con, con:
         con.execute(
-            "UPDATE correction_migrations SET migration_key=?, source=?",
+            "UPDATE correction_migrations SET migration_key=?, source=? "
+            "WHERE migration_key LIKE '%rotations.db:%'",
             (record_key(old / "mine", "rotations.db"), str(archive)),
         )
 
@@ -897,6 +909,62 @@ def test_a_record_keeps_its_folder_on_the_way_home(tmp_path: Path) -> None:
     assert finished == {
         record_key(folder / "mine", "rotations.db") for folder in (old, new)
     }
+
+
+def test_a_record_belongs_to_the_nearest_of_the_old_folders(tmp_path: Path) -> None:
+    """The user can have moved the database into a folder beside it before."""
+    first, last = tmp_path / "jlcpcb", tmp_path / "new"
+    second = first / "mine"
+    second.mkdir(parents=True)
+    add_import_records(first / "global.db")
+    with closing(sqlite3.connect(first / "global.db")) as con, con:
+        for name in ("rotations.db", "basic-parts-fts5.db"):
+            con.execute(
+                "INSERT INTO correction_migrations VALUES (?, ?)",
+                (record_key(second, name), str(second / name)),
+            )
+    last.mkdir()
+    (first / "global.db").rename(last / "global.db")
+
+    user_data_module.follow_moved_archives(last / "global.db", last)
+
+    finished, _ = import_records(last / "global.db")
+    folders = (first, second, last)
+    assert finished == {record_key(folder, "rotations.db") for folder in folders}
+
+
+@pytest.mark.parametrize("linked_parts", [False, True])
+def test_a_record_can_spell_the_old_folder_differently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked_parts: bool
+) -> None:
+    """Windows ignores the case, so the user's setting can have any."""
+    monkeypatch.setattr(os.path, "normcase", str.lower)
+    old, new = tmp_path / "Old", tmp_path / "New"
+    old.mkdir()
+    add_import_records(old / "global.db")
+    with closing(sqlite3.connect(old / "global.db")) as con, con:
+        con.execute("UPDATE correction_migrations SET source=upper(source)")
+        con.execute(
+            "UPDATE correction_migrations SET source=replace(source, ?, ?)",
+            ("CURRENT-PARTS-FTS5.DB", "current-parts-fts5.db"),
+        )
+        if linked_parts:
+            con.execute(
+                "UPDATE correction_migrations SET migration_key=? "
+                "WHERE migration_key LIKE '%parts-fts5.db:%'",
+                (record_key(tmp_path / "large", "current-parts-fts5.db"),),
+            )
+    old.rename(new)
+
+    user_data_module.follow_moved_archives(new / "global.db", new)
+
+    assert record_key(new, "rotations.db") in import_records(new / "global.db")[0]
+
+
+def test_every_parts_library_tells_where_its_database_was() -> None:
+    """The records of moved archives rely on the names."""
+    for library in LIBRARY_CONFIGS.values():
+        assert library.name.endswith(user_data_module._PARTS_DATABASE)
 
 
 @pytest.mark.parametrize("stop", ["between", "never"])
@@ -926,6 +994,51 @@ def test_another_file_above_the_new_folder_is_not_taken_for_the_archive(
     _, waiting = import_records(new / "global.db")
     path = new.resolve() / "waiting.db"
     assert waiting == [(f"rotation:{path}:rotation", str(path))]
+
+
+def test_an_import_can_finish_after_the_move_was_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The records had followed by then, but that one was still waiting."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    add_import_records(old / "global.db")
+    with monkeypatch.context() as patch:
+        fail_rename(patch, old, PermissionError(errno.EACCES, "in use"))
+        user_data_module.release_databases(install.data().move())
+    assert old.exists()
+    with closing(sqlite3.connect(old / "global.db")) as con, con:
+        con.execute(
+            "INSERT INTO correction_migrations "
+            "SELECT migration_key, source FROM correction_migration_state"
+        )
+        con.execute("DELETE FROM correction_migration_state")
+
+    install.data().move()
+
+    finished, waiting = import_records(new / "global.db")
+    assert not waiting
+    assert record_key(new, "waiting.db") in finished
+
+
+def test_a_missing_archive_is_awaited_where_the_database_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user is asked to restore it, and cannot do that before the folder exists."""
+    install = Install(tmp_path).used()
+    old, new = install.plugin / "jlcpcb", install.home / "jlcpcb"
+    add_import_records(old / "global.db")
+    (old / "waiting.db").unlink()
+    with monkeypatch.context() as patch:
+        fail_rename(patch, old, PermissionError(errno.EACCES, "in use"))
+        user_data_module.release_databases(install.data().move())
+    _, waiting = import_records(old / "global.db")
+    assert waiting == [(record_key(old, "waiting.db"), str(old / "waiting.db"))]
+
+    install.data().move()
+
+    _, waiting = import_records(new / "global.db")
+    assert waiting == [(record_key(new, "waiting.db"), str(new / "waiting.db"))]
 
 
 @pytest.mark.parametrize("name", ["global.db", "corrections.db"])
