@@ -345,7 +345,8 @@ class Assignments:
         updates = tuple(PartUpdate(reference) for reference, _footprint in targets)
         forgotten = Outcome()
         if self._remembers():
-            # Assignment fields that disagree each held a number.
+            # Assignment fields that disagree each held a number, as did
+            # each field of a repeated name.
             forgotten = session.preferences.forget(
                 (
                     library_item_name(footprint.footprint_lib_id),
@@ -353,8 +354,11 @@ class Assignments:
                     normalize_lcsc(field.text),
                 )
                 for _reference, footprint in targets
-                for name, field in footprint.default.fields.items()
-                if is_assignment_alias(name)
+                for field in (
+                    *footprint.default.replaced_fields,
+                    *footprint.default.fields.values(),
+                )
+                if is_assignment_alias(field.name)
             )
         return Outcome(
             True,

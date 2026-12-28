@@ -125,6 +125,16 @@ class _List:
         if self.order == "windows" and self.collapse:
             self._select([row])
 
+    def right_press(self, row: Any) -> None:
+        """Press the right button, which selects an unselected row for the menu.
+
+        GTK handles the button itself, so only its selection change is seen.
+        """
+        if self.order != "gtk":
+            self.handlers["EVT_RIGHT_DOWN"](SimpleNamespace(Skip=lambda: None))
+        if not self.IsSelected(_Item(row)):
+            self._select([row])
+
     def settle(self, row: Any) -> None:
         """Let the double-click time pass; macOS then reduces a multi-selection."""
         if self.order == "mac" and self.collapse:
@@ -159,6 +169,7 @@ def clicks(request: pytest.FixtureRequest) -> Iterator[SimpleNamespace]:
     stubs = wx_stubs()
     wx, dv = stubs["wx"], stubs["wx.dataview"]
     wx.EVT_LEFT_DOWN, wx.EVT_LEFT_DCLICK = "EVT_LEFT_DOWN", "EVT_LEFT_DCLICK"
+    wx.EVT_RIGHT_DOWN = "EVT_RIGHT_DOWN"
     wx.CallAfter = lambda function, *args: loop.after.append((function, args))
     wx.CallLater = lambda _ms, function, *args: loop.later.append((function, args))
     wx.SystemSettings = SimpleNamespace(GetMetric=lambda _metric: 500)
@@ -289,6 +300,39 @@ def test_the_clicked_row_can_be_selected_later(
     clicks.loop.timers()
 
     assert clicks.selected() == ["R2"]
+
+
+def test_a_right_click_on_the_clicked_row_selects_it(clicks: SimpleNamespace) -> None:
+    """The menu then acts on that row, not on the rows selected before the click."""
+    clicks.choose(1, 2)
+    clicks.click(5)
+    clicks.loop.timers()
+    assert clicks.selected() == ["R1", "R2"]
+
+    clicks.control.right_press(clicks.control.rows[5])
+    clicks.loop.timers()
+
+    assert clicks.selected() == ["R5"]
+    assert clicks.seen[-1] == ["R5"]
+
+
+@pytest.mark.parametrize("clicks", ["windows", "mac"], indirect=True)
+@pytest.mark.parametrize(
+    "clicked, right_clicked, selection",
+    [(5, 5, ["R5"]), (5, 2, ["R1", "R2"]), (2, 2, ["R1", "R2"])],
+)
+def test_a_right_click_before_the_selection_is_back_finds_it(
+    clicks: SimpleNamespace, clicked: int, right_clicked: int, selection: list[str]
+) -> None:
+    """A slow edit can hold the timer up; the menu still acts on the rows shown."""
+    clicks.choose(1, 2)
+    clicks.click(clicked)
+
+    clicks.control.right_press(clicks.control.rows[right_clicked])
+    assert clicks.selected() == selection
+    clicks.loop.timers()
+
+    assert clicks.selected() == selection
 
 
 @pytest.mark.parametrize("clicks", ["gtk", "windows"], indirect=True)

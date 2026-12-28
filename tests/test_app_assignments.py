@@ -670,3 +670,24 @@ def test_clearing_fields_that_disagree_forgets_either_number(
 
         assert session.catalog.preferences == {}
         assert not session.fill_empty_assignments().ok
+
+
+def test_clearing_a_repeated_field_forgets_the_number_it_replaced(
+    app: SimpleNamespace,
+) -> None:
+    """Two fields named LCSC each held a number, and either can be remembered."""
+    for remembered in ("C1", "C2"):
+        session = app.session(
+            app.fake.component(
+                "R1",
+                value="10k",
+                footprint="Resistor_SMD:R_0603",
+                fields=(("LCSC", "C1"), ("LCSC", "C2")),
+            ),
+            catalog=app.Catalog(preferences={("R_0603", "10k"): remembered}),
+        )
+
+        assert session.clear(["R1"]).ok
+
+        assert session.catalog.preferences == {}
+        assert not session.fill_empty_assignments().ok

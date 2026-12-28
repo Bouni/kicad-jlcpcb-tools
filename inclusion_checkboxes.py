@@ -59,6 +59,7 @@ class InclusionCheckboxes:
         body = control.GetMainWindow() or control
         body.Bind(wx.EVT_LEFT_DOWN, self._on_press)
         body.Bind(wx.EVT_LEFT_DCLICK, self._on_press)
+        body.Bind(wx.EVT_RIGHT_DOWN, self._on_right_press)
         model.on_inclusion_click = self._on_click
 
     @property
@@ -98,6 +99,11 @@ class InclusionCheckboxes:
         wx.CallLater(RESTORE_DELAY_MS, self._forget_press)
         event.Skip()
 
+    def _on_right_press(self, event: wx.MouseEvent) -> None:
+        """Put the selection back before the list selects the row for its menu."""
+        self._restore()
+        event.Skip()
+
     def _forget_press(self, released: bool = False) -> None:
         """Forget the press once its click, which macOS reports on release, is over."""
         up = not wx.GetMouseState().LeftIsDown()
@@ -117,8 +123,11 @@ class InclusionCheckboxes:
         if self._kept is None:
             self._kept = self._selected() if self._pressed is None else self._pressed
             wx.CallLater(RESTORE_DELAY_MS, self._restore)
-        self._collapsible = self._kept
-        rows = self._kept if any(kept is row for kept in self._kept) else [row]
+        inside = any(kept is row for kept in self._kept)
+        rows = self._kept if inside else [row]
+        # Only a click inside the selection is followed by a late reduction to
+        # its row. After any other, that row selected alone is the user's choice.
+        self._collapsible = self._kept if inside else None
         # The list is still handling the click; an edit can show a dialog or
         # refill the list.
         wx.CallAfter(self._deliver, list(rows), column, included)
