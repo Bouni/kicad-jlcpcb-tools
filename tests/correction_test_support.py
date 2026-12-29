@@ -29,7 +29,7 @@ def make_library(
     library.logger = logging.getLogger(__name__)
     library.parent = types.SimpleNamespace(settings={}, project_path=str(project_dir))
     library.datadir = str(global_dir)
-    library.partsdb_file = str(global_dir / "parts.db")
+    library.partsdb_file = str(global_dir / "current-parts-fts5.db")
     library.rotationsdb_file = str(global_dir / "rotations.db")
     library.global_db_file = str(global_dir / "global.db")
     library.part_preferences_db_file = library.global_db_file

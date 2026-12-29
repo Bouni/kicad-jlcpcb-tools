@@ -17,6 +17,7 @@ import requests  # pylint: disable=import-error
 import wx  # pylint: disable=import-error
 
 from .bom_estimation.pricing import price_sort_collation
+from .core.user_data import follow_moved_archives, release_databases
 from .correction_data import (
     KIND_FOOTPRINT,
     KIND_LCSC,
@@ -45,7 +46,7 @@ from .global_db import (
     legacy_db_path,
     migrate_legacy_global_databases,
 )
-from .helpers import PLUGIN_PATH, dict_factory
+from .helpers import dict_factory
 from .lcsc import Lcsc, is_lcsc_part, normalize_lcsc
 from .natural_sort import natural_sort_collation
 from .partselector_columns import DB_FIELDS, SORTABLE_COLUMN_INDEX_TO_DB
@@ -288,7 +289,7 @@ class Library:
         configured = self.parent.settings.get("library", {}).get("data_path", "")
         if isinstance(configured, str) and configured.strip():
             return os.path.abspath(os.path.expanduser(configured.strip()))
-        return os.path.join(PLUGIN_PATH, "jlcpcb")
+        return str(self.parent.user_data.databases)
 
     def refresh_library_config(self) -> bool:
         """Apply settings only when no worker still uses the current catalog paths."""
@@ -388,11 +389,13 @@ class Library:
             self.correctionsdb_file = ""
             self.correction_scope_issues = error.issues
             self.logger.warning("Correction scope is unavailable: %s", error)
+            self._follow_moved_archives()
             return
 
         self.correction_scope_issues = ()
         if not use_global:
             self.correctionsdb_file = self.localcorrectionsdb_file
+            self._follow_moved_archives()
             return
         self.correctionsdb_file = self.globalcorrectionsdb_file
         try:
@@ -416,6 +419,19 @@ class Library:
         except (CorrectionDataError, OSError) as error:
             # Recovery reads report these errors while keeping the manager usable.
             self.logger.warning("Correction storage is unavailable: %s", error)
+
+    def _follow_moved_archives(self) -> None:
+        """Update the global records of imports for a project that does not need them.
+
+        An older version can open the folder next, with a project that uses the
+        global rules, and would import the archives in it again.
+        """
+        target = Path(self.globalcorrectionsdb_file)
+        try:
+            if target.exists():
+                follow_moved_archives(target, Path(self.datadir))
+        except (sqlite3.Error, OSError) as error:
+            self.logger.warning("Correction records are outdated: %s", error)
 
     def _sqlite_table_present(self, db_path: str, table: str) -> bool:
         """Return True when an ordinary table exists in a readable SQLite file."""
@@ -1707,13 +1723,21 @@ class Library:
             self.state = LibraryState.DOWNLOAD_RUNNING
             source = (self.selected_library, self.partsdb_file)
 
+        held = None
+
         def run_download() -> None:
             """Retain the accepted attempt identity until its worker terminates."""
-            self._download_wrapper(source, attempt)
+            try:
+                self._download_wrapper(source, attempt)
+            finally:
+                release_databases(held)
 
         try:
+            # The worker can outlast the window, and still needs the folder then.
+            held = self.parent.user_data.hold_databases()
             Thread(target=run_download).start()
         except Exception:
+            release_databases(held)
             self._finish_download(source, attempt, False, check_integrity=False)
             raise
 
@@ -2234,6 +2258,15 @@ class Library:
             current_sources = list(self._legacy_correction_sources())
             sources = current_sources[:1]
             if Path(self.globalcorrectionsdb_file).exists():
+                try:
+                    follow_moved_archives(Path(target), Path(self.datadir))
+                except OSError as error:
+                    # The stored rules are good. Only reading an archive again
+                    # could add to them, so leave that to the next retry.
+                    self.logger.warning("Correction records are outdated: %s", error)
+                    issues = self._storage_error(target, error, "migration").issues
+                    diagnostics[identity] = ((), issues)
+                    return ()
                 with contextlib.closing(
                     self._read_database(self.globalcorrectionsdb_file)
                 ) as con:

@@ -77,6 +77,18 @@ def test_save_finishes_before_teardown_and_repeated_close_is_inert(window: Any) 
     window.export_to_schematic.assert_called_once_with(interactive=True)
 
 
+@pytest.mark.parametrize("error", [None, FileNotFoundError])
+def test_a_closed_window_lets_the_next_one_move_the_databases(
+    window: Any, error: Any
+) -> None:
+    """It closes also if the user has deleted the folder in the meantime."""
+    window._held_databases = Mock()
+    window._held_databases.close.side_effect = error
+    window.quit_dialog(CloseEvent())
+    window._held_databases.close.assert_called_once_with()
+    assert window.steps[-1] == "destroy"
+
+
 def test_canceled_save_preserves_live_window_and_can_retry(window: Any) -> None:
     """A failed/canceled save cannot consume lookup, tooltip, or window lifetime."""
     window.export_to_schematic.side_effect = [False, True]

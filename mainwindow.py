@@ -9,9 +9,10 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime as dt
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import IO, TYPE_CHECKING, Any, Optional, Union
 import logging
 import os
 import re
@@ -69,6 +70,7 @@ from .core.settings_persistence import (
     load_settings_document,
     save_settings_document,
 )
+from .core.user_data import UserData, release_databases
 from .correction_data import Correction, match_correction
 from .corrections import CorrectionManagerDialog
 from .copper_zone_dialog import EmptyCopperZonesDialog
@@ -291,6 +293,9 @@ class _WindowCatalog:
 class JLCPCBTools(wx.Frame):
     """JLCPCBTools main application window."""
 
+    # Keeps other windows from moving the databases while this one uses them.
+    _held_databases: Optional[IO[bytes]] = None
+
     def __init__(
         self,
         parent: Optional[wx.Window],
@@ -361,7 +366,13 @@ class JLCPCBTools(wx.Frame):
         self.hide_bom_parts = False
         self.hide_pos_parts = False
         self.settings = {}
-        self.load_settings()
+        try:
+            self.load_settings()
+        except Exception:
+            # Hidden, this frame would keep KiCad running.
+            release_databases(self._held_databases)
+            self.Destroy()
+            raise
         # Normalize and write-back BOM-estimator settings into the in-memory
         # dict so subsequent reads see canonical values. The on-disk JSON is
         # not rewritten here; the next settings change or window close saves it.
@@ -955,6 +966,7 @@ class JLCPCBTools(wx.Frame):
                 handler = getattr(self, name, None)
                 if handler is not None:
                     root.removeHandler(handler)
+            release_databases(self._held_databases)
             self.Destroy()
             raise
         self.Bind(wx.EVT_ACTIVATE, self.on_window_activated)
@@ -1399,12 +1411,16 @@ class JLCPCBTools(wx.Frame):
                         root.removeHandler(self.logging_handler1)
                     with suppress(AttributeError):
                         root.removeHandler(self.logging_handler2)
+                    release_databases(getattr(self, "_held_databases", None))
                     self.Destroy()
 
     def init_library(self) -> None:
         """Initialize the parts library and start a new catalog snapshot."""
         self._catalog_ready = False
         self._invalidate_catalog_details()
+        if self.user_data.problem:
+            # load_settings() found it before there was a log to show it in.
+            self.logger.warning("%s", self.user_data.problem)
         self.library = Library(self)
         try:
             if (
@@ -2946,9 +2962,34 @@ class JLCPCBTools(wx.Frame):
         """Write text to the logbox."""
         self.logbox.WriteText(e.msg)
 
+    @cached_property
+    def user_data(self) -> UserData:
+        """Where this copy of the plugin keeps the user's settings and databases.
+
+        KiCad can fail to give its folder, so ask once: all of the window has to
+        use the same one.
+        """
+        return UserData.find(PLUGIN_PATH, lambda: self.session.backend.settings_dir())
+
+    @cached_property
+    def settings_folder(self) -> Path:
+        """The folder the settings were loaded from, to save them in.
+
+        Another KiCad can move the file in the meantime. What the user has
+        changed there since is not in the settings of this window.
+        """
+        return self.user_data.settings
+
     def load_settings(self) -> None:
-        """Load settings, seeding anything unset from default_settings.json."""
-        self.settings = load_settings_document(PLUGIN_PATH)
+        """Load settings, seeding anything unset from default_settings.json.
+
+        An earlier version kept them and the databases in the plugin's folder.
+        This is the first thing to need either, so move them here.
+        """
+        self._held_databases = self.user_data.move()
+        self.settings = self.user_data.for_this_version(
+            load_settings_document(PLUGIN_PATH, self.settings_folder)
+        )
 
     def decode_mainwindow_highlight_value(self, value: str) -> tuple[str, list[str]]:
         """Decode params cell text, optionally disabling highlight terms by setting."""
@@ -2961,7 +3002,10 @@ class JLCPCBTools(wx.Frame):
         self, variant_patch: Optional[VariantPreferencePatch] = None
     ) -> None:
         """Merge explicit variant changes without overwriting other windows' choices."""
-        saved = save_settings_document(PLUGIN_PATH, self.settings, variant_patch)
+        settings = self.settings
+        if self.settings_folder != self.user_data.home:
+            settings = self.user_data.for_older_version(settings)
+        saved = save_settings_document(self.settings_folder, settings, variant_patch)
         # Modeless children share this dictionary with the main window.
         self.settings.clear()
         self.settings.update(saved)
