@@ -7,7 +7,7 @@ from enum import Enum
 import json
 import logging
 import os
-from pathlib import Path, PurePath
+from pathlib import Path
 import sqlite3
 from threading import Lock, Thread
 import time
@@ -46,9 +46,16 @@ from .global_db import (
     legacy_db_path,
     migrate_legacy_global_databases,
 )
-from .helpers import dict_factory
 from .lcsc import Lcsc, is_lcsc_part, normalize_lcsc
 from .natural_sort import natural_sort_collation
+from .parts_catalog import (
+    CATALOG_URL,
+    catalog_file,
+    part_details,
+    sqlite_file_uri as _sqlite_file_uri,
+    validate_catalog,
+    write_chunk,
+)
 from .partselector_columns import DB_FIELDS, SORTABLE_COLUMN_INDEX_TO_DB
 from .search_escape import escape_fts_phrase, escape_like_term
 from .unzip_parts import unzip_parts
@@ -168,14 +175,6 @@ def _normalize_part_preference_lcsc(value: object) -> Optional[str]:  # noqa: UP
     the test and the canonical form both come from there.
     """
     return normalize_lcsc(value) if is_lcsc_part(value) else None
-
-
-def _sqlite_file_uri(path: PurePath) -> str:
-    """Keep UNC hosts in SQLite's path while retaining pathlib's escaping."""
-    uri = path.as_uri()
-    if uri.startswith("file://") and not uri.startswith("file:///"):
-        return "file:////" + uri[len("file://") :]
-    return uri
 
 
 class PartsDatabaseInfo(NamedTuple):
@@ -1702,23 +1701,8 @@ class Library:
         if part is None:
             # Nothing that names a part, so there is nothing to look up.
             return {}
-        with contextlib.closing(sqlite3.connect(self.partsdb_file)) as con:
-            con.row_factory = dict_factory
-            cur = con.cursor()
-            query = """SELECT "LCSC Part" AS lcsc, "Stock" AS stock, "Library Type" AS type,
-                "MFR.Part" as part_no, "Manufacturer" AS manufacturer,
-                "Description" as description, "Package" as package,
-                "First Category" as category, "Second Category" as subcategory,
-                "Price" as price
-                FROM parts WHERE parts MATCH :number"""
-            # Quoted as a phrase so the number is looked up, not parsed.
-            cur.execute(query, {"number": f'"{part}"'})
-            # The FTS5 match is not exact, so the row still has to be confirmed.
-            # Comparing parsed values makes the two sides canonical by
-            # construction rather than by remembering to normalise both.
-            return next(
-                (n for n in cur.fetchall() if Lcsc.parse(n["lcsc"]) == part), {}
-            )
+        with contextlib.closing(self._read_database(self.partsdb_file)) as con:
+            return part_details(con, part)
 
     def is_download_running(self) -> bool:
         """Report the live worker claim independently of catalog readiness."""
@@ -1729,26 +1713,7 @@ class Library:
         """Check queryable catalog tables, optionally scanning database integrity."""
         try:
             with contextlib.closing(self._read_database(self.partsdb_file)) as con:
-                if check_integrity and con.execute(
-                    "PRAGMA quick_check(1)"
-                ).fetchone() != ("ok",):
-                    return False
-                fields = ", ".join(
-                    f'parts."{field}"'
-                    for field in [*DB_FIELDS, "Second Category", "Solder Joint"]
-                )
-                first = con.execute(f"SELECT {fields} FROM parts LIMIT 1").fetchone()
-                number = str(first[0]) if first else "C1"
-                phrase = '"' + number.replace('"', '""') + '"'
-                con.execute(
-                    f"SELECT {fields} FROM parts WHERE parts MATCH ? LIMIT 1",
-                    (phrase,),
-                ).fetchone()
-                con.execute(
-                    'SELECT categories."First Category", categories."Second Category" '
-                    "FROM categories LIMIT 1"
-                ).fetchone()
-                # Metadata is optional: the window title has a no-metadata fallback.
+                validate_catalog(con, check_integrity=check_integrity)
             return True
         except (sqlite3.Error, OSError) as error:
             self.logger.warning("Parts catalog is unavailable: %s", error)
@@ -1853,10 +1818,8 @@ class Library:
         library_config = LIBRARY_CONFIGS[self.selected_library]
 
         # Define basic variables
-        url_stub = "https://bouni.github.io/kicad-jlcpcb-tools/"
-        cnt_file = library_config.chunk_file_name
         progress_file = os.path.join(self.datadir, f"{library_config.name}.progress")
-        chunk_file_stub = library_config.name.replace(".db", ".db.zip.")
+        chunk_file_stub = f"{library_config.name}.zip."
         completed_chunks = set()
 
         self.logger.debug("Starting download of JLCPCB parts database...")
@@ -1874,23 +1837,7 @@ class Library:
 
         # Get the total number of chunks to download
         try:
-            r = requests.get(
-                url_stub + cnt_file, allow_redirects=True, stream=True, timeout=300
-            )
-            if r.status_code != requests.codes.ok:
-                wx.PostEvent(
-                    self.parent,
-                    MessageEvent(
-                        title="HTTP GET Error",
-                        text=f"Failed to fetch count of database parts, error code {r.status_code}\n"
-                        + "URL was:\n"
-                        f"'{url_stub + cnt_file}'",
-                        style="error",
-                    ),
-                )
-                return False
-
-            total_chunks = int(r.text)
+            total_chunks = int(catalog_file(library_config.chunk_file_name).text)
         except Exception as e:
             wx.PostEvent(
                 self.parent,
@@ -1901,6 +1848,10 @@ class Library:
                 ),
             )
             return False
+
+        def report_progress(percent: float) -> None:
+            """Show progress for the current download segment."""
+            wx.PostEvent(self.parent, DownloadProgressEvent(value=percent))
 
         # Re-download incomplete or missing chunks
         for i in range(total_chunks):
@@ -1915,7 +1866,9 @@ class Library:
                     try:
                         expected_size = int(
                             requests.head(
-                                url_stub + chunk_file, timeout=300
+                                CATALOG_URL + chunk_file,
+                                headers={"Accept-Encoding": "identity"},
+                                timeout=300,
                             ).headers.get("Content-Length", 0)
                         )
                         actual_size = os.path.getsize(chunk_path)
@@ -1944,36 +1897,11 @@ class Library:
             # Download the chunk
             try:
                 with open(chunk_path, "wb") as f:
-                    r = requests.get(
-                        url_stub + chunk_file,
-                        allow_redirects=True,
-                        stream=True,
-                        timeout=300,
-                    )
-                    if r.status_code != requests.codes.ok:
-                        wx.PostEvent(
-                            self.parent,
-                            MessageEvent(
-                                title="Download Error",
-                                text=f"Failed to download chunk {chunk_index}, error code {r.status_code}\n"
-                                + "URL was:\n"
-                                f"'{url_stub + chunk_file}'",
-                                style="error",
-                            ),
-                        )
-                        return False
-
-                    size = int(r.headers.get("Content-Length", 0))
+                    response = catalog_file(chunk_file, stream=True)
                     self.logger.debug(
-                        "Downloading chunk %d/%d (%.2f MB)",
-                        chunk_index,
-                        total_chunks,
-                        size / 1024 / 1024,
+                        "Downloading chunk %d/%d", chunk_index, total_chunks
                     )
-                    for data in r.iter_content(chunk_size=4096):
-                        f.write(data)
-                        progress = f.tell() / size * 100
-                        wx.PostEvent(self.parent, DownloadProgressEvent(value=progress))
+                    write_chunk(response, f, report_progress)
                     self.logger.debug("Chunk %d downloaded successfully.", chunk_index)
 
                 # Update progress file after successful download
