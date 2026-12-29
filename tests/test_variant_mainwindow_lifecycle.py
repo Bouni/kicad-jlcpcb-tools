@@ -12,7 +12,9 @@ import pytest
 from .native_window_support import (
     _SelectableFootprint,
     activate_popup,
+    begin_generation,
     choose_output as output,
+    end_generation,
     focus,
     modal_handler,
     window_ui,
@@ -162,7 +164,7 @@ def test_supply_publication_during_generation_is_deferred_until_release(
                 ]
             )
             ui.run_worker()
-        c.begin_generation(())
+        run = begin_generation(ui)
         captured = (
             c.session._generation_snapshot,
             c.model,
@@ -189,7 +191,7 @@ def test_supply_publication_during_generation_is_deferred_until_release(
         ) == captured
         assert c.session.generating and not c.view._mutations_enabled
         assert value(ui) == 10 and len(ui.created_libraries) == 1
-        c.end_generation()
+        end_generation(ui, run)
         assert not c.session.generating and c.view._mutations_enabled
         assert (
             (value(ui) == 90)
@@ -493,22 +495,29 @@ def test_generation_cleanup_failure_releases_controls_and_allows_retry(
     def check(ui: Any) -> None:
         c, d = ui.controller, ui.dialog
         target = focus(ui, "B")
-        c.begin_generation(())
-        assert c.session.generating and not c.view._mutations_enabled
-        working = d.fabrication._generation.directory
-        with (
-            patch.object(
-                working,
-                "cleanup",
-                side_effect=failure("temporary cleanup failed"),
-            ) as cleanup,
-        ):
+        stopped: list[Any] = []
+
+        def stop() -> None:
+            """Fail a check, and then the cleanup of what was captured."""
+            assert c.session.generating and not c.view._mutations_enabled
+            working = d.fabrication._generation.directory
+            error = failure("temporary cleanup failed")
+            cleanup = patch.object(working, "cleanup", side_effect=error)
+            stopped.append((working, cleanup, cleanup.start()))
+            raise ValueError("check failed")
+
+        with patch.object(d.fabrication, "get_part_consistency_warnings", stop):
             if failure is RuntimeError:
                 with pytest.raises(RuntimeError, match="temporary cleanup failed"):
-                    c.end_generation()
+                    d.generate_fabrication_data()
             else:
-                c.end_generation()
-            cleanup.assert_called_once_with()
+                d.generate_fabrication_data()
+        ((working, cleanup, called),) = stopped
+        called.assert_called_once_with()
+        cleanup.stop()
+        (message,) = ui.messages
+        assert "check failed" in message
+        ui.messages.clear()
         if failure is OSError:
             assert working.name in caplog.text
         working.cleanup()
@@ -516,8 +525,7 @@ def test_generation_cleanup_failure_releases_controls_and_allows_retry(
         assert c.view._mutations_enabled and c.output_choice.IsEnabled()
         assert d.generate_button.IsEnabled() and d.right_toolbar.IsEnabled()
         assert c.session.output_variant == "A" and c.view.selected_target == target
-        c.begin_generation(())
-        c.end_generation()
+        end_generation(ui, begin_generation(ui))
         assert not c.session.generating and d.generate_button.IsEnabled()
         assert not ui.messages
 

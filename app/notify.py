@@ -1,9 +1,9 @@
 """What the application layer tells the user.
 
 An operation returns its ``Message``s with its result, for the view to show
-with the rows that changed. A ``Notice`` reports a problem an operation met,
-through the view's ``Notifier``: the view implements it, and only notices
-reach it today.
+with the rows that changed. What can't wait for the result goes through the
+view's ``Notifier``, which the view implements: a ``Notice`` reports a problem
+an operation met, and progress says how far a long one is.
 """
 
 from dataclasses import dataclass
@@ -47,4 +47,8 @@ class Notifier(Protocol):
 
     def notice(self, notice: Notice) -> None:
         """Show a problem an operation met."""
+        ...
+
+    def progress(self, text: str) -> None:
+        """Show how far a long operation is."""
         ...

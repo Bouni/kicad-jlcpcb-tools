@@ -70,5 +70,7 @@ def export_drill(board: Any, pcbnew: Any, directory: str) -> None:
     written = writer.CreateDrillandMapFilesSet(directory, drill, drill_map)
     # KiCad answers True though it could not write a drill file, and then writes
     # none after it. The one for unplated holes is always the last.
-    if written is False or not any(Path(directory).glob("*-NPTH.drl")):
+    if written is False or not any(
+        path.is_file() for path in Path(directory).glob("*-NPTH.drl")
+    ):
         raise BackendError("Could not generate complete drill and map files")

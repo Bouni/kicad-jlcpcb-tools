@@ -306,10 +306,6 @@ def mainwindow_stubs(
         "derive_params": {"params_for_part": lambda _details: "params"},
         "enrichment.providers": {"LCSCAssemblyMetadataProvider": object},
         "fabrication": {"Fabrication": object},
-        "generate_hooks": {
-            "format_hook_error": str,
-            "run_configured_hook": lambda **_kwargs: None,
-        },
         "generation_review_dialog": {"GenerationReviewDialog": object},
         "helpers": {
             "PLUGIN_PATH": str(ROOT),

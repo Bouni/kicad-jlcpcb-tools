@@ -101,7 +101,9 @@ def test_a_layer_the_board_does_not_have_is_plotted_all_the_same(
     assert _names(output) == {"board-CuIn2.gbr"}
 
 
-@pytest.mark.parametrize("blocked", ["board-CuTop.gbr", "board-PTH.drl"])
+@pytest.mark.parametrize(
+    "blocked", ["board-CuTop.gbr", "board-PTH.drl", "board-NPTH.drl"]
+)
 def test_a_file_that_could_not_be_written_is_an_error(
     board: MakeBoard, backend_modules: SimpleNamespace, tmp_path: Path, blocked: str
 ) -> None:

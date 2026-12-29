@@ -13,7 +13,9 @@ import pytest
 
 from .native_window_support import (
     _SelectableFootprint,
+    begin_generation,
     choose_output as _output,
+    end_generation,
     focus,
     modal_handler,
     window_ui,
@@ -193,9 +195,9 @@ def test_native_workflow_only_reads_legacy_database_during_recovery_boundaries(
         row = ui.cache.assembly_rows(c.session.snapshot, "A")[0]
         assert row["component_product_type"] is None
         assert c.session.snapshot.get("component-1", "").lcsc == "C100"
-        c.begin_generation(())
+        run = begin_generation(ui)
         assert c.session.generating
-        c.end_generation()
+        end_generation(ui, run)
         assert ui.dialog.generate_button.IsEnabled() and not ui.messages
         assert len(project_reads) == startup_read_counts[-1]
         close(ui)

@@ -9,8 +9,10 @@ import pytest
 
 from .native_window_support import (
     _SelectableFootprint,
+    begin_generation,
     button,
     choose_output as _choose_output,
+    end_generation,
     focus,
     modal_handler,
     native_read,
@@ -189,7 +191,7 @@ def test_once_the_window_refuses_the_board_the_matrix_stays_off_and_generates_no
         with pytest.raises(
             ui.mainwindow.BoardChanged, match="The window refuses this board."
         ):
-            c.begin_generation(())
+            begin_generation(ui)
         assert not c.session.generating
         assert ui.messages == ["The window refuses this board."]
 
@@ -463,7 +465,7 @@ def test_native_or_preparation_failure_blocks_edits_until_explicit_refresh(
         assert ui.messages == ["source temporarily unavailable"]
         assert controller.view.output_variant == (None if failure == "startup" else "B")
         with pytest.raises(ui.module.VariantSessionError, match="unavailable"):
-            controller.begin_generation(())
+            begin_generation(ui)
         if failure == "native-edit":
             controller._on_edit(focus(ui, "A"), "C888")
             assert read().get("component-1", "A").lcsc == "C999"
@@ -835,13 +837,12 @@ def test_settings_restore_output_and_display_after_reopening_without_database(
         assert not Path(ui.cache.dbfile).exists()
         if index is None:
             with pytest.raises(ui.module.VariantSessionError, match="unavailable"):
-                ui.controller.begin_generation(())
+                begin_generation(ui)
             with pytest.raises(ui.module.VariantSessionError, match="unavailable"):
                 ui.controller.session.set_output_variant("missing")
             _choose_output(ui, "")
             _assert_output(ui, "", 0)
-            ui.controller.begin_generation(())
-            ui.controller.end_generation()
+            end_generation(ui, begin_generation(ui))
 
     window_ui.run(save, reopen)
 
@@ -905,7 +906,7 @@ def test_generation_freezes_mutations_and_output_while_preserving_inspection(
         _choose_output(ui, "B")
         focus(ui, "A")
         before = ui.controller.session.read().source_token
-        ui.controller.begin_generation(())
+        run = begin_generation(ui)
 
         assert ui.dialog.fabrication.variant_name == "B"
         assert not ui.controller.view._mutations_enabled
@@ -921,7 +922,7 @@ def test_generation_freezes_mutations_and_output_while_preserving_inspection(
         ui.dialog.quit_dialog()
         assert not ui.controller.closed and ui.controller.timer.IsRunning()
         assert ui.dialog.IsShown() and not ui.dialog._closing
-        ui.controller.end_generation()
+        end_generation(ui, run)
         assert ui.controller.view._mutations_enabled
         assert ui.controller.output_choice.IsEnabled()
         assert ui.controller.session.output_variant == "B"

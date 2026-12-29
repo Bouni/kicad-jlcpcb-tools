@@ -255,6 +255,12 @@ class VariantSession:
             ) from error
         return self.snapshot
 
+    def variant_label(self, name: str) -> str:
+        """Return KiCad's name for a variant, which for the base is its own word."""
+        return {item.name: item.label for item in self.snapshot.variants}.get(
+            name, name
+        )
+
     def begin_assignment(self, targets: Sequence[VariantTarget]) -> AssignmentSession:
         """Capture an explicit one-variant batch independently of grid focus."""
         self.require_editable()

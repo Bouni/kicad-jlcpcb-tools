@@ -11,6 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from derive_params import params_for_part
+
 from . import part_preferences_test_support as storage
 from .stock_test_support import stock_modules
 from .test_stock_download_lifecycle import seed_catalog
@@ -508,9 +510,11 @@ def test_resistor_with_a_capacitor_assignment_reaches_review(
 
 def test_uncached_incomplete_catalog_record_does_not_block_generation(
     generation_window: Callable[[str], SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A first lookup during review must not try to render missing catalog text."""
+    """A first lookup during review renders the part's row without its missing text."""
     context = generation_window("healthy")
+    monkeypatch.setattr(context.module, "params_for_part", params_for_part)
     with closing(sqlite3.connect(context.path)) as database, database:
         database.execute('UPDATE parts SET "Description" = NULL')
     context.window._invalidate_catalog_details()

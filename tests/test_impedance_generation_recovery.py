@@ -123,7 +123,7 @@ def test_storage_failure_requires_a_fresh_explicit_generation_choice(
     if selection == 2:
         assert window.fabrication.zip_gerber_excellon.call_count == 2
         assert all(
-            not call.args
+            call.args == ((),)
             for call in window.fabrication.zip_gerber_excellon.call_args_list
         )
         assert window.store.increment_generation_count.call_count == 2
@@ -161,7 +161,7 @@ def test_retry_storage_recovers_without_resetting_enabled_intent(
     assert harness.database.record == original
     assert not harness.database.resets
     assert not harness.dialogs
-    window.fabrication.zip_gerber_excellon.assert_called_once_with()
+    window.fabrication.zip_gerber_excellon.assert_called_once_with(())
     window.store.increment_generation_count.assert_called_once()
 
 
@@ -341,7 +341,6 @@ def test_guarded_reset_stops_generation_after_prepared_source_changes(
     assert controls.config == harness.model.Config()
     assert len(harness.errors) == 1 and "prepared board changed" in harness.errors[0]
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     window.fabrication.generate_geber.assert_not_called()
     window.fabrication.generate_excellon.assert_not_called()
     window.fabrication.zip_gerber_excellon.assert_not_called()
@@ -370,7 +369,7 @@ def test_generate_after_guarded_reset_respects_configuration_modal_result(
     assert len(harness.dialogs) == 1 and harness.dialogs[0].destroyed
     assert controls.config == harness.model.Config()
     if accept:
-        window.fabrication.zip_gerber_excellon.assert_called_once_with()
+        window.fabrication.zip_gerber_excellon.assert_called_once_with(())
         window.store.increment_generation_count.assert_called_once()
     else:
         window.fabrication.generate_geber.assert_not_called()
@@ -472,7 +471,6 @@ def test_generate_configure_reuses_prepared_copper_and_one_empty_zone_decision(
     )
     runtime.JLCPCBTools.generate_fabrication_data(window)
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     empty_dialog.assert_not_called()
     assert len(harness.dialogs) == 1
     assert harness.dialogs[0].snapshot == filled
@@ -493,7 +491,9 @@ def test_configure_from_generation_restores_initial_busy_state(
     error = runtime.ImpedanceValidationError("Review needed")
     window._impedance.preflight.side_effect = [error, None]
     runtime.wx.IsBusy.return_value = busy
-    window._impedance_plan_for_generation(window._impedance, None)
+    window._impedance_plan_for_generation(
+        runtime.Steps(window), window._impedance, None
+    )
     assert runtime.wx.EndBusyCursor.call_count == int(busy)
     assert runtime.wx.BeginBusyCursor.call_count == int(busy)
 
@@ -751,8 +751,6 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window._variant_controller = harness.parent._variant_controller
-    window._variant_controller.begin_generation = MagicMock()
-    window._variant_controller.end_generation = MagicMock()
     controls.parent = window
     monkeypatch.setattr(
         runtime, "ImpedanceValidationError", harness.model.ValidationError
@@ -778,7 +776,6 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     assert all(renderer.board.variant == "A" for renderer in harness.renderers)
     assert all(owner.closed for owner in state.owners)
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     assert len(pane.instances) == 1
     window.fabrication.zip_gerber_excellon.assert_not_called()
     assert not harness.errors
@@ -795,7 +792,8 @@ def test_generate_on_older_kicad_stops_without_opening_review(
         pytest.fail("A review KiCad 9 can't open needs no prepared source")
 
     monkeypatch.setattr(controls, "prepared_source_revision", unexpected)
-    assert window._impedance_plan_for_generation(controls, 2) == (False, None)
+    steps = runtime.Steps(window)
+    assert window._impedance_plan_for_generation(steps, controls, 2) == (False, None)
     (message, error), _ = window.logger.warning.call_args
     assert message == "Fabrication generation stopped: %s"
     assert str(error) == (
@@ -804,9 +802,7 @@ def test_generate_on_older_kicad_stops_without_opening_review(
         "impedance; its settings are kept."
     )
     window.logger.info.assert_not_called()
-    window.report_generation_step.assert_called_once_with(
-        "Stopped: controlled impedance needs KiCad 10"
-    )
+    window.progress.assert_called_with("Stopped: controlled impedance needs KiCad 10")
     assert not harness.dialogs and not harness.errors
     assert not harness.snapshots
 

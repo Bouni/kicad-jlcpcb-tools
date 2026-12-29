@@ -1,6 +1,6 @@
 """Tests for empty-zone findings during fabrication-data generation."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 import logging
 from types import MethodType, ModuleType, SimpleNamespace
 from typing import Any, Optional
@@ -10,6 +10,12 @@ import pytest
 
 from copper_zones import EmptyCopperZone
 
+from .generation_window_support import (
+    GenerationWindow,
+    answer_hooks,
+    record_steps,
+    stand_in_session,
+)
 from .modal_test_support import ModalDialog, review_pane
 from .test_fabrication_zone_fills import _make_fabrication, _make_zone, zone_harness
 from .wx_harness import load_siblings, mainwindow_stubs, wx_stubs
@@ -60,11 +66,12 @@ def _make_window(
     output = MagicMock(cpl_rows=(), bom_groups=())
     fabrication = SimpleNamespace(
         begin_ordinary_generation=MagicMock(return_value=output),
+        begin_generation=MagicMock(return_value=output),
         output_snapshot=output,
         end_ordinary_generation=MagicMock(),
+        abort_generation=MagicMock(),
         validate_generation=MagicMock(),
         get_part_consistency_warnings=MagicMock(return_value={}),
-        fill_zones=MagicMock(return_value=empty_pours),
         fill_zone_regions=MagicMock(
             return_value=[
                 EmptyCopperZone(
@@ -80,36 +87,42 @@ def _make_window(
         generate_geber=MagicMock(),
         generate_excellon=MagicMock(),
         zip_gerber_excellon=MagicMock(),
-        prepare_cpl=MagicMock(return_value=()),
         write_cpl=MagicMock(),
         generate_bom=MagicMock(),
+        get_artifact_paths=MagicMock(
+            return_value=dict.fromkeys(("gerber_zip", "bom_csv", "cpl_csv"), "")
+        ),
+        path="project",
+        outputdir="project/jlcpcb/production_files",
+        gerberdir="project/jlcpcb/gerber/board",
     )
     settings = {"general": {}, "gerber": {}}
     if fill_zones is not None:
         settings["gerber"]["fill_zones"] = fill_zones
 
-    window = SimpleNamespace(
+    window = GenerationWindow(
         _project_storage_unavailable=False,
         _catalog_get_part_details=MagicMock(return_value={}),
+        is_catalog_available=lambda: True,
         _legacy_board=MagicMock(return_value=SimpleNamespace()),
-        session=SimpleNamespace(check_board=lambda _guard=None: None, generating=False),
+        session=stand_in_session(mainwindow, store=MagicMock(), settings=settings),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),
-        settings=settings,
         fabrication=fabrication,
         pcbnew=SimpleNamespace(GetBoard=MagicMock(return_value=object())),
         logger=MagicMock(),
         drc_review_findings=MagicMock(return_value=[]),
         layer_selection=MagicMock(),
         count_order_number_placeholders=MagicMock(return_value=0),
-        store=MagicMock(),
-        build_generate_hook_env=MagicMock(return_value={}),
-        run_generate_hook=MagicMock(return_value=True),
-        report_generation_step=MagicMock(),
         library=SimpleNamespace(
-            read_correction_data=MagicMock(return_value=SimpleNamespace(corrections=()))
+            read_correction_data=MagicMock(
+                return_value=SimpleNamespace(corrections=())
+            ),
+            is_download_running=lambda: False,
         ),
     )
+    window.session.notifier = window
+    window.session.catalog = mainwindow._WindowCatalog(window)
     window.read_valid_corrections_for_generation = (
         lambda: window.library.read_correction_data().corrections
     )
@@ -119,25 +132,19 @@ def _make_window(
     window.prepare_copper_zones = MethodType(
         mainwindow.JLCPCBTools.prepare_copper_zones, window
     )
-    window._impedance_plan_for_generation = MethodType(
-        mainwindow.JLCPCBTools._impedance_plan_for_generation, window
-    )
+    for name in (
+        "_run_generation",
+        "_continue_after_hook",
+        "_impedance_plan_for_generation",
+    ):
+        setattr(window, name, MethodType(getattr(mainwindow.JLCPCBTools, name), window))
     window.layer_selection.GetSelection.return_value = 0
     window.layer_selection.GetString.return_value = "Auto"
     window.store.get_generation_count.return_value = 0
     window.store.increment_generation_count.return_value = 1
 
-    generation_steps = []
-
-    def run_generation_step(
-        description: str, function: Callable[..., Any], *args: Any
-    ) -> Any:
-        window._current_generation_step = description
-        generation_steps.append(description)
-        return function(*args)
-
-    window.run_generation_step = run_generation_step
-    return window, generation_steps
+    answer_hooks(mainwindow, window)
+    return window, record_steps(window)
 
 
 def _install_pane(
@@ -201,9 +208,6 @@ def test_generate_reviews_zone_records_without_parsing_labels(
     mainwindow, wx = mainwindow_module
     pane = _install_pane(mainwindow, monkeypatch, wx.ID_CANCEL)
     window, _steps = _make_window(mainwindow, [])
-    window.fabrication.fill_zones.side_effect = AssertionError(
-        "Generation must retain the structured zone result"
-    )
     window.fabrication.fill_zone_regions.return_value = [
         EmptyCopperZone("zone", "VEXT", "F.Cu", "F.Cu", (), is_teardrop=is_teardrop)
     ]
@@ -243,9 +247,7 @@ def test_generate_anyway_logs_all_zones_and_uses_refill_aware_wording(
     assert expected_step in steps
     (shown,) = pane.instances
     assert shown.parent is window
-    assert list(shown.findings) == mainwindow.empty_zone_findings(
-        window.fabrication.fill_zone_regions.return_value
-    )
+    assert {finding.check for finding in shown.findings} == {"Copper zones"}
     assert [(f.severity.name, f.title) for f in shown.findings] == [
         ("ERROR", "Copper zone GND on F.Cu has no fill"),
         ("ERROR", "Copper zone VCC on In1.Cu has no fill"),
@@ -303,13 +305,12 @@ def test_anything_but_generate_anyway_stops_export(
     window.drc_review_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_not_called()
     window.count_order_number_placeholders.assert_not_called()
-    window.build_generate_hook_env.assert_not_called()
     window.run_generate_hook.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
     warnings = _warning_text(window.logger)
     assert "GND on F.Cu" in warnings
     assert "user chose Cancel" in warnings
-    window.report_generation_step.assert_any_call("Cancelled at review")
+    window.progress.assert_any_call("Cancelled at review")
     assert pane.instances[0].destroyed
     window.generate_button.Enable.assert_any_call(True)
 
@@ -363,7 +364,6 @@ def test_review_preparation_reuses_fill_without_generating_outputs(
     assert window.prepare_copper_zones() is True
 
     window.fabrication.fill_zone_regions.assert_called_once_with()
-    window.fabrication.fill_zones.assert_not_called()
     assert steps == [
         "Filling copper zones" if fill_zones else "Checking copper zone fills"
     ]
@@ -521,7 +521,6 @@ def _use_real_copper_preparation(
     fabrication.parent = window
     fabrication.logger = window.logger
     window.fabrication.fill_zone_regions = fabrication.fill_zone_regions
-    window.fabrication.fill_zones = fabrication.fill_zones
     window.pcbnew.GetBoard.return_value = board
     harness.zone_filler.Fill.return_value = True
 
@@ -591,7 +590,7 @@ def test_generate_disabled_impedance_logs_completed_teardrop_without_errors(
     window._impedance.on_configure.assert_not_called()
     window._impedance.verify_disabled.assert_called()
     window.fabrication.generate_geber.assert_called_once_with(None)
-    window.fabrication.zip_gerber_excellon.assert_called_once_with()
+    window.fabrication.zip_gerber_excellon.assert_called_once_with(())
     window.store.increment_generation_count.assert_called_once_with()
     wx.MessageBox.assert_not_called()
     if refill:
