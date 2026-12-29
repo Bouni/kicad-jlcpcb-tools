@@ -394,11 +394,26 @@ class SchematicExport:
             elif None not in values and len(values) == 1:
                 value = next(iter(values))
                 assert value is not None
-                for target in targets:
-                    assignments.setdefault(target.file_path, {})[target.symbol_uuid] = (
-                        value
+                # KiCad 10 renames duplicates on load. Check every unit before
+                # planning any insertion so one collision cannot split a package.
+                if value and any(
+                    "LCSC" in target.private_fields and not target.assignment.aliases
+                    for target in targets
+                ):
+                    blocked = True
+                    skipped.extend(part.component_id for part in group)
+                    diagnostics.extend(
+                        f"{part.label}: a private LCSC field prevents adding a public "
+                        "LCSC field. Add a public assignment field with an unused "
+                        "name (for example, JLCPCB) and retry."
+                        for part in group
                     )
-                saved.extend(part.component_id for part in group)
+                else:
+                    for target in targets:
+                        assignments.setdefault(target.file_path, {})[
+                            target.symbol_uuid
+                        ] = value
+                    saved.extend(part.component_id for part in group)
             else:
                 blocked = True
                 for part in group:

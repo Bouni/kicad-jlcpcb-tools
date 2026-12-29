@@ -276,7 +276,12 @@ recognized assignment field.
 
 KiCad omits private symbol fields from **Update PCB from Schematic**. The
 plugin preserves those fields during automatic saves. A hidden public field
-still participates in synchronization.
+still participates in synchronization. If a private `LCSC` field prevents
+the plugin from adding a new public `LCSC` field, the plugin reports the
+conflict and skips the part number for all linked units of that component.
+Other components and independent BOM and POS changes can still save. Add a
+public assignment field with an unused name, such as `JLCPCB`, to the
+affected symbol and retry the save.
 
 ![KiCad Symbol Properties showing a 10k 0603 resistor with LCSC field C25804](images/schematic-lcsc-field.png)
 
