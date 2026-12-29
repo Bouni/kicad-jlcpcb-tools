@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Optional
@@ -156,10 +157,13 @@ class Fabrication:
         backend: "BoardBackend",
         *,
         directory: Optional[Path] = None,
+        destination: Optional[Path] = None,
+        keep_plots: bool = False,
         lookup: Optional[Callable[[str], dict[str, Any]]] = None,
     ) -> None:
         self.parent = parent
         self._staging = directory
+        self._keep_plots = keep_plots
         self._lookup = lookup
         self.logger = logging.getLogger(__name__)
         self.backend = backend
@@ -168,7 +172,7 @@ class Fabrication:
         self._ordinary_generation: Optional[_OrdinaryGeneration] = None  # noqa: UP045
         self.path, self.filename = os.path.split(backend.info().file_name)
         if directory is not None:
-            self.outputdir = str(directory)
+            self.outputdir = str(destination or directory)
             self.gerberdir = str(directory / "gerber")
             # Plotting clears this directory, so never adopt an existing one.
             Path(self.gerberdir).mkdir(parents=True)
@@ -292,14 +296,15 @@ class Fabrication:
         }
 
     def get_staged_artifact_paths(self) -> dict[str, str]:
-        """Return private destinations while a variant generation is in progress."""
+        """Use private files for saved-board exports and editor variants."""
         paths = self.get_artifact_paths()
-        if self._generation is None:
+        if self._generation is not None:
+            directory = Path(self._generation.directory.name)
+        elif self._staging is not None:
+            directory = self._staging
+        else:
             return paths
-        return {
-            key: str(Path(self._generation.directory.name) / Path(path).name)
-            for key, path in paths.items()
-        }
+        return {key: str(directory / Path(path).name) for key, path in paths.items()}
 
     def _require_output_snapshot(self) -> None:
         """Never reuse a named filename with the ordinary Default export path."""
@@ -424,14 +429,15 @@ class Fabrication:
         with self.generation_publication():
             pass
 
-    @contextmanager
-    def generation_publication(self) -> Iterator[None]:
-        """Retain previous artifacts until the caller's bookkeeping succeeds."""
+    def validate_publication(self) -> None:
+        """Check the completed plots even when a dry run will discard them."""
         operation = self._generation
-        if operation is None:
+        if operation is None and (
+            self._staging is None or self._ordinary_generation is None
+        ):
             raise RuntimeError("No staged fabrication generation is in progress")
         self.validate_generation()
-        if operation.view is not None:
+        if operation is not None and operation.view is not None:
             if operation.view.board_changed():
                 raise RuntimeError(
                     "Board manufacturing data changed after plotting; generate again"
@@ -440,10 +446,27 @@ class Fabrication:
                 raise RuntimeError(
                     "Project text variables changed after plotting; generate again"
                 )
+
+    @contextmanager
+    def generation_publication(self) -> Iterator[None]:
+        """Retain previous artifacts until the caller's bookkeeping succeeds."""
+        self.validate_publication()
         staged, final = self.get_staged_artifact_paths(), self.get_artifact_paths()
-        with artifact_publication(
-            tuple((Path(staged[key]), Path(final[key])) for key in final)
-        ):
+        pairs = [(Path(staged[key]), Path(final[key])) for key in final]
+        if self._staging is not None and self._keep_plots:
+            # Keep the private plot directory intact through the post-hook.
+            target = Path(self.outputdir) / "gerber" / Path(final["gerber_zip"]).stem
+            plots = collect_gerber_entries(Path(self.gerberdir))
+            target.mkdir(parents=True, exist_ok=True)
+            if {p.name for p in target.iterdir()} - {p.name for p in plots}:
+                raise ValueError(
+                    f"Use a clean plot directory to avoid stale files: {target}"
+                )
+            for path in plots:
+                source = self._staging / path.name
+                shutil.copyfile(path, source)
+                pairs.append((source, target / path.name))
+        with artifact_publication(pairs):
             yield
 
     def _cleanup_directory(self, directory: TemporaryDirectory) -> None:
