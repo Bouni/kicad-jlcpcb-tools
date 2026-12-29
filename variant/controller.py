@@ -34,13 +34,16 @@ if TYPE_CHECKING:
 def _footprint_sides(
     parts: Iterable[ComponentVariantState],
 ) -> dict[str, frozenset[str]]:
-    """Return the sides of each reference's footprints; a panel can use both.
+    """Return the sides of each reference's parts; a panel can use both.
 
+    Artwork is not placed, so it is on neither.
     Variant parts say ``TOP`` or ``BOT``, as the position file does; the
     estimate names the sides ``top`` and ``bottom``.
     """
     sides: dict[str, set[str]] = {}
     for part in parts:
+        if part.is_artwork:
+            continue
         side = "bottom" if part.side == "BOT" else "top"
         sides.setdefault(part.reference, set()).add(side)
     return {reference: frozenset(found) for reference, found in sides.items()}
@@ -360,9 +363,11 @@ class VariantMainController:
                 )
             corrections[variant.name] = variant_corrections
             rows = self.cache.assembly_rows(snapshot, variant.name)
-            rows_by_variant[variant.name] = rows
+            # Generate leaves out a part with no reference, so it costs nothing.
+            named = [row for row in rows if row["reference"].strip()]
+            rows_by_variant[variant.name] = named
             result = evaluate_bom_estimate(
-                rows,
+                named,
                 self.dialog.bom_estimator_board_count,
                 self._details,
                 sides=_footprint_sides(parts),
@@ -370,9 +375,15 @@ class VariantMainController:
                 with_added_costs=True,
             )
             estimates[variant.name] = result
-            by_reference = {row["reference"]: row for row in rows}
+            # Supplier facts belong to the part number; footprints that share a
+            # reference can hold different ones.
+            by_lcsc = {row["lcsc"]: row for row in rows}
+            # The estimate prices a reference's last row, so a footprint with
+            # another part number, or a logo's none, shows no price.
+            priced = {row["reference"]: row["lcsc"] for row in named}
             for part in parts:
-                cached = by_reference.get(part.reference, {})
+                has_price = priced.get(part.reference) == part.lcsc
+                cached = by_lcsc.get(part.lcsc, {})
                 catalog = self._details(part.lcsc)
                 classification = classify_component_product_type(
                     cached.get("component_product_type")
@@ -385,8 +396,10 @@ class VariantMainController:
                     if classification_known
                     else None,
                     stock=catalog.get("stock"),
-                    price=result.added_costs.get(part.reference),
-                    price_label=result.price_labels.get(part.reference, ""),
+                    price=result.added_costs.get(part.reference) if has_price else None,
+                    price_label=result.price_labels.get(part.reference, "")
+                    if has_price
+                    else "",
                     # A known class stays visible while a refresh runs or after
                     # one fails, as the ordinary window's Std column does.
                     status=(

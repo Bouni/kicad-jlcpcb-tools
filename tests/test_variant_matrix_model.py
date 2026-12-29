@@ -251,6 +251,16 @@ def test_missing_or_invalid_stock_never_confirms_the_reserve(
         assert model.get_display(row, model.column_for("A", "price")) == "?"
 
 
+def test_stock_demand_excludes_a_part_without_a_reference(
+    snapshot: assembly.BoardVariantSnapshot,
+) -> None:
+    """Generate leaves it out, so nobody has to buy it."""
+    source = evolve(snapshot, component="id2", reference="")
+    model = m.MatrixModel(source, board_count=5)
+    row = model.row_for_component("id10")
+    assert model.stock_check(row, model.column_for("A", "stock")).required == 5
+
+
 def test_stock_demand_excludes_bom_omissions_and_ignores_pos(
     snapshot: assembly.BoardVariantSnapshot,
 ) -> None:

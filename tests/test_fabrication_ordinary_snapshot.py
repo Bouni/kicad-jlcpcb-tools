@@ -89,10 +89,10 @@ def test_a_copy_changed_after_capture_is_refused_before_files_open(
 
     setattr(runtime.footprints[1], field, changed)
 
-    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+    with pytest.raises(ValueError, match="don't match: R1\\."):
         exporter.generate_bom()
     assert previous.read_text() == "previous BOM\n"
-    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+    with pytest.raises(ValueError, match="don't match: R1\\."):
         exporter.write_cpl(placements)
     assert not Path(exporter.get_cpl_csv_path()).exists()
     exporter.end_ordinary_generation()
@@ -253,7 +253,7 @@ def test_duplicate_references_reject_export_even_when_one_is_bom_excluded(
     first.attributes = 8  # excluded from the BOM
     second.reference, second.lcsc = "R1", "C222"
 
-    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+    with pytest.raises(ValueError, match="don't match: R1\\."):
         runtime.exporter.begin_ordinary_generation(runtime.corrections)
 
     assert runtime.exporter.output_snapshot is None
@@ -335,6 +335,100 @@ def test_copies_left_out_of_both_outputs_generate_and_are_not_placed(
 
     assert output.cpl_rows == ()
     runtime.exporter.end_ordinary_generation()
+
+
+def _draw(footprint: Any, reference: str, name: str) -> None:
+    """Make a footprint a drawing: no pads, no part number, included in both files."""
+    footprint.reference, footprint.footprint, footprint.lcsc = reference, name, ""
+    footprint.pads = []
+
+
+def test_logos_and_qr_codes_are_in_neither_file(
+    runtime: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #986: artwork nobody excluded stops nothing, and the log says it is left out."""
+    drawings = [copy(runtime.footprints[1]) for _ in range(3)]
+    for footprint, reference, name in zip(
+        drawings, ("REF**", "REF**", "QR*****"), ("ESD-Logo", "Copper-Logo", "QR")
+    ):
+        _draw(footprint, reference, name)
+    runtime.footprints.extend(drawings)
+
+    with caplog.at_level("INFO"):
+        output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [group.references for group in output.bom_groups] == [("R1",), ("R2",)]
+    assert [row[0] for row in output.cpl_rows] == ["R1", "R2"]
+    assert (
+        "Left out of the BOM and CPL, with no pads, LCSC number or MPN: "
+        "QR***** (QR), REF** (ESD-Logo), REF** (Copper-Logo)"
+    ) in caplog.messages
+    runtime.exporter.end_ordinary_generation()
+
+
+def test_a_padless_part_whose_number_names_no_part_is_warned_about(
+    runtime: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It is left out like a logo, but somebody typed a part number for it."""
+    screw, logo, excluded = (copy(runtime.footprints[1]) for _ in range(3))
+    _draw(screw, "H9", "Screw")
+    _draw(logo, "REF**", "Logo")
+    _draw(excluded, "H10", "Screw")
+    screw.lcsc = excluded.lcsc = "C123, C456"
+    excluded.attributes = 12
+    runtime.footprints.extend((screw, logo, excluded))
+
+    with caplog.at_level("INFO"):
+        output = runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [row[0] for row in output.cpl_rows] == ["R1", "R2"]
+    assert [
+        (record.levelname, record.getMessage())
+        for record in caplog.records
+        if "Left out" in record.getMessage()
+    ] == [
+        (
+            "INFO",
+            "Left out of the BOM and CPL, with no pads, LCSC number or MPN: "
+            "REF** (Logo)",
+        ),
+        (
+            "WARNING",
+            "Left out of the BOM and CPL, with no pads and a part number that is "
+            'neither one LCSC number nor an MPN: H9 (Screw, "C123, C456"). Give '
+            "a footprint an LCSC number or an MPN to include it.",
+        ),
+    ]
+    runtime.exporter.end_ordinary_generation()
+
+
+def test_artwork_the_user_excluded_is_not_reported(
+    runtime: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its own flags already say it is in neither file."""
+    _draw(runtime.footprints[1], "REF**", "Logo")
+    runtime.footprints[1].attributes = 12
+
+    with caplog.at_level("INFO"):
+        runtime.exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert not [text for text in caplog.messages if "Left out" in text]
+    runtime.exporter.end_ordinary_generation()
+
+
+def test_artwork_given_a_pad_after_capture_stops_the_files(
+    runtime: SimpleNamespace,
+) -> None:
+    """It became a part the captured BOM and CPL lack."""
+    exporter, drawing = runtime.exporter, runtime.footprints[1]
+    _draw(drawing, "REF**", "Logo")
+    exporter.begin_ordinary_generation(runtime.corrections)
+
+    drawing.pads = ["npth"]
+
+    with pytest.raises(RuntimeError, match="changed.*generation"):
+        exporter.generate_bom()
+    exporter.end_ordinary_generation()
 
 
 def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:

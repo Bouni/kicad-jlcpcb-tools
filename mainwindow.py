@@ -58,10 +58,8 @@ from .bom_estimation.assembly_mode import (
 )
 from .bom_estimation.help_text import show_bom_estimator_help
 from .board_parts import (
-    find_component,
     find_components,
     repeated_field_names,
-    with_current_flags,
 )
 from .bom_widget import BomEstimatorController, BomEstimatorWidget
 from .core.plugin_version import plugin_version
@@ -143,6 +141,7 @@ from .library import CorrectionState, Library, LibraryState
 from .partdetails import PartDetailsDialog
 from .part_preferences import PartPreferencesDialog
 from .partselector import PartSelectorDialog
+from .repeated_references import ReferencesDiffer
 from .schematic_safety import (
     SchematicLockedError,
     authenticated_project_name,
@@ -2322,10 +2321,8 @@ class JLCPCBTools(wx.Frame):
             model.set_stock_concern_refs(set())
             return
         try:
-            board = self._read_board()
-            parts = with_current_flags(self.store.rows(board), board)
             refs = stock_concern_references(
-                parts,
+                self.store.rows(self._read_board()),
                 lambda lcsc: self._catalog_get_part_details(lcsc).get("stock"),
                 board_count=getattr(self, "bom_estimator_board_count", 5),
             )
@@ -2535,17 +2532,12 @@ class JLCPCBTools(wx.Frame):
 
     def _populate_footprint_rows(self) -> None:
         """Read a complete project view, allowing the caller to recover storage errors."""
-        board = self._read_board()
-        parts = self.store.rows(board)
+        parts = self.store.rows(self._read_board())
         snapshot = self.library.read_correction_data()
         self.update_correction_status(snapshot)
         corrections = snapshot.corrections
         entries = []
         for part in parts:
-            # Each row comes from this read, so its reference finds a footprint:
-            # the first with that reference, whose DNP and side the row shows.
-            fp = find_component(board, part["reference"])
-            is_dnp = fp.default.dnp
             # Warm all live assignments before view filters, for every stock consumer.
             details = self._catalog_get_part_details(part["lcsc"], refresh_rows=False)
             # don't show the part if hide BOM is set
@@ -2564,7 +2556,7 @@ class JLCPCBTools(wx.Frame):
                 details.get("stock", ""),  # stock
                 part["exclude_from_bom"],
                 part["exclude_from_pos"],
-                int(is_dnp),
+                int(part["is_dnp"]),
                 (
                     str(self.get_correction(part, corrections))
                     if corrections is not None
@@ -2572,7 +2564,7 @@ class JLCPCBTools(wx.Frame):
                 ),
                 # The model shows layer "0" as TOP and any other as BOT. B.Cu
                 # is 2 from KiCad 9 on (31 before), but only the zero matters.
-                "0" if fp.side == "top" else "2",
+                "0" if part["side"] == "top" else "2",
                 params_for_part(details),
                 enrichment_status,
                 "",  # bom price label
@@ -3249,6 +3241,15 @@ class JLCPCBTools(wx.Frame):
             if self._run_generation(run, controller):
                 self.progress("Fabrication data generation complete")
                 self.reset_gauge()
+        except ReferencesDiffer as error:
+            # The user fixes this on the board, so it is no failure to trace.
+            self.logger.warning("Fabrication generation stopped: %s", error)
+            self.progress("Stopped: footprints that share a reference don't match")
+            wx.MessageBox(
+                error.short_text(),
+                "Footprints share a reference",
+                wx.OK | wx.ICON_WARNING | wx.CENTER,
+            )
         except Exception as exc:
             self.logger.exception(
                 "Fabrication data generation failed during %s", run.steps.current

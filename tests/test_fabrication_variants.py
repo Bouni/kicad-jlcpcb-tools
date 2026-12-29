@@ -393,6 +393,166 @@ def test_variant_population_and_exclusions_are_independent(
     runtime.exporter.abort_generation()
 
 
+def _copies(
+    runtime: SimpleNamespace, reference: str, *changes: dict[str, Any]
+) -> tuple[assembly.ComponentVariantState, ...]:
+    """Put footprints on the board that share a reference, and return their states."""
+    keys = [f"{reference}-{index}" for index in range(len(changes))]
+    footprints = [_placed(reference) for _ in keys]
+    for footprint, key in zip(footprints, keys):
+        footprint.uuid = key
+    runtime.parent.board.footprints[:] = footprints
+    return tuple(
+        State(
+            key,
+            reference,
+            "A",
+            **{
+                "value": "Variant device",
+                "lcsc": "C999",
+                "footprint": "Package:Device",
+                **changed,
+            },
+        )
+        for key, changed in zip(keys, changes)
+    )
+
+
+def test_a_variants_matching_copies_are_named_once_and_each_placed(
+    runtime: SimpleNamespace,
+) -> None:
+    """A panel with design variants follows the rule every other panel does."""
+    begin(runtime, *_copies(runtime, "R1", {}, {}))
+
+    output = runtime.exporter.output_snapshot
+    assert [group.references for group in output.bom_groups] == [("R1",)]
+    assert [row[0] for row in output.cpl_rows] == ["R1", "R1"]
+    runtime.exporter.abort_generation()
+
+
+@pytest.mark.parametrize(
+    "left_out",
+    [{"bom": False, "pos": False}, {"pop": False}, {"is_artwork": True, "lcsc": ""}],
+    ids=["excluded", "dnp", "artwork"],
+)
+def test_logos_sharing_a_reference_stop_no_variant(
+    runtime: SimpleNamespace, left_out: dict[str, Any]
+) -> None:
+    """Issue #986: they reach neither file, so they need not match."""
+    begin(
+        runtime,
+        *_copies(
+            runtime,
+            "REF**",
+            {"footprint": "Lib:ESD-Logo", **left_out},
+            {"footprint": "Lib:KiCad-Logo", **left_out},
+        ),
+    )
+
+    output = runtime.exporter.output_snapshot
+    assert (output.bom_groups, output.cpl_rows) == ((), ())
+    runtime.exporter.abort_generation()
+
+
+def test_a_variants_artwork_left_out_is_logged(
+    runtime: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log names a logo that the variant's own flags put in the files."""
+    drawing = {"footprint": "Lib:ESD-Logo", "is_artwork": True, "lcsc": ""}
+    battery = {**drawing, "footprint": "Lib:Battery", "unread_number": "BAT-1"}
+    with caplog.at_level("INFO"):
+        begin(
+            runtime,
+            *_copies(
+                runtime,
+                "REF**",
+                drawing,
+                {**drawing, "bom": False, "pos": False},
+                battery,
+            ),
+        )
+    runtime.exporter.abort_generation()
+
+    (warning,) = (
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING"
+    )
+    assert 'REF** (Battery, "BAT-1")' in warning
+
+    assert (
+        "Left out of the BOM and CPL, with no pads, LCSC number or MPN: REF** (ESD-Logo)"
+        in caplog.messages
+    )
+
+
+def test_a_variants_mismatched_copies_are_listed_before_staging(
+    runtime: SimpleNamespace,
+) -> None:
+    """The refusal gives the chosen variant's facts, as the matrix shows them."""
+    default = _copies(runtime, "R1", {}, {})
+    copies = _copies(runtime, "R1", {}, {"value": "22k", "side": "BOT", "x_mm": 1.5})
+
+    with pytest.raises(ValueError) as refused:
+        begin(runtime, *copies, default_parts=default)
+
+    lines = str(refused.value).splitlines()
+    assert "R1 is on 2 footprints, which differ in value:" in lines
+    assert (
+        "  - 22k, Package:Device, C999, in the BOM and CPL: bottom (1.50, 0.00)"
+        in lines
+    )
+    assert runtime.exporter.output_snapshot is None
+    assert not list(Path(runtime.exporter.outputdir).iterdir())
+
+    begin(runtime, *copies, default_parts=default, variant_name="")
+    assert len(runtime.exporter.output_snapshot.cpl_rows) == 2
+    runtime.exporter.abort_generation()
+
+
+@pytest.mark.parametrize("reference", ["", " "])
+def test_a_part_without_a_reference_is_left_out_with_a_warning(
+    runtime: SimpleNamespace, caplog: pytest.LogCaptureFixture, reference: str
+) -> None:
+    """A BOM line can't name it, so the log says which footprints they are."""
+    begin(
+        runtime,
+        *_copies(
+            runtime,
+            reference,
+            {"x_mm": 1.5},
+            {"value": "Other", "side": "BOT"},
+            {"pop": False},
+            {"is_artwork": True, "lcsc": ""},
+        ),
+    )
+
+    output = runtime.exporter.output_snapshot
+    assert (output.bom_groups, output.cpl_rows) == ((), ())
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING"
+    ] == [
+        "Left out of the BOM and CPL, with no reference: "
+        "Device, top (1.50, 0.00); Device, bottom (0.00, 0.00)"
+    ]
+    runtime.exporter.abort_generation()
+
+
+@pytest.mark.parametrize("reference", ["*R1", "(J1)", "+5V", "?"])
+def test_a_reference_that_starts_with_punctuation_is_in_both_variant_files(
+    runtime: SimpleNamespace, reference: str
+) -> None:
+    """The matrix shows and prices the part, so the files can't drop it."""
+    begin(runtime, *_copies(runtime, reference, {}))
+
+    output = runtime.exporter.output_snapshot
+    assert [group.references for group in output.bom_groups] == [(reference,)]
+    assert [row[0] for row in output.cpl_rows] == [reference]
+    runtime.exporter.abort_generation()
+
+
 @pytest.mark.parametrize("variant_name", ["", "A"])
 def test_a_reference_with_a_comma_is_refused_before_staging(
     runtime: SimpleNamespace, variant_name: str

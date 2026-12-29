@@ -28,6 +28,12 @@ def _standard_cell(
     return model.get_value(row, column), model.cell_style(row, column).status
 
 
+def _price(ui: Any, component_id: str) -> tuple[Any, str]:
+    """Return what a part adds to variant A's cost, and its price as text."""
+    metadata = ui.controller.model._metadata_for(component_id, "A")
+    return metadata.price, metadata.price_label
+
+
 def _assert_classification(ui: Any, expected: Optional[bool], status: str) -> None:
     """Require every variant's classification and the visible estimate to agree."""
     for variant in ("", "A", "B"):
@@ -368,5 +374,125 @@ def test_queued_supplier_results_report_invalidated_board_once_and_release_pendi
         controller.refresh(asked=True)
         assert len(ui.messages) == 2
         assert not controller.view._mutations_enabled
+
+    window_ui.run(check)
+
+
+def test_footprints_sharing_a_reference_open_with_their_own_supplier_facts(
+    window_ui: Any,
+) -> None:
+    """Two REF** logos and a jack open the matrix; each shows its own part's facts."""
+    board = window_ui.board
+    for component, lcsc in (("component-2", "C2"), ("logo-1", ""), ("logo-2", "")):
+        footprint = _SelectableFootprint(board, component, "REF**")
+        footprint.SetField("LCSC", lcsc)
+        if not lcsc:
+            footprint.Pads = list
+        board.parts.append(footprint)
+    board.parts[0].SetField("Reference", "REF**")
+    window_ui.supplier.fetch_iter.return_value = iter(
+        [
+            ("C1", {**STANDARD_METADATA, "component_product_type": 2}),
+            ("C2", {**STANDARD_METADATA, "component_product_type": 0}),
+        ]
+    )
+
+    def check(ui: Any) -> None:
+        ui.run_worker()
+        wait_until(ui.wx, lambda: _standard_cell(ui)[1] != "pending")
+        assert {
+            component: _standard_cell(ui, "A", component)
+            for component in ("component-1", "component-2", "logo-1", "logo-2")
+        } == {
+            "component-1": (True, "known"),
+            "component-2": (False, "known"),
+            "logo-1": (None, "missing"),
+            "logo-2": (None, "missing"),
+        }
+        # A reference has one price, so it shows only on the part it is for.
+        assert [
+            component
+            for component in ("component-1", "component-2", "logo-1", "logo-2")
+            if _price(ui, component) != (None, "")
+        ] == ["component-2"]
+        assert not ui.messages
+
+    window_ui.run(check)
+
+
+def test_a_panels_copies_each_show_their_references_price(window_ui: Any) -> None:
+    """The price is known, so no copy says that it is unavailable."""
+    window_ui.board.parts.append(
+        _SelectableFootprint(window_ui.board, "component-2", "R1")
+    )
+
+    def check(ui: Any) -> None:
+        ui.run_worker()
+        wait_until(ui.wx, lambda: _standard_cell(ui)[1] != "pending")
+        model = ui.controller.model
+        for component in ("component-1", "component-2"):
+            row, column = (
+                model.row_for_component(component),
+                model.column_for("A", "price"),
+            )
+            assert _price(ui, component) == (1.0, "$1.0000")
+            assert model.get_display(row, column) != "?"
+            assert "unavailable" not in model.cell_details(row, column).splitlines()[1]
+        assert not ui.messages
+
+    window_ui.run(check)
+
+
+@pytest.mark.parametrize("reference", ["", " "])
+def test_a_part_without_a_reference_is_not_in_the_estimate(
+    window_ui: Any, reference: str
+) -> None:
+    """Generate leaves it out of both files, so it costs nothing."""
+    unnamed = _SelectableFootprint(window_ui.board, "component-2", reference)
+
+    def summary(ui: Any) -> str:
+        return ui.dialog.bom_widget.summary_label.GetLabel()
+
+    def check(ui: Any) -> None:
+        _complete(ui)
+        alone = summary(ui)
+        ui.board.parts.append(unnamed)
+        ui.controller.refresh(asked=True)
+        assert _standard_cell(ui, "A", "component-2") == (True, "known")
+        assert summary(ui) == alone
+        assert not ui.messages
+
+    window_ui.run(check)
+
+
+@pytest.mark.parametrize("logo", ["a-logo", "z-logo"])
+def test_a_logo_sharing_a_parts_reference_leaves_its_estimate_alone(
+    window_ui: Any, logo: str
+) -> None:
+    """A bottom logo with a top part's reference adds no side and hides no price."""
+    footprint = _SelectableFootprint(window_ui.board, logo, "R1")
+    footprint.SetField("LCSC", "")
+    footprint.IsFlipped = lambda: True
+    footprint.Pads = list
+
+    def estimate(ui: Any) -> tuple[Any, ...]:
+        decision = ui.dialog.bom_estimator_decision
+        return (
+            _price(ui, "component-1"),
+            decision.top_refs,
+            decision.bottom_refs,
+            ui.dialog.bom_widget.summary_label.GetLabel(),
+        )
+
+    def check(ui: Any) -> None:
+        ui.run_worker()
+        wait_until(ui.wx, lambda: _standard_cell(ui)[1] != "pending")
+        alone = estimate(ui)
+        assert alone[:3] == ((0.5, "$0.5000"), {"R1"}, set())
+        ui.board.parts.append(footprint)
+        ui.controller.refresh(asked=True)
+        assert estimate(ui) == alone
+        assert _price(ui, logo) == (None, "")
+        assert not ui.messages
 
     window_ui.run(check)

@@ -403,7 +403,13 @@ The zipfile is named `GERBER-<projectname>.zip`
 
 Also in the `production_files` folder, two files are generated, `BOM-<projectname>.csv` and `CPL-<projectname>.csv`.
 
-Footprints are included into the BOM and CPL files according to their `exclude from BOM` and `exclude from POS` attributes.
+Footprints are included into the BOM and CPL files according to their `exclude from BOM` and `exclude from POS` attributes. A footprint with no pads, such as a logo, a QR code or a heatsink, is in neither file unless it has an LCSC number or an MPN. Any of these field names holds an MPN: `MPN`, `Manufacturer Part`, `Manufacturer Part Number`, `Manufacturer_Part_Number`, `MFR.Part` or `MFR_Part_Number`. The log warns when one left out has text in another part number field, such as `Mouser Part Number`, or two LCSC numbers in one field.
+
+Footprints can share a reference if they are the same part, as the copies on a
+panel are, or if none of them is assembled. A logo or other footprint left out
+for having no pads or part number can share any reference. Otherwise
+**Generate** stops and lists them, with what differs and where each one is. Give
+each footprint its own reference, or make the copies match, then generate again.
 
 Before writing files, **Generate** compares the selected BOM with the local
 parts catalog for supported fixed resistors, capacitors and inductors. For

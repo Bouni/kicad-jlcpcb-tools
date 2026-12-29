@@ -102,3 +102,33 @@ def test_other_names_are_not_part_number_fields(
 ) -> None:
     """A part number named after a supplier or a manufacturer is not PART NUMBER."""
     assert not part_fields.is_part_number_field(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MPN 1",
+        "PART NUMBER",
+        "p.n.",
+        "Part #",
+        "Part Num",
+        "Mfr. Part #",
+        "Mfr Part Number",
+        "Manufacturer_Part_No",
+        "Mouser Part Number",
+        "Digi-Key PN",
+    ],
+)
+def test_a_name_that_mentions_a_part_number_is_recognised(
+    part_fields: ModuleType, name: str
+) -> None:
+    """Whoever's number it is, somebody typed it for a part."""
+    assert part_fields.mentions_part_number(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["Value", "Manufacturer", "Part", "Partner", "PNP", "Part Name", "Number"]
+)
+def test_other_names_mention_no_part_number(part_fields: ModuleType, name: str) -> None:
+    """A warning about these would send the user looking for nothing."""
+    assert not part_fields.mentions_part_number(name)
