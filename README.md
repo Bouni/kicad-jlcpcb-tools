@@ -398,6 +398,9 @@ Going back to an older version, or using two versions side by side, is not somet
 
 ### Generate fabrication data
 
+To build the same files from a saved PCB in CI or a KiCad jobset, see
+[Command-line generation](docs/cli.md).
+
 Generate all necessary assembly files for your board with a simple click.
 
 A new directory called `jlcpcb` is created, and in there, two separate folders are created, `gerber` and `production_files`.

@@ -14,7 +14,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Optional, Union
 
-from .board_parts import library_item_name, value_text
+from .board_parts import is_listed, library_item_name, part_facts, value_text
 from .kicad_backend.records import BoardSnapshot
 from .lcsc import is_lcsc_part, normalize_lcsc
 from .legacy_part_storage import legacy_part_info_digest, legacy_part_info_generation
@@ -176,15 +176,62 @@ def _read_active_rows(dbfile: str) -> Optional[tuple[list[tuple[Any, ...]], str,
         return rows, digest, generation
 
 
-def _matches(part: MigrationFootprint, row: tuple[Any, ...]) -> bool:
+def _legacy_identity(row: tuple[Any, ...]) -> tuple[Any, ...]:
     """Use the exact reference/value/item/BOM/POS tuple from historical main."""
-    return (part.reference, part.value, part.footprint, not part.bom, not part.pos) == (
-        row[0],
-        row[1],
-        row[2],
-        bool(row[4]),
-        bool(row[5]),
-    )
+    return row[0], row[1], row[2], bool(row[4]), bool(row[5])
+
+
+def missing_legacy_assignments(
+    dbfile: str, board: BoardSnapshot, variant_missing: Optional[set[str]] = None
+) -> list[tuple[str, str]]:
+    """Find active rows that could supply missing numbers on the selected BOM.
+
+    The historical identity always describes Default. A variant decides which
+    components will be populated and still need numbers in the actual export.
+    This read-only check needs no schematic links or permission to migrate.
+    """
+    active = _read_active_rows(dbfile)
+    if active is None:
+        return []
+    matches = set()
+    for row in active[0]:
+        code = normalize_lcsc(row[3])
+        if not is_lcsc_part(code):
+            continue
+        for component in board.by_reference(row[0]):
+            part = part_facts(component)
+            if variant_missing is not None:
+                if component.key not in variant_missing:
+                    continue
+            elif (
+                part["is_dnp"]
+                or part["exclude_from_bom"]
+                or not is_listed(component.reference)
+            ):
+                continue
+            identity = (
+                component.reference,
+                part["value"],
+                part["footprint"],
+                part["exclude_from_bom"],
+                part["exclude_from_pos"],
+            )
+            if part["assignment_status"] == "missing" and identity == _legacy_identity(
+                row
+            ):
+                matches.add((component.reference, code))
+    return sorted(matches)
+
+
+def _matches(part: MigrationFootprint, row: tuple[Any, ...]) -> bool:
+    """Match a captured Default footprint against the historical board."""
+    return (
+        part.reference,
+        part.value,
+        part.footprint,
+        not part.bom,
+        not part.pos,
+    ) == _legacy_identity(row)
 
 
 def _coverage(
@@ -446,7 +493,7 @@ def plan_legacy_migration(
             replace(
                 decision,
                 disposition=disposition,
-                identity=(row[0], row[1], row[2], bool(row[4]), bool(row[5])),
+                identity=_legacy_identity(row),
             )
         )
     candidates: dict[str, set[str]] = {}
