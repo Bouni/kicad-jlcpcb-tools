@@ -116,7 +116,7 @@ def test_a_flipped_footprint_keeps_its_pads_lands_and_key(
     so both readers read the land on the footprint's own side: the 1 mm square
     on either side, never the 2 mm circle. Both readings of the saved board agree.
     """
-    from jlcfootprint.kicad_adapter import board_parts  # noqa: PLC0415
+    from jlcfootprint.kicad_adapter import board_part  # noqa: PLC0415
     from kicad_backend.swig.dialects import select  # noqa: PLC0415
 
     pcbnew = native_bindings.pcbnew
@@ -131,7 +131,7 @@ def test_a_flipped_footprint_keeps_its_pads_lands_and_key(
         components = checker.read_components(pcbnew, path)
         result = checker.compare(path, components)
         assert result.agrees, "\n".join([*result.lines, result.summary()])
-        (parts[side],) = board_parts(components)
+        (parts[side],) = (board_part(component) for component in components)
 
     top, bottom = parts["top"], parts["bottom"]
     assert (top.is_bottom, bottom.is_bottom) == (False, True)

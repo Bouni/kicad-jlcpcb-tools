@@ -1,6 +1,7 @@
 """Tests for the live board reader over kicad_backend records: frames, filters, fields, courtyards."""
 
 from collections.abc import Iterator
+from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
 
 import pytest
@@ -9,9 +10,7 @@ from jlcfootprint.geometry import Pad, pad_hash, rotate
 from jlcfootprint.kicad_adapter import (
     BoardPart,
     board_part,
-    board_parts,
     footprint_courtyard,
-    footprint_pads,
     is_soldered,
     lcsc_value,
 )
@@ -232,7 +231,7 @@ def test_units_and_angles(backend):
     part = board_part(
         fake.component("R1", position_nm=(0, 0), pads=[pad], fields={"LCSC": "C1"})
     )
-    assert part.pads == [Pad("1", 1.0, 2.0, 0.5, 0.25, 90.0, "", "rect")]
+    assert part.pads == (Pad("1", 1.0, 2.0, 0.5, 0.25, 90.0, "", "rect"),)
     turned = fake.pad(orientation_deg=135.0)
     part = board_part(fake.component("R2", orientation_deg=45.0, pads=[turned]))
     assert (part.placed_rotation, part.pads[0].rotation) == (45.0, 90.0)
@@ -271,22 +270,14 @@ def test_the_value_is_kicads_own_field(backend):
     assert part.value == "10k"
 
 
-def test_board_parts_reads_the_components_it_is_given_in_order(backend):
-    """Every component passed in is read, in order; choosing them is the caller's business."""
+def test_a_part_cannot_drift_from_its_key(backend):
+    """A part is fixed once read, so its verdict key always belongs to its pads."""
     fake = backend.fake
-    components = [
-        footprint(fake, "R1", [fake.pad(number="1"), fake.pad(number="2")]),
-        footprint(fake, "", [fake.pad(number="1")]),
-        footprint(fake, "C1", [], fields={}),
-    ]
-    parts = board_parts(iter(components))
-    assert [(p.reference, p.lcsc, len(p.pads)) for p in parts] == [
-        ("R1", "C2132", 2),
-        ("", "C2132", 1),
-        ("C1", "", 0),
-    ]
-    assert board_parts(components[:1], lcsc_of=lambda _component: "C9")[0].lcsc == "C9"
-    assert footprint_pads(components[0])[0].number == "1"
+    part = board_part(footprint(fake, "Q1", sot23(fake)))
+    with pytest.raises(FrozenInstanceError):
+        part.pads = ()
+    assert isinstance(part.pads, tuple)
+    assert replace(part, pads=part.pads[:2]).footprint_hash != part.footprint_hash
 
 
 def test_the_verdict_key_includes_the_pin_functions(backend):

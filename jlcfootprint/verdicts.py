@@ -9,6 +9,7 @@ connection, so the worker thread may write while the main thread reads.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, fields
 import hashlib
@@ -25,7 +26,7 @@ from .resolver import APPLIED_STATUSES, Verdict
 CONNECT_TIMEOUT_S = 5.0
 
 
-def verdict_key(pads: list[Pad]) -> str:
+def verdict_key(pads: Sequence[Pad]) -> str:
     """Return the key a verdict is stored under: the pad geometry plus the pin functions.
 
     Two footprints with the same pads but swapped K/A functions need opposite

@@ -9,6 +9,7 @@ the package's import graph stays a tree with no deferred import in it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Optional
 
 from .drawing import drawing_marks
@@ -18,7 +19,7 @@ from .resolver import Verdict, resolve
 
 
 def resolve_record(
-    kicad_pads: list[Pad],
+    kicad_pads: Sequence[Pad],
     kicad_footprint_name: str,
     record: ComponentRecord,
     kicad_courtyard: Optional[tuple[float, float, float, float]] = None,
@@ -30,7 +31,7 @@ def resolve_record(
     then calls :func:`jlcfootprint.resolver.resolve` with all eight.
     """
     return resolve(
-        kicad_pads,
+        list(kicad_pads),
         kicad_footprint_name,
         record.status,
         record.package_name,

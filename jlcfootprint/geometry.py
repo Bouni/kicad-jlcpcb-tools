@@ -7,6 +7,7 @@ raw pads are converted exactly once, by :func:`easyeda_pads_to_mm`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
 import json
 import math
@@ -69,7 +70,7 @@ def _quantised(value: float) -> float:
     return round(float(value), 3) + 0.0
 
 
-def pad_hash(pads: list[Pad]) -> str:
+def pad_hash(pads: Sequence[Pad]) -> str:
     """Return a 16-hex-character fingerprint of the pads' names, positions and effective sizes.
 
     The effective size is the pad's box after its own 90-degree rotation, so

@@ -12,8 +12,8 @@ nothing from the plugin and its tests build records of their own.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional
 
 from .boardfile import lcsc_assignment
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 NM_PER_MM = 1_000_000.0
 
 
-@dataclass
+@dataclass(frozen=True)
 class BoardPart:
     """One placed footprint as the resolver and the CPL path need it."""
 
@@ -35,11 +35,15 @@ class BoardPart:
     footprint_name: str
     is_bottom: bool
     placed_rotation: float
-    pads: list[Pad] = field(default_factory=list)
-    footprint_hash: str = ""  # verdicts.verdict_key(pads): geometry plus pin functions
+    pads: tuple[Pad, ...] = ()
     value: str = ""
     # The courtyard's box in the footprint frame (mm, un-mirrored on the bottom).
     courtyard: Optional[tuple[float, float, float, float]] = None
+
+    @cached_property
+    def footprint_hash(self) -> str:
+        """The pads' ``verdicts.verdict_key``: their geometry plus the pin functions."""
+        return verdict_key(self.pads)
 
 
 def lcsc_value(component: ComponentRecord) -> str:
@@ -153,36 +157,16 @@ def _value(component: ComponentRecord) -> str:
     return ""
 
 
-def board_part(
-    component: ComponentRecord,
-    lcsc_of: Callable[[ComponentRecord], str] = lcsc_value,
-) -> BoardPart:
+def board_part(component: ComponentRecord) -> BoardPart:
     """Read one placed footprint."""
-    pads = footprint_pads(component)
     return BoardPart(
         reference=component.reference,
-        lcsc=lcsc_of(component),
+        lcsc=lcsc_value(component),
         # "Lib:Name", as boardfile gives it; the resolver reads the name part.
         footprint_name=component.footprint_lib_id,
         is_bottom=component.side == "bottom",
         placed_rotation=component.orientation_deg % 360,
-        pads=pads,
-        footprint_hash=verdict_key(pads),
+        pads=tuple(footprint_pads(component)),
         value=_value(component),
         courtyard=footprint_courtyard(component),
     )
-
-
-def board_parts(
-    components: Iterable[ComponentRecord],
-    lcsc_of: Callable[[ComponentRecord], str] = lcsc_value,
-) -> list[BoardPart]:
-    """Read the given footprints, in order.
-
-    Which footprints of a board count is the caller's choice: the plugin's parts
-    list shows those whose reference ``board_parts.is_listed`` accepts, and a tool
-    reading a whole board passes every component of its snapshot.  ``lcsc_of``
-    reads a footprint's part number; the default, ``lcsc_value``, reads its own
-    fields as the plugin reads a footprint's default assignment.
-    """
-    return [board_part(component, lcsc_of) for component in components]

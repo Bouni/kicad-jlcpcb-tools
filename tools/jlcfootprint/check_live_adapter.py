@@ -44,7 +44,7 @@ if str(ROOT) not in sys.path:
 
 from jlcfootprint.boardfile import footprint_pads, parse_kicad_pcb  # noqa: E402
 from jlcfootprint.geometry import Pad, mirror_box, mirror_y  # noqa: E402
-from jlcfootprint.kicad_adapter import board_parts  # noqa: E402
+from jlcfootprint.kicad_adapter import board_part  # noqa: E402
 from jlcfootprint.resolver import Verdict  # noqa: E402
 from jlcfootprint.resolving import resolve_record  # noqa: E402
 from jlcfootprint.verdicts import verdict_key  # noqa: E402
@@ -121,7 +121,7 @@ def compare(
     """
     result = Comparison()
     file_list = parse_kicad_pcb(str(board_file))
-    live_list = board_parts(components)
+    live_list = [board_part(component) for component in components]
     file_parts = {fp.reference: fp for fp in file_list}
     live = {part.reference: part for part in live_list}
     # The readings are matched by reference, so a reference held twice cannot be.
