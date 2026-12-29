@@ -9,7 +9,7 @@ from typing import Optional
 import unicodedata
 
 from .part_assignments import ResolvedAssignment, resolve_assignment
-from .schematic_fields import _arguments, _children, _Form, _forms
+from .schematic_fields import _arguments, _children, _Form, _forms, _properties
 
 TargetKey = tuple[str, str]
 
@@ -32,6 +32,7 @@ class SymbolTarget:
     multi_unit: bool = False
     instance_paths: tuple[str, ...] = ()
     supports_pos: bool = False
+    private_fields: frozenset[str] = frozenset()
 
     @property
     def key(self) -> TargetKey:
@@ -139,19 +140,6 @@ def _single_argument(text: str, forms: Iterable[_Form], name: str) -> str:
     """Read an unambiguous scalar property, refusing repeated declarations."""
     values = [_arguments(text, form) for form in forms if form.name == name]
     return values[0][0].text if len(values) == 1 and len(values[0]) == 1 else ""
-
-
-def _fields(text: str, forms: Iterable[_Form]) -> dict[str, str]:
-    """Read direct fields without treating variant or library fields as base."""
-    fields: dict[str, str] = {}
-    for form in forms:
-        args = _arguments(text, form)
-        if form.name == "property" and len(args) >= 2:
-            name, value = args[0].text, args[1].text
-            if name in fields:
-                raise ValueError(f"Duplicate schematic property '{name}'")
-            fields[name] = value
-    return fields
 
 
 def _placed_library_name(text: str, forms: Iterable[_Form]) -> str:
@@ -297,7 +285,8 @@ def _parse(text: str, file_path: str) -> _Document:
     sheets: list[_Sheet] = []
     for form, uuid in zip(placed, uuids):
         members = tuple(_children(text, form))
-        fields = _fields(text, members)
+        properties = _properties(text, members)
+        fields = {name: prop.value.text for name, prop in properties.items()}
         if form.name == "sheet":
             filenames = [
                 value.strip()
@@ -308,7 +297,14 @@ def _parse(text: str, file_path: str) -> _Document:
                 raise ValueError(f"Sheet file is absent or ambiguous in: {file_path}")
             sheets.append(_Sheet(uuid, filenames[0], not uuid or uuid in ambiguous))
         elif any(member.name in {"lib_id", "lib_name"} for member in members):
-            assignment, lcsc = resolve_assignment(fields, {}, "")
+            # KiCad excludes private symbol fields from the PCB netlist.
+            private = frozenset(
+                name for name, prop in properties.items() if prop.private
+            )
+            public = {
+                name: value for name, value in fields.items() if name not in private
+            }
+            assignment, lcsc = resolve_assignment(public, {}, "")
             bom = _single_argument(text, members, "in_bom")
             symbols.append(
                 SymbolTarget(
@@ -322,6 +318,7 @@ def _parse(text: str, file_path: str) -> _Document:
                     _placed_library_name(text, members) in multi_unit,
                     supports_pos=can_add_pos
                     or any(member.name == "in_pos_files" for member in members),
+                    private_fields=private,
                 )
             )
             details.append(_symbol_details(text, members, counts))
