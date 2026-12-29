@@ -445,16 +445,20 @@ class Library:
 
     def uses_global_correction_database(self) -> bool:
         """Check for a project correction table without creating a project database."""
-        target = self.localcorrectionsdb_file
+        return self.project_uses_global_corrections(self.localcorrectionsdb_file)
+
+    @classmethod
+    def project_uses_global_corrections(cls, target: DatabasePath) -> bool:
+        """Resolve the scope without starting the library or initializing storage."""
         try:
             try:
                 Path(target).stat()
             except FileNotFoundError:
                 return True
-            with contextlib.closing(self._read_database(target)) as con:
-                return not self._has_table(con, "correction")
+            with contextlib.closing(cls._read_database(target)) as con:
+                return not cls._has_table(con, "correction")
         except (sqlite3.Error, OSError) as error:
-            raise self._storage_error(target, error, "correction scope") from error
+            raise cls._storage_error(target, error, "correction scope") from error
 
     def _require_correction_scope(self) -> None:
         """Block correction operations until the project scope is known."""
@@ -1362,6 +1366,20 @@ class Library:
             if Path(target).resolve() == Path(self.globalcorrectionsdb_file).resolve()
             else "local"
         )
+        diagnostics = self._migration_session_diagnostics.get(
+            str(Path(target).resolve()), ((), ())
+        )
+        return self.read_correction_database(target, scope, *diagnostics)
+
+    @classmethod
+    def read_correction_database(
+        cls,
+        target: str,
+        scope: str,
+        session_issues: tuple[CorrectionIssue, ...] = (),
+        session_warnings: tuple[CorrectionIssue, ...] = (),
+    ) -> CorrectionSnapshot:
+        """Validate all rules and migration state in one read-only transaction."""
         rows = []
         issues = []
         corrections = {}
@@ -1369,13 +1387,13 @@ class Library:
         unavailable = False
         warnings = []
         try:
-            with contextlib.closing(self._read_database(target)) as con:
+            with contextlib.closing(cls._read_database(target)) as con:
                 con.execute("BEGIN")
-                self._validate_correction_schema(con)
+                cls._validate_correction_schema(con)
                 for kind, table in _RULE_TABLES.items():
-                    if kind == KIND_FOOTPRINT or self._has_table(con, table.name):
+                    if kind == KIND_FOOTPRINT or cls._has_table(con, table.name):
                         raw_rows[kind] = con.execute(table.select_all).fetchall()
-                _, states = self._correction_metadata(con)
+                _, states = cls._correction_metadata(con)
                 if scope == "global":
                     for _, source, status, message in states:
                         if status in {"pending", "deferred"}:
@@ -1386,22 +1404,19 @@ class Library:
                             )
                 unavailable = bool(issues)
         except (sqlite3.Error, OSError) as error:
-            issues.extend(self._storage_error(target, error).issues)
+            issues.extend(cls._storage_error(target, error).issues)
             unavailable = True
-        session_issues, session_warnings = self._migration_session_diagnostics.get(
-            str(Path(target).resolve()), ((), ())
-        )
         issues.extend(session_issues)
         warnings.extend(session_warnings)
         unavailable = unavailable or bool(session_issues)
         for kind, kind_rows in raw_rows.items():
-            stored, kind_issues, kind_corrections = self._stored_rows(
+            stored, kind_issues, kind_corrections = cls._stored_rows(
                 kind, kind_rows, target
             )
             rows.extend(stored)
             issues.extend(kind_issues)
             corrections.update(kind_corrections)
-        rows, conflicts = self._mark_conflicting_corrections(rows, target)
+        rows, conflicts = cls._mark_conflicting_corrections(rows, target)
         issues.extend(conflicts)
         state = (
             CorrectionState.UNAVAILABLE
@@ -2533,3 +2548,32 @@ class Library:
                 return None
             except sqlite3.OperationalError:
                 return None
+
+
+def load_generation_corrections(
+    project_db: Path,
+    global_db: Optional[Path] = None,  # noqa: UP045
+    *,
+    no_corrections: bool = False,
+) -> tuple[AnyCorrection, ...]:
+    """Read saved project rules or the explicitly chosen global fallback for CI."""
+    if global_db is not None and no_corrections:
+        raise ValueError("Choose either --global-db or --no-corrections")
+    if not Library.project_uses_global_corrections(project_db):
+        snapshot = Library.read_correction_database(str(project_db), "local")
+    elif global_db is not None:
+        snapshot = Library.read_correction_database(str(global_db), "global")
+    elif no_corrections:
+        return ()
+    else:
+        raise ValueError(
+            f"No project corrections in {project_db}. Supply --global-db PATH "
+            "or use --no-corrections for uncorrected placements."
+        )
+    if snapshot.corrections is None:
+        raise CorrectionDataError(snapshot.issues)
+    logger = logging.getLogger(__name__)
+    for warning in snapshot.warnings:
+        logger.warning("%s", warning)
+    logger.info("Using %s corrections from %s", snapshot.scope, snapshot.db_path)
+    return snapshot.corrections
