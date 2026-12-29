@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -329,6 +329,40 @@ def test_a_right_click_before_the_selection_is_back_finds_it(
     clicks.click(clicked)
 
     clicks.control.right_press(clicks.control.rows[right_clicked])
+    assert clicks.selected() == selection
+    clicks.loop.timers()
+
+    assert clicks.selected() == selection
+
+
+@pytest.mark.parametrize(
+    "clicked, right_clicked, selection, chosen",
+    [
+        (5, 5, ["R5"], True),
+        (2, 2, ["R1", "R2"], False),
+        (5, None, ["R1", "R2"], False),
+    ],
+)
+def test_the_menu_acts_on_its_row_while_the_selection_is_held(
+    clicks: SimpleNamespace,
+    clicked: int,
+    right_clicked: Optional[int],
+    selection: list[str],
+    chosen: bool,
+) -> None:
+    """The timer fires while the menu is open and must not change its rows.
+
+    GTK sends no press, and no selection change for a row the click selected.
+    """
+    clicks.choose(1, 2)
+    clicks.click(clicked)
+    row = None if right_clicked is None else clicks.control.rows[right_clicked]
+
+    if row is not None:
+        clicks.control.right_press(row)
+    held = clicks.handler.holding
+    assert clicks.handler.settle_for_menu(_Item(row)) is (chosen and held)
+    assert not clicks.handler.holding
     assert clicks.selected() == selection
     clicks.loop.timers()
 

@@ -168,7 +168,10 @@ def test_the_right_click_menu_removes_the_selected_numbers(
         mainwindow.wx, "MenuItem", lambda _menu, _id, label: label, raising=False
     )
 
-    window.OnRightDown()
+    window._inclusion_checkboxes = MagicMock()
+    window._inclusion_checkboxes.settle_for_menu.return_value = False
+
+    window.OnRightDown(MagicMock())
 
     actions = {call.args[2]: call.args[1] for call in menu.Bind.call_args_list}
     actions["Remove LCSC number"](None)

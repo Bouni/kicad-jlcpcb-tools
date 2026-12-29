@@ -88,6 +88,25 @@ class InclusionCheckboxes:
         self._kept = self._collapsible = None
         return False
 
+    def settle_for_menu(self, item: dv.DataViewItem) -> bool:
+        """Settle a held selection on the rows a menu opened on ``item`` acts on.
+
+        An open menu runs the event loop, so the timer would change the rows
+        under it. GTK reports neither the right press nor, for the row the
+        checkbox click selected, a selection change.
+
+        Return whether the item's row, outside the held selection, is now the
+        user's selection.
+        """
+        if self._kept is None:
+            return False
+        row = self.model.ItemToObject(item) if item.IsOk() else None
+        if row is None or any(kept is row for kept in self._kept):
+            self._put_back()
+            return False
+        self._kept = self._collapsible = None
+        return True
+
     def _selected(self) -> list[list[Any]]:
         return [self.model.ItemToObject(i) for i in self.control.GetSelections()]
 
@@ -143,6 +162,9 @@ class InclusionCheckboxes:
         if wx.GetMouseState().LeftIsDown():
             wx.CallLater(RESTORE_DELAY_MS, self._restore)
             return
+        self._put_back()
+
+    def _put_back(self) -> None:
         kept = self._kept
         shown = [row for row in self.model.data if any(row is k for k in kept)]
         selected = self._selected()

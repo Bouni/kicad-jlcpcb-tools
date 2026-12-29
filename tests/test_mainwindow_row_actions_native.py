@@ -126,6 +126,64 @@ def test_a_click_changes_its_rows_and_keeps_the_selection(
     window_ui.run(check)
 
 
+@pytest.mark.parametrize(
+    "clicked, alike, rows",
+    [
+        ("R5", False, {"R5"}),
+        ("R5", True, {"R1", "R2", "R3", "R4", "R5"}),
+        ("R2", True, {"R1", "R2"}),
+    ],
+)
+def test_a_menu_opened_before_the_selection_is_back_keeps_its_rows(
+    window_ui: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    clicked: str,
+    alike: bool,
+    rows: set[str],
+) -> None:
+    """The timer that puts the selection back fires while the menu is open.
+
+    Auto-select alike widens a row the user chose, not a selection put back.
+    """
+    _ordinary_board(window_ui)
+
+    def check(ui: Any) -> None:
+        wx, dialog = ui.wx, ui.dialog
+        dialog.auto_select_alike = alike
+        checkboxes = dialog._inclusion_checkboxes
+        restore, fired, seen = checkboxes._restore, [], []
+        # Long enough for the right-click to come first on a slow machine.
+        monkeypatch.setitem(
+            type(checkboxes)._on_click.__globals__, "RESTORE_DELAY_MS", 1000
+        )
+
+        def timer() -> None:
+            restore()
+            fired.append(True)
+
+        checkboxes._restore = timer
+
+        def popup(_menu: Any) -> None:
+            fired.clear()
+            seen.append(_selected(ui))
+            wait_until(wx, lambda: bool(fired))
+            seen.append(_selected(ui))
+
+        dialog.footprint_list.PopupMenu = popup
+        _select(ui, "R1", "R2")
+        simulator = _aim(ui, clicked)
+        assert simulator.MouseClick()
+        assert simulator.MouseClick(wx.MOUSE_BTN_RIGHT)
+        wait_until(wx, lambda: len(seen) == 2)
+
+        assert seen == [rows, rows]
+        assert dialog.selection_count_label.GetLabel() == (
+            f"Selected components: {len(rows)}"
+        )
+
+    window_ui.run(check)
+
+
 def test_enter_after_a_click_opens_the_part_selector(window_ui: Any) -> None:
     """GTK keeps the clicked column, where Enter would change another row's box."""
     _ordinary_board(window_ui)

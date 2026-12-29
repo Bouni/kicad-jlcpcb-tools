@@ -4299,8 +4299,10 @@ class JLCPCBTools(wx.Frame):
             dialog.SetYesNoLabels("Assign", "Cancel")
             return {} if dialog.ShowModal() == wx.ID_YES else None
 
-    def OnRightDown(self, *_: object) -> None:
+    def OnRightDown(self, event: dv.DataViewEvent) -> None:
         """Right click context menu for action on parts table."""
+        if self._inclusion_checkboxes.settle_for_menu(event.GetItem()):
+            self._follow_selection(expand=True)
         right_click_menu = wx.Menu()
 
         copy_lcsc = wx.MenuItem(
