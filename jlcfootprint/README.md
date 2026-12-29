@@ -257,7 +257,18 @@ $KPY $T/check_live_adapter.py $B/pin_functions_and_marks/pin_functions_and_marks
 
 - **The rotation.** An override comes first, then the derived rotation, then the correction rule that matches the part, else KiCad's own angle (after the bottom-side mirror, as the CPL always takes it). A part the check gives no turn gets the very line it has without the check, the rule's offset included. A part the check turns gets nothing from its rule, which was written for the angle KiCad gives and would turn it twice; the report says where the rule would have done something else.
 - **The position.** Mid X/Y is the middle of the box around the part's soldered pads, as without the check. With `jlcfootprint.exact_origin` on, a part whose verdict has JLC's package origin is placed there instead: the origin is measured from the KiCad footprint's anchor and is turned and mirrored with the part (`placements.jlc_cpl_row`). The origin is withheld when a paired pad has no centre to trust, such as a custom-shaped pad, so such a part keeps the middle of its pads.
-- **The report.** Each placed part is recorded as a `report.CplPlacement`: its part number, footprint and verdict, where it was placed, whether a wrong turn could connect it wrongly (`turn_matters`), and the correction rule that matches it. `report.grouped` puts the references placed alike together.
+- **The report.** Each placed part is recorded as a `report.CplPlacement`: its part number, footprint and verdict, where it was placed, whether a wrong turn could connect it wrongly (`turn_matters`), and the correction rule that matches it. `report.grouped` puts the references placed alike together, and `report.summary_lines` gives the log one line for each such group.
+- **The findings.** `generation_review.jlc_placement_findings` turns the groups into findings for the review pane:
+
+  | Severity | A part the check gives no turn, whether a correction rule turns it or not |
+  | --- | --- |
+  | Serious | It does not fit JLC's footprint, EasyEDA's data on it contradicts itself, or JLC's footprint never arrived |
+  | Warning | The check could not tell its rotation, and a wrong turn could connect it wrongly: it is polarized, a connector, or has more than two pads |
+  | Info | The check could not tell its rotation, and a wrong turn would hardly matter |
+
+  A correction rule for the part number itself makes the finding info, unless the part does not fit JLC's footprint: such a rule was made for this very part, while one for a reference, value or footprint name covers parts that JLC draws differently. A part without an LCSC number is not listed, as JLC does not place it.
+
+  A part turned to match JLC's footprint is listed as info when something about it will look odd: the pin-1 marker on the other terminal, a body larger than the courtyard, a loose fit. A part with an override is never listed.
 
 ## What comes next
 
