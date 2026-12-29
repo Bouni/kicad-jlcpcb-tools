@@ -96,7 +96,7 @@ def test_hand_solder_0603_pads_fit_the_part():
     verdict = verdict_for(
         "Resistor_SMD", "R_0603_1608Metric_Pad0.98x0.95mm_HandSolder", "C25804"
     )
-    assert (verdict.status, verdict.rotation, verdict.method) == ("green", 0, "axis")
+    assert (verdict.status, verdict.rotation, verdict.method) == ("green", 0, "number")
     assert verdict.fit in ("fits", "fits_larger_pads")
 
 
