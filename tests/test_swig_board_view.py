@@ -47,7 +47,7 @@ class _Item:
         return self.kind
 
     def Cast(self) -> Any:
-        assert self.kind == "PCB_SHAPE", "The bindings may have no such class"
+        assert self.kind != "PCB_TEXT", "The bindings may have no such class"
         return self
 
     def GetLayer(self) -> int:
@@ -272,7 +272,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def Drawings(self) -> list[Any]:
             return self.drawings
 
-        def GetFootprints(self) -> list[Any]:
+        def Footprints(self) -> list[Any]:
             return self.footprints
 
     source = Board()
@@ -355,7 +355,7 @@ def test_a_view_that_cannot_be_made_releases_its_copy(
 
 def _pads(board: Any) -> dict[int, Any]:
     """Return the first pad of each part, by the part's place."""
-    return {part.x: part.Pads()[0] for part in board.GetFootprints()}
+    return {part.x: part.Pads()[0] for part in board.footprints}
 
 
 def test_a_copy_is_plotted_with_the_margins_of_the_open_board(
@@ -734,81 +734,70 @@ def test_a_board_with_too_long_an_item_is_refused(
     assert pcbnew.mock_calls == []
 
 
-_BOARD_READS = frozenset(
-    {
-        "this",
-        "m_Uuid",
-        "GetFileName",
-        "GetProject",
-        "GetCopperLayerCount",
-        "GetEnabledLayers",
-        "GetLayerName",
-        "Tracks",
-        "Drawings",
-        "GetFootprints",
-        "Format",
-    }
-)
+class _Native:
+    """An object of the open board whose every read is announced, then answered.
+
+    What a read returns can point into the board too, so that is another one.
+    A tuple stands for a copy of the board's data, which can be used freely.
+    """
+
+    def __init__(self, read: Any, on_read: Callable[[str], None]) -> None:
+        self._read, self._on_read = read, on_read
+
+    @property
+    def __class__(self) -> type:
+        return type(self._read)
+
+    @property
+    def this(self) -> Any:
+        """Return the address, which KiCad's objects have among their attributes."""
+        return self.__getattr__("this")
+
+    def _answered(self, value: Any) -> Any:
+        if value is None or isinstance(value, (bool, int, str, tuple)):
+            return value
+        return _Native(value, self._on_read)
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._read, name)
+        if not callable(value):
+            self._on_read(name)
+            return self._answered(value)
+
+        def call(*args: Any) -> Any:
+            self._on_read(name)
+            return self._answered(value(*args))
+
+        return call
+
+    def __len__(self) -> int:
+        self._on_read("len")
+        return len(self._read)
+
+    def __getitem__(self, index: int) -> Any:
+        self._on_read(f"item {index}")
+        return self._answered(self._read[index])
 
 
-class _Source:
-    """An open board whose every read is announced before it is answered."""
-
-    def __init__(self, on_read: Callable[[str], None]) -> None:
-        self.on_read = on_read
-        self.this = 7
-        self.m_Uuid = SimpleNamespace(AsString=lambda: "board-uuid")
-
-    def __getattribute__(self, name: str) -> Any:
-        if name in _BOARD_READS:
-            object.__getattribute__(self, "on_read")(name)
-        return object.__getattribute__(self, name)
-
-    def GetFileName(self) -> str:
-        return "board.kicad_pcb"
-
-    def GetProject(self) -> object:
-        return SimpleNamespace()
-
-    def GetCopperLayerCount(self) -> int:
-        return 2
-
-    def GetEnabledLayers(self) -> SimpleNamespace:
-        """Return the board's own set, as KiCad does, so using it reads the board."""
-        on_read = self.on_read
-        return SimpleNamespace(
-            read=lambda: on_read("enabled layers"),
-            Seq=lambda: on_read("Seq") or [0, 2],
-        )
-
-    def GetLayerName(self, layer: int) -> str:
-        return f"layer {layer}"
-
-    def Tracks(self) -> list[_Item]:
-        return [self._announced(_Item(uuid), "HasSolderMask") for uuid in ("t1", "t2")]
-
-    def Drawings(self) -> list[_Item]:
-        return self._shapes()
-
-    def GetFootprints(self) -> list[_Part]:
-        pads = [_Pad(uuid, (_F_CU, _F_MASK)) for uuid in ("p1", "p2")]
-        for pad in pads:
-            self._announced(pad.m_Uuid, "AsString")
-        part = _Part("f1", 1, *pads, *self._shapes())
-        self._announced(part, "GraphicalItems")
-        return [self._announced(part, "GetPosition")]
-
-    def _shapes(self) -> list[_Item]:
-        return [self._announced(_Shape(uuid), "GetLayer") for uuid in ("s1", "s2")]
-
-    def _announced(self, item: Any, first: str) -> Any:
-        """Announce an item of the board when ``first``, the first call on it, is made."""
-        read = getattr(item, first)
-        setattr(item, first, lambda: self.on_read(first) or read())
-        return item
-
-    def Format(self) -> None:
-        """Stand for all that KiCad's writer reads."""
+def _open_board() -> Any:
+    """Return a board with an item of each kind whose margins are read."""
+    layers = {0: "front", 2: "back"}
+    pad = _Pad("p1", (_F_CU, _B_CU, _F_MASK, _B_MASK, _F_PASTE, _B_PASTE))
+    part = _Part("f1", 1, pad, _Shape("s2"), _Text("x1"))
+    return SimpleNamespace(
+        this=7,
+        m_Uuid=SimpleNamespace(AsString=lambda: "board-uuid"),
+        GetFileName=lambda: "board.kicad_pcb",
+        GetProject=SimpleNamespace,
+        GetCopperLayerCount=lambda: 2,
+        # The board's own set, as KiCad's is, so using it reads the board.
+        GetEnabledLayers=lambda: SimpleNamespace(used=str, Seq=lambda: tuple(layers)),
+        GetLayerName=layers.get,
+        Tracks=lambda: [_Item("t1"), _Via("v1", _B_MASK), _Item("t2", opening=False)],
+        Drawings=lambda: [_Shape("s1"), _Text("x2")],
+        Footprints=lambda: [part],
+        Format=str,  # Stands for all that KiCad's writer reads.
+    )
 
 
 def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
@@ -837,9 +826,9 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
                 name
             )
 
-    source = _Source(read)
+    source = _Native(_open_board(), read)
 
-    def get_board() -> _Source:
+    def get_board() -> _Native:
         read("GetBoard")
         return source
 
@@ -855,8 +844,8 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
         )
         copy.SetProject.side_effect = lambda *_args: read("SetProject")
         copy.Tracks.return_value = copy.Drawings.return_value = []
-        copy.GetFootprints.return_value = []
-        copy.SetEnabledLayers.side_effect = lambda layers: layers.read()
+        copy.Footprints.return_value = []
+        copy.SetEnabledLayers.side_effect = lambda layers: layers.used()
         copy.GetCurrentVariant.side_effect = lambda: (
             calls.append("GetCurrentVariant") or "A"
         )

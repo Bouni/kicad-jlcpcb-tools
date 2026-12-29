@@ -7,13 +7,13 @@ switched to the variant.
 
 from collections.abc import Callable, Iterable, Iterator
 import hashlib
+from operator import getitem
 import re
 from typing import Any, Optional
 import weakref
 
 from .. import BOARD_REPLACED, BackendError, BoardChanged, Unsupported
 from ..records import BoardLayers, GerberJob
-from .board_items import collection_items
 from .fab import export_drill, export_gerbers
 from .read import board_identity, read_layers, unguarded
 
@@ -22,6 +22,8 @@ _LINE_LIMIT = 16_000_000
 _QUOTED = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 # What KiCad adds around an item's copper in x and y, by mask or paste layer.
 _Margins = dict[int, tuple[int, int]]
+# Makes one read of a board: takes what to call for it, and the arguments.
+_Read = Callable[..., Any]
 
 
 def _digest(content: str) -> str:
@@ -126,88 +128,100 @@ def _text_variables(clone: Any) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _uuid(item: Any) -> str:
+def _guarded(guard: Callable[[], None] = unguarded) -> _Read:
+    """Return a call that makes one read of a board, right after ``guard`` ran."""
+
+    def read(native: Callable[..., Any], *args: Any) -> Any:
+        guard()
+        return native(*args)
+
+    return read
+
+
+_read_copy = _guarded()
+
+
+def _each(container: Any, read: _Read) -> Iterator[Any]:
+    """Yield the items of one of KiCad's containers, not cast to their own class."""
+    for index in range(read(len, container)):
+        yield read(getitem, container, index)
+
+
+def _uuid(item: Any, read: _Read) -> str:
     """Return the UUID a board item is saved with."""
-    return str(item.m_Uuid.AsString())
+    return str(read(read(getattr, item, "m_Uuid").AsString))
+
+
+def _xy(point: Any, read: _Read) -> tuple[int, int]:
+    """Return a point's coordinates, which can be the board's own and not a copy."""
+    return int(read(getattr, point, "x")), int(read(getattr, point, "y"))
 
 
 def _shapes_with_mask_openings(
-    container: Any, pcbnew: Any, guard: Callable[[], None]
+    container: Any, pcbnew: Any, read: _Read
 ) -> Iterator[Any]:
     """Yield the shapes KiCad draws in copper and opens the solder mask over.
 
     Only those are cast to their own class, which costs more than the rest and
     fails for a class KiCad's bindings lack.
     """
-    for index in range(len(container)):
-        guard()
-        item = container[index]
-        copper = item.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu)
-        if copper and str(item.GetClass()) == "PCB_SHAPE":
-            shape = item.Cast()
-            if shape.HasSolderMask():
+    for item in _each(container, read):
+        copper = read(item.GetLayer) in (pcbnew.F_Cu, pcbnew.B_Cu)
+        if copper and str(read(item.GetClass)) == "PCB_SHAPE":
+            shape = read(item.Cast)
+            if read(shape.HasSolderMask):
                 yield shape
 
 
 def _items_with_margins(
-    board: Any, pcbnew: Any, guard: Callable[[], None] = unguarded
+    board: Any, pcbnew: Any, read: _Read = _read_copy
 ) -> Iterator[tuple[tuple[Any, ...], Any]]:
     """Yield each item KiCad plots by a mask or paste margin, and a key to it.
 
     A copy's item has the key of the one it was copied from. The UUID is not
     enough on a board a script has changed, such as a panel that repeats a part.
     KiCad gives such items UUIDs of their own only when it next opens the board.
-
-    ``guard`` runs before each item is read.
     """
-    guard()
-    for track in collection_items(board, "GetTracks"):
-        guard()
+    for item in _each(read(board.Tracks), read):
+        track = read(item.Cast)
         if isinstance(track, pcbnew.PCB_VIA):
-            opened = any(map(track.IsOnLayer, (pcbnew.F_Mask, pcbnew.B_Mask)))
+            sides = (pcbnew.F_Mask, pcbnew.B_Mask)
+            opened = any(read(track.IsOnLayer, side) for side in sides)
         else:
-            opened = track.HasSolderMask()
+            opened = read(track.HasSolderMask)
         if opened:
-            start = track.GetStart()
-            yield (_uuid(track), int(start.x), int(start.y)), track
-    guard()
-    for shape in _shapes_with_mask_openings(board.Drawings(), pcbnew, guard):
-        yield (_uuid(shape),), shape
-    guard()
-    for part in board.GetFootprints():
-        guard()
-        place = part.GetPosition()
-        owner = (_uuid(part), int(place.x), int(place.y))
-        for pad in part.Pads():
-            guard()
-            yield (*owner, _uuid(pad)), pad
-        guard()
-        graphics = part.GraphicalItems()
-        for shape in _shapes_with_mask_openings(graphics, pcbnew, guard):
-            yield (*owner, _uuid(shape)), shape
+            yield (_uuid(track, read), *_xy(read(track.GetStart), read)), track
+    for shape in _shapes_with_mask_openings(read(board.Drawings), pcbnew, read):
+        yield (_uuid(shape, read),), shape
+    for part in _each(read(board.Footprints), read):
+        owner = (_uuid(part, read), *_xy(read(part.GetPosition), read))
+        for pad in _each(read(part.Pads), read):
+            yield (*owner, _uuid(pad, read)), pad
+        graphics = read(part.GraphicalItems)
+        for shape in _shapes_with_mask_openings(graphics, pcbnew, read):
+            yield (*owner, _uuid(shape, read)), shape
 
 
-def _margins(item: Any, pcbnew: Any) -> _Margins:
+def _margins(item: Any, pcbnew: Any, read: _Read = _read_copy) -> _Margins:
     """Read the margins KiCad plots an item with now, in x and in y.
 
     A via has two others. Up to KiCad 10.0.8 its margin is the board's, except
     where mask webs have a minimum width: there KiCad takes it for a track.
     """
     if not isinstance(item, pcbnew.PAD):  # It has the same on either side.
-        margin = int(item.GetSolderMaskExpansion())
+        margin = int(read(item.GetSolderMaskExpansion))
         if isinstance(item, pcbnew.PCB_VIA):
-            as_track = int(pcbnew.PCB_TRACK.GetSolderMaskExpansion(item))
+            as_track = int(read(pcbnew.PCB_TRACK.GetSolderMaskExpansion, item))
             return {pcbnew.F_Mask: (margin, as_track)}
         return {pcbnew.F_Mask: (margin, margin)}
     margins = {}
     for layer in (pcbnew.F_Mask, pcbnew.B_Mask):
-        if item.IsOnLayer(layer):
-            margin = int(item.GetSolderMaskExpansion(layer))
+        if read(item.IsOnLayer, layer):
+            margin = int(read(item.GetSolderMaskExpansion, layer))
             margins[layer] = (margin, margin)
     for layer in (pcbnew.F_Paste, pcbnew.B_Paste):
-        if item.IsOnLayer(layer):
-            paste = item.GetSolderPasteMargin(layer)
-            margins[layer] = (int(paste.x), int(paste.y))
+        if read(item.IsOnLayer, layer):
+            margins[layer] = _xy(read(item.GetSolderPasteMargin, layer), read)
     return margins
 
 
@@ -221,9 +235,10 @@ def _board_margins(
     DRC tests with a pointer to it, and KiCad can crash on that once the copy
     is released.
     """
+    read = _guarded(guard)
     found: dict[tuple[Any, ...], list[_Margins]] = {}
-    for key, item in _items_with_margins(board, pcbnew, guard):
-        found.setdefault(key, []).append(_margins(item, pcbnew))
+    for key, item in _items_with_margins(board, pcbnew, read):
+        found.setdefault(key, []).append(_margins(item, pcbnew, read))
     return found
 
 
