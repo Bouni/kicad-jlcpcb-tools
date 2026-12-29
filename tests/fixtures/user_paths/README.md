@@ -5,7 +5,9 @@ these schematics. Each folder holds a minimal project named `user_paths` for
 one KiCad major version: a `.kicad_pro` and a `.kicad_sch` with two resistors
 on the root sheet. R1 already carries an `LCSC` field and R2 has none. The test
 copies the folder for the running KiCad, so each lane writes into its own file
-format.
+format. For KiCad 9 and 10 the test adds two private library notes to the
+placed R1 in the temporary copy. It checks that the notes survive the save
+and stay out of the PCB netlist while the public part numbers change.
 
 ## How they were made
 

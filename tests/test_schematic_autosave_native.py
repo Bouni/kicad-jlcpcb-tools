@@ -24,16 +24,24 @@ def associated_schematic(ui: Any) -> Path:
 def test_native_close_saves_assignments_and_reopened_window_can_save_again(
     window_ui: Any, variants: bool
 ) -> None:
-    """Both table modes save before closing and persist changes over reopening."""
+    """Both table modes save on close and preserve private notes across reopening."""
     if not variants:
         window_ui.board.names.clear()
         window_ui.board.current = ""
     path = associated_schematic(window_ui)
+    notes = (
+        b'(property private "KLC_S3.3" "Body outline")\n    '
+        b'(property private "KLC_S4.1" "Pin grid")\n    '
+    )
+    sheet = path.read_bytes()
+    start = sheet.index(b'(property "LCSC"')
+    path.write_bytes(sheet[:start] + notes + sheet[start:])
+    edits = iter((("C100", "C111"), ("C111", "C222")))
 
     def check(ui: Any) -> None:
         original = path.read_bytes()
-        before = path.read_text(encoding="utf-8")
-        assignment = "C111" if '"C111"' not in before else "C222"
+        previous, assignment = next(edits)
+        assert notes + f'(property "LCSC" "{previous}"'.encode() in original
         frame = ui.dialog
         if variants:
             choose_output(ui, "B")
@@ -46,9 +54,9 @@ def test_native_close_saves_assignments_and_reopened_window_can_save_again(
         ]
         assert "Export to schematic" not in labels
         assert frame.Close() is True
-        written = path.read_text(encoding="utf-8")
-        assert f'(property "LCSC" "{assignment}"' in written
-        assert '(field (name "LCSC") (value "C999"))' in written
+        written = path.read_bytes()
+        assert notes + f'(property "LCSC" "{assignment}"'.encode() in written
+        assert b'(field (name "LCSC") (value "C999"))' in written
         assert schematic_backup(path).read_bytes() == original
         assert frame._closing
         if variants:

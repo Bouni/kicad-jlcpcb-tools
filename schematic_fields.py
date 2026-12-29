@@ -1,6 +1,6 @@
 """Update placed-symbol assignment fields without rewriting other schematic data."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 import re
 from typing import Optional
@@ -75,6 +75,15 @@ class _Atom:
     end: int
 
 
+@dataclass(frozen=True)
+class _Property:
+    """A schematic field with the source bounds needed for in-place edits."""
+
+    form: _Form
+    value: _Atom
+    private: bool
+
+
 def _forms(text: str, start: int, end: int) -> Iterator[_Form]:
     """Yield direct forms, ignoring parentheses inside escaped quoted strings."""
     depth = 0
@@ -132,6 +141,26 @@ def _arguments(text: str, form: _Form) -> list[_Atom]:
             )
         )
     return arguments
+
+
+def _properties(text: str, forms: Iterable[_Form]) -> dict[str, _Property]:
+    """Decode direct schematic properties as KiCad's parseSchField does."""
+    properties: dict[str, _Property] = {}
+    for form in forms:
+        if form.name != "property":
+            continue
+        args = _arguments(text, form)
+        # Only the bare keyword is a modifier. A quoted "private" is a name.
+        private = bool(args) and text[args[0].start : args[0].end] == "private"
+        if private:
+            args = args[1:]
+        if len(args) != 2 or not args[0].text:
+            raise ValueError("Expected a schematic property name and value")
+        name, value = args
+        if name.text in properties:
+            raise ValueError(f"Duplicate schematic property '{name.text}'")
+        properties[name.text] = _Property(form, value, private)
+    return properties
 
 
 def _insertion_layout(text: str, position: int) -> tuple[str, str]:
@@ -205,26 +234,25 @@ def update_symbol_fields(
         if len(uuids) != 1:
             continue
         symbol_uuid = uuids[0]
-        properties = [
-            (form, args[0].text, args[1])
-            for form in children
-            if form.name == "property" and len(args := _arguments(text, form)) >= 2
-        ]
-        reference = next(
-            (form for form, name, _value in properties if name == "Reference"),
-            None,
-        )
         if symbol_uuid in assignments:
+            properties = _properties(text, children)
             value = assignments[symbol_uuid]
             aliases = [
-                value for _form, name, value in properties if is_assignment_alias(name)
+                prop.value
+                for name, prop in properties.items()
+                if not prop.private and is_assignment_alias(name)
             ]
             if aliases:
                 encoded = _quote(value)
                 edits.extend((alias.start, alias.end, encoded) for alias in aliases)
             elif value:
-                if reference is None:
+                if "LCSC" in properties:
+                    raise ValueError(
+                        f"Symbol {symbol_uuid} has a private LCSC property"
+                    )
+                if "Reference" not in properties:
                     raise ValueError(f"Symbol {symbol_uuid} has no Reference property")
+                reference = properties["Reference"].form
                 edits.append(
                     (
                         reference.end,

@@ -665,6 +665,7 @@ def _netlist_lcsc(cli: str, schematic: Path) -> dict[str, Optional[str]]:
         properties = {
             item[1][1]: item[2][1] for item in component if item[0] == "property"
         }
+        assert {"KLC_S3.3", "KLC_S4.1"}.isdisjoint(properties)
         parts[reference] = properties.get("LCSC")
     return parts
 
@@ -700,6 +701,15 @@ def test_assignments_export_to_this_kicads_own_schematic(
         shutil.copyfile(source, project / source.name)
     schematic = project / "user_paths.kicad_sch"
     original = schematic.read_text(encoding="utf-8")
+    if found.group(1) in {"9", "10"}:
+        # Reproduce #983 on the placed R1, leaving the library cache untouched.
+        start = original.index('(property "LCSC" "C17414"')
+        notes = (
+            '(property private "KLC_S3.3" "Body outline" (at 0 0 0) (hide yes))\n\t\t'
+            '(property private "KLC_S4.1" "Pin grid" (at 0 0 0) (hide yes))\n\t\t'
+        )
+        original = original[:start] + notes + original[start:]
+        schematic.write_text(original, encoding="utf-8")
     assert _netlist_lcsc(cli, schematic) == {"R1": "C17414", "R2": None}
 
     settings = json.loads((project / "user_paths.kicad_pro").read_text("utf-8"))
