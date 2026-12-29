@@ -253,6 +253,21 @@ def _add_part(
     board.Add(footprint)
 
 
+def _pad_of(board: Any, reference: str) -> Any:
+    """Return a part's only pad."""
+    return next(iter(board.FindFootprintByReference(reference).Pads()))
+
+
+def _make_custom(pcbnew: ModuleType, pad: Any) -> None:
+    """Make a pad a square with an anchor much smaller than it."""
+    pad.SetShape(pcbnew.PAD_SHAPE_CUSTOM)
+    pad.SetAnchorPadShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+    pad.SetSize(_native_position(pcbnew, 0.1, 0.2))
+    corners = ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))
+    square = pcbnew.VECTOR_VECTOR2I([_native_position(pcbnew, *at) for at in corners])
+    pad.AddPrimitivePoly(pcbnew.F_Cu, square, 0, True)
+
+
 def _bare_line(pcbnew: ModuleType, parent: Any, x: float) -> Any:
     """Draw a copper line with a solder mask opening."""
     line = pcbnew.PCB_SHAPE(parent, pcbnew.SHAPE_T_SEGMENT)
@@ -315,6 +330,8 @@ def test_native_variant_plot_follows_the_projects_mask_and_paste_rules(
     runtime.board.Add(signal)
     _add_part(pcbnew, runtime.board, "J5", 50, mains, pcbnew.PAD.PTHMask())
     _add_part(pcbnew, runtime.board, "C5", 60, signal, pcbnew.PAD.SMDMask())
+    _add_part(pcbnew, runtime.board, "C6", 80, signal, pcbnew.PAD.SMDMask())
+    _make_custom(pcbnew, _pad_of(runtime.board, "C6"))
     runtime.board.Add(_bare_line(pcbnew, runtime.board, 70))
     track = pcbnew.PCB_TRACK(runtime.board)
     track.SetStart(_native_position(pcbnew, 50, 55))
@@ -334,17 +351,19 @@ def test_native_variant_plot_follows_the_projects_mask_and_paste_rules(
     via.SetNet(signal)
     runtime.board.Add(via)
     board = _open_with_rules(pcbnew, runtime.board, tmp_path / "ruled")
-    pads = {
-        reference: next(iter(board.FindFootprintByReference(reference).Pads()))
-        for reference in ("J5", "C5")
-    }
+    pads = {reference: _pad_of(board, reference) for reference in ("J5", "C5", "C6")}
     assert {
         reference: (
             pad.GetSolderMaskExpansion(pcbnew.F_Mask),
             tuple(pad.GetSolderPasteMargin(pcbnew.F_Paste)),
         )
         for reference, pad in pads.items()
-    } == {"J5": (300000, (0, 0)), "C5": (100000, (-200000, -160000))}
+    } == {
+        "J5": (300000, (0, 0)),
+        "C5": (100000, (-200000, -160000)),
+        # More than half its anchor, which is KiCad's limit for any other shape.
+        "C6": (100000, (-110000, -120000)),
+    }
     backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
     # KiCad plots the mask another way if its webs have a minimum width.
     for web in (0, pcbnew.FromMM(0.1)):

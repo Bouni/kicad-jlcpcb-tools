@@ -17,6 +17,7 @@ from kicad_backend.swig import SwigBackend, board_view
 from .swig_doubles import editor
 
 _F_CU, _F_MASK, _B_CU, _B_MASK, _F_PASTE, _B_PASTE = 0, 1, 2, 3, 13, 15
+_RECT, _CUSTOM = 1, 6
 
 
 class _Item:
@@ -114,7 +115,11 @@ class _Text(_Item):
 
 
 class _Pad(_Item):
-    """A pad on some layers; ``back`` is its size there if not the same as in front."""
+    """A pad on some layers; ``back`` is its size there if not the same as in front.
+
+    ``custom`` holds the copper layers where its shape is a custom one, whose
+    size is its anchor's.
+    """
 
     kind = "PAD"
 
@@ -125,9 +130,11 @@ class _Pad(_Item):
         size: tuple[int, int] = (1000, 600),
         back: Optional[tuple[int, int]] = None,
         number: str = "1",
+        custom: tuple[int, ...] = (),
     ) -> None:
         super().__init__(uuid)
         self.layers, self.sizes, self.number = layers, (size, back or size), number
+        self.custom = custom
         self.paste: Optional[int] = None
         self.share: Optional[float] = None
 
@@ -138,6 +145,10 @@ class _Pad(_Item):
         assert copper in self.layers, "Each side of a pad can have its own size"
         x, y = self.sizes[copper == _B_CU]
         return SimpleNamespace(x=x, y=y)
+
+    def GetShape(self, copper: int) -> int:
+        assert copper in self.layers, "Each side of a pad can have its own shape"
+        return _CUSTOM if copper in self.custom else _RECT
 
     def GetNumber(self) -> str:
         return self.number
@@ -152,12 +163,14 @@ class _Pad(_Item):
     def GetSolderPasteMargin(self, layer: int) -> SimpleNamespace:
         own = (self.paste or 0, self.share or 0.0)
         length, share = self.rules.get(layer, own)
-        size = self.GetSize(_F_CU if layer == _F_PASTE else _B_CU)
+        copper = _F_CU if layer == _F_PASTE else _B_CU
+        size, custom = self.GetSize(copper), self.GetShape(copper) == _CUSTOM
 
         def margin(side: int) -> int:
             part = side * share
             rounded = int(part + 0.5) if part >= 0 else int(part - 0.5)
-            return max(length + rounded, -(side // 2))
+            whole = length + rounded
+            return whole if custom else max(whole, -(side // 2))
 
         return SimpleNamespace(x=margin(size.x), y=margin(size.y))
 
@@ -291,6 +304,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     pcbnew.PAD, pcbnew.PCB_VIA, pcbnew.PCB_TRACK = _Pad, _Via, _Track
     pcbnew.F_Cu, pcbnew.F_Mask, pcbnew.F_Paste = _F_CU, _F_MASK, _F_PASTE
     pcbnew.B_Cu, pcbnew.B_Mask, pcbnew.B_Paste = _B_CU, _B_MASK, _B_PASTE
+    pcbnew.PAD_SHAPE_CUSTOM = _CUSTOM
     pcbnew.STRING_LINE_READER = lambda content, _source: content
     state.backend = SwigBackend(pcbnew)
     state.source, state.project, state.pcbnew = source, project, pcbnew
@@ -390,6 +404,17 @@ def test_an_item_already_right_keeps_its_margins(native: SimpleNamespace) -> Non
     assert (copied.mask, copied.paste, copied.share) == (7, -8, -0.1)
 
 
+def _assert_same_paste(copied: _Pad, pad: _Pad) -> None:
+    """Allow a nanometre of rounding, but no opening where the pad has none."""
+    for layer in {_F_PASTE, _B_PASTE}.intersection(pad.layers):
+        size = pad.GetSize(_F_CU if layer == _F_PASTE else _B_CU)
+        got, want = copied.GetSolderPasteMargin(layer), pad.GetSolderPasteMargin(layer)
+        for side in ("x", "y"):
+            margin, length = getattr(want, side), getattr(size, side)
+            allowed = 0 if margin == -(length // 2) else 1
+            assert abs(getattr(got, side) - margin) <= allowed
+
+
 @pytest.mark.parametrize(
     ("size", "length", "share"),
     [
@@ -408,10 +433,7 @@ def test_a_paste_margin_is_the_open_boards_to_a_nanometre(
     pad = _Pad("p1", (_F_CU, _F_PASTE), size)
     pad.rules = {_F_PASTE: (length, share)}
     native.source.footprints = [_Part("f1", 1, pad)]
-    copied = _pads(native.backend.board_view("A").board)[1]
-    wanted, got = (item.GetSolderPasteMargin(_F_PASTE) for item in (pad, copied))
-    assert abs(got.x - wanted.x) <= 1
-    assert abs(got.y - wanted.y) <= 1
+    _assert_same_paste(_pads(native.backend.board_view("A").board)[1], pad)
 
 
 def test_a_part_repeated_with_its_uuids_is_told_apart_by_its_place(
@@ -637,6 +659,12 @@ def test_a_pad_with_a_size_for_each_side_can_have_one_margin(
         (((1500, 1500), (600, 900)), (-400, 0.0)),
         (((600, 700), (1000, 1000)), (-400, 0.02)),
         (((500, 500), (1000, 1000)), (-400, 0.2)),
+        (((1000, 2000), (3000, 3000)), (700, -1.0)),  # The larger two.
+        (((3000, 2000), (1000, 1000)), (-1600, 0.5)),  # The smaller two.
+        (((1001, 600), (801, 1502)), (0, -0.6)),  # Of all of them.
+        (((1000, 1000), (1601, 2203)), (300, -0.75)),
+        # A nanometre above the limit is an opening for KiCad to plot.
+        (((2260000, 320000), (660000, 660000)), (-585000, 0.0)),
     ],
 )
 def test_a_pad_with_a_size_for_each_side_can_have_one_paste_rule(
@@ -648,10 +676,36 @@ def test_a_pad_with_a_size_for_each_side_can_have_one_paste_rule(
     pad = _Pad("p1", (_F_CU, _B_CU, _F_PASTE, _B_PASTE), *sizes)
     pad.rules = {_F_PASTE: rule, _B_PASTE: rule}
     native.source.footprints = [_Part("f1", 1, pad)]
-    copied = _pads(native.backend.board_view("A").board)[1]
-    for layer in (_F_PASTE, _B_PASTE):
-        got, want = copied.GetSolderPasteMargin(layer), pad.GetSolderPasteMargin(layer)
-        assert abs(got.x - want.x) <= 1 and abs(got.y - want.y) <= 1
+    _assert_same_paste(_pads(native.backend.board_view("A").board)[1], pad)
+
+
+@pytest.mark.parametrize("back", [(), (_B_CU, _B_PASTE)], ids=["front", "both"])
+@pytest.mark.parametrize(
+    ("anchor", "land", "rule"),
+    [
+        ((100, 200), (100, 200), (-100, -0.1)),
+        ((100, 100), (100, 100), (-100, -0.1)),
+        ((0, 0), (1000, 600), (-600, -0.1)),
+        ((100, 200), (1000, 600), (-700, 0.1)),
+        ((100, 100), (1000, 600), (-700, 0.0)),
+        ((1000, 1000), (3000, 4000), (0, -0.7)),
+        ((1000, 1000), (3000, 4000), (200, -0.6)),
+        ((1000, 1000), (100, 3000), (0, -0.5)),
+        ((1000, 1000), (100, 3000), (0, -0.7)),
+    ],
+)
+def test_a_custom_pads_paste_margin_can_be_more_than_half_its_anchor(
+    native: SimpleNamespace,
+    anchor: tuple[int, int],
+    land: tuple[int, int],
+    rule: tuple[int, float],
+    back: tuple[int, ...],
+) -> None:
+    """KiCad limits only the back's here, whose shape is not a custom one."""
+    pad = _Pad("p1", (_F_CU, _F_PASTE, *back), anchor, land, custom=(_F_CU,))
+    pad.rules = {_F_PASTE: rule, _B_PASTE: rule}
+    native.source.footprints = [_Part("f1", 1, pad)]
+    _assert_same_paste(_pads(native.backend.board_view("A").board)[1], pad)
 
 
 def test_a_copys_text_is_broken_only_between_its_items() -> None:

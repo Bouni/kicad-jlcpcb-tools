@@ -232,6 +232,28 @@ def _in_order(margins: Iterable[_Margins]) -> list[Any]:
     return sorted(sorted(of_item.items()) for of_item in margins)
 
 
+def _paste_rule(
+    exact: set[tuple[int, int]], limited: set[tuple[int, int]]
+) -> tuple[int, float]:
+    """Find a length and a share of the size that give the margins read.
+
+    Both sets hold sizes with their margins. A ``limited`` one is KiCad's limit
+    for the size, so there the two can also give less.
+    """
+    if not exact:
+        return 0, -0.5
+    (size, margin), (other, wanted) = max(exact), min(exact)
+    if other == size and limited:
+        if margin <= -(size // 2):
+            # With half of each size taken off, all are as far below the limit.
+            return margin + size // 2, -0.5
+        # Margins that get to the limit at the nearest size are below it farther off.
+        other, limit = min(limited, key=lambda point: abs(point[0] - size))
+        wanted = limit - 1  # Rounding can add as much.
+    share = (wanted - margin) / (other - size) if other != size else 0.0
+    return margin - round(share * size), share
+
+
 def _set_margins(item: Any, wanted: _Margins, pcbnew: Any) -> None:
     """Give an item margins of its own where it needs them."""
     current = _margins(item, pcbnew)
@@ -245,20 +267,17 @@ def _set_margins(item: Any, wanted: _Margins, pcbnew: Any) -> None:
     pastes = {layer: copper for layer, copper in pastes.items() if layer in wanted}
     if any(current[layer] != wanted[layer] for layer in pastes):
         # A pad's paste margin is a length and a share of its size, on both sides.
-        points = set()
+        exact, limited = set(), set()
         for layer, copper in pastes.items():
             size = item.GetSize(copper)
-            points.update(zip((size.x, size.y), wanted[layer]))
-        # KiCad takes off no more than half of a size, so a margin at that limit
-        # tells the two only if there are not enough others.
-        limited = {(size, at) for size, at in points if at <= -(size // 2)}
-        points -= limited
-        if len(points) < 2 and limited:
-            points.add(max(limited))
-        (short, at_short), (long, at_long) = min(points), max(points)
-        share = (at_long - at_short) / (long - short) if long != short else 0.0
+            custom = item.GetShape(copper) == pcbnew.PAD_SHAPE_CUSTOM
+            for length, margin in zip((size.x, size.y), wanted[layer]):
+                # KiCad takes off no more than half of a size, except a custom pad's.
+                at_limit = not custom and margin <= -(length // 2)
+                (limited if at_limit else exact).add((length, margin))
+        margin, share = _paste_rule(exact, limited)
         item.SetLocalSolderPasteMarginRatio(share)
-        item.SetLocalSolderPasteMargin(at_long - round(share * long))
+        item.SetLocalSolderPasteMargin(margin)
 
 
 def _check_margins(item: Any, wanted: _Margins, pcbnew: Any) -> None:
