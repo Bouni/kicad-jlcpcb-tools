@@ -1,6 +1,6 @@
 """Handles the generation of the Gerber files, the BOM and the POS file."""
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
@@ -37,18 +37,24 @@ from .fabrication_archive import (
     build_archive,
     collect_gerber_entries,
 )
+from .jlcfootprint.report import CplPlacement, Rule
 from .kicad_backend import GerberJob, GerberLayer
 from .lcsc import is_lcsc_part, normalize_lcsc
-from .placements import cpl_row, placement_facts
+from .placements import cpl_row, jlc_cpl_row, placement_facts
 
 if TYPE_CHECKING:
+    from .jlcfootprint.controller import CheckedPart
     from .kicad_backend import (
         BoardBackend,
         BoardLayers,
         BoardOutput,
         BoardSnapshot,
         BoardView,
+        ComponentRecord,
     )
+
+    # Judges the board's parts against JLC's footprints, by component key.
+    PartCheck = Callable[[BoardSnapshot], Mapping[str, CheckedPart]]
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,9 @@ class OutputAssemblySnapshot:
 
     bom_groups: tuple[BomGroup, ...]
     cpl_rows: tuple[tuple[Any, ...], ...]
+    # Each placed part's reference and how JLC's footprint of it placed it, when
+    # the CPL was made from those footprints.
+    jlc_placements: tuple[tuple[str, CplPlacement], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,9 +187,15 @@ class Fabrication:
         return board, self.parent.store.rows(board)
 
     def begin_ordinary_generation(
-        self, corrections: tuple[AnyCorrection, ...]
+        self,
+        corrections: tuple[AnyCorrection, ...],
+        check: Optional["PartCheck"] = None,  # noqa: UP045
     ) -> OutputAssemblySnapshot:
-        """Freeze ordinary BOM, placements and checks from one native mapping read."""
+        """Freeze ordinary BOM, placements and checks from one native mapping read.
+
+        With a ``check``, the CPL places each part by JLC's footprint of it, and
+        the corrections place those the check gives no turn.
+        """
         if self.output_snapshot is not None:
             raise RuntimeError("A fabrication generation is already in progress")
         self._require_output_snapshot()
@@ -207,9 +222,15 @@ class Fabrication:
                     "Board assembly data or placement changed during generation; generate again"
                 )
 
-        output = OutputAssemblySnapshot(
-            self._bom_groups(parts), self._cpl_rows(board, corrections)
-        )
+        bom_groups = self._bom_groups(parts)
+        if check is None:
+            output = OutputAssemblySnapshot(
+                bom_groups, self._cpl_rows(board, corrections)
+            )
+        else:
+            output = OutputAssemblySnapshot(
+                bom_groups, *self._jlc_cpl(board, corrections, check(board))
+            )
         validate_source()
         self._ordinary_generation = _OrdinaryGeneration(output, validate_source)
         return output
@@ -577,15 +598,60 @@ class Fabrication:
         board: "BoardSnapshot",
         corrections: tuple[AnyCorrection, ...],
     ) -> tuple[tuple[Any, ...], ...]:
-        """Place every populated footprint, by reference, from one read of the board.
+        """Place every populated footprint, corrected by the user's rules."""
+        return tuple(
+            cpl_row(
+                component,
+                board.aux_origin_nm,
+                match_correction(corrections, *identity, lcsc),
+                identity,
+            )
+            for component, identity, lcsc in self._placed(board)
+        )
 
-        A footprint's facts are those its parts list row has, which the BOM
-        takes too, so a rule for an LCSC number matches the number the BOM gives.
+    def _jlc_cpl(
+        self,
+        board: "BoardSnapshot",
+        corrections: tuple[AnyCorrection, ...],
+        checked: Mapping[str, "CheckedPart"],
+    ) -> tuple[tuple[tuple[Any, ...], ...], tuple[tuple[str, CplPlacement], ...]]:
+        """Place every populated footprint by JLC's footprint of its part, and say how.
+
+        A part the check gives no turn is placed as it is without the check.
+        """
+        exact = self.parent.settings.get("jlcfootprint", {}).get("exact_origin", False)
+        rows, placements = [], []
+        for component, identity, lcsc in self._placed(board):
+            part = checked[component.key]
+            match = match_correction(corrections, *identity, lcsc)
+            turn = part.rotation
+            origin = part.origin if exact else None
+            if turn is None:
+                row = cpl_row(component, board.aux_origin_nm, match, identity)
+            else:
+                row = jlc_cpl_row(
+                    component, board.aux_origin_nm, turn, origin, identity
+                )
+            rows.append(row)
+            rule = match and Rule(
+                match.correction.rotation, match.correction.offset, match.source
+            )
+            placement = CplPlacement.of(part, origin is not None, rule)
+            placements.append((component.reference, placement))
+        return tuple(rows), tuple(placements)
+
+    def _placed(
+        self, board: "BoardSnapshot"
+    ) -> Iterator[tuple["ComponentRecord", tuple[str, str, str], str]]:
+        """Yield every footprint the CPL places, by reference, from one read of the board.
+
+        Each comes with its reference, value and footprint name and with its
+        LCSC number. They are those its parts list row has, which the BOM takes
+        too, so a rule for an LCSC number matches the number the BOM gives.
         """
         add_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
         )
-        rows = []
         for component in sorted(board.components, key=lambda item: item.reference):
             if component.default.dnp:
                 self.logger.info(
@@ -599,9 +665,7 @@ class Fabrication:
             if not add_without_lcsc and not part["lcsc"]:
                 continue
             identity = part["reference"], part["value"], part["footprint"]
-            match = match_correction(corrections, *identity, part["lcsc"])
-            rows.append(cpl_row(component, board.aux_origin_nm, match, identity))
-        return tuple(rows)
+            yield component, identity, part["lcsc"]
 
     @staticmethod
     def _check_corrections(corrections: tuple[AnyCorrection, ...]) -> None:

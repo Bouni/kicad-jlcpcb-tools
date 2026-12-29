@@ -28,6 +28,9 @@
   "impedance": {
     "skip_stub_review": true
   },
+  "jlcfootprint": {
+    "exact_origin": false
+  },
   "library": {
     "data_path": "",
     "selected_library": "current-parts"

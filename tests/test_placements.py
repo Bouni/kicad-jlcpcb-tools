@@ -19,11 +19,17 @@ def api() -> Iterator[SimpleNamespace]:
     """Load the placement arithmetic with no wx and no KiCad to import."""
     with load_siblings(
         "_placement_tests",
-        ("placements", "correction_data", "kicad_backend.fake"),
+        (
+            "placements",
+            "correction_data",
+            "jlcfootprint.kicad_adapter",
+            "kicad_backend.fake",
+        ),
         {},
     ) as loaded:
         yield SimpleNamespace(
             placements=loaded["placements"],
+            adapter=loaded["jlcfootprint.kicad_adapter"],
             data=loaded["correction_data"],
             fake=loaded["kicad_backend.fake"],
         )
@@ -138,6 +144,60 @@ def test_a_placement_kicad_could_not_hold_names_its_part_and_rule(
         _row(api, component, match)
 
 
+@pytest.mark.parametrize("side", ["top", "bottom"])
+@pytest.mark.parametrize("angle", [0.0, 37.5, 90.0, 270.0])
+def test_a_point_of_the_unturned_footprint_is_found_on_the_board(
+    api: SimpleNamespace, side: str, angle: float
+) -> None:
+    """The check reads a pad into the footprint's frame; placing the part there finds the pad again."""
+    pads = [
+        api.fake.pad(number="1", position_nm=(12_345_678, 21_000_001)),
+        api.fake.pad(number="2", position_nm=(8_000_000, 19_500_000)),
+    ]
+    component = api.fake.component(
+        "U1",
+        side=side,
+        orientation_deg=angle,
+        position_nm=(10 * MM, 20 * MM),
+        pads=pads,
+    )
+    for pad, local in zip(pads, api.adapter.footprint_pads(component)):
+        x, y = api.placements.jlc_cpl_row(
+            component, (3 * MM, 4 * MM), None, (local.x, local.y), IDENTITY
+        )[3:5]
+        assert float(x) == pytest.approx(pad.position_nm[0] / MM - 3, abs=3e-6)
+        assert float(y) == pytest.approx(-(pad.position_nm[1] / MM - 4), abs=3e-6)
+
+
+def test_a_part_without_a_package_origin_is_placed_by_its_pads(
+    api: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The position and a missing turn are those of an uncorrected line; a turn is added as a rule's is."""
+    component = api.fake.component(
+        "U1",
+        side="bottom",
+        orientation_deg=30.0,
+        pads=[api.fake.pad(position_nm=(2 * MM, 4 * MM))],
+    )
+    row = api.placements.jlc_cpl_row
+    with caplog.at_level(logging.INFO):
+        assert row(component, (5, 7), None, None, IDENTITY)[3:] == _row(
+            api, component, origin=(5, 7)
+        )
+        turned = row(component, (5, 7), 270, None, IDENTITY)[3:]
+        assert not caplog.records
+    assert turned == _row(api, component, _match(api, 270, (0, 0)), origin=(5, 7))
+
+
+def test_a_jlc_placement_kicad_could_not_hold_names_its_part(
+    api: SimpleNamespace,
+) -> None:
+    """The message leads to the footprint and says the rules had no part in it."""
+    component = api.fake.component("U1", position_nm=(2**31, 0))
+    with pytest.raises(ValueError, match=r"CPL for U1 \(JLC footprint check\)"):
+        api.placements.jlc_cpl_row(component, (0, 0), 0, (0.0, 0.0), IDENTITY)
+
+
 def test_applied_corrections_are_logged(
     api: SimpleNamespace, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -213,3 +273,17 @@ def test_placement_facts_ignore_the_boards_order_and_see_a_moved_pad(
     assert facts(first, copy) == facts(copy, first)
     moved = api.fake.component("U1", uuid="a", pads=[api.fake.pad(position_nm=(9, 0))])
     assert facts(first, copy) != facts(moved, copy)
+
+
+def test_placement_facts_hold_the_anchor_too(api: SimpleNamespace) -> None:
+    """A package origin is measured from the anchor, which can move under pads that stay."""
+    pads = [api.fake.pad(position_nm=(2 * MM, 4 * MM))]
+    one, other = (
+        api.placements.placement_facts(
+            api.fake.FakeBackend(
+                [api.fake.component("U1", position_nm=anchor, pads=pads)]
+            ).snapshot()
+        )
+        for anchor in ((0, 0), (MM, 0))
+    )
+    assert one != other

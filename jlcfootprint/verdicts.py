@@ -127,7 +127,7 @@ class StoredVerdict:
 
     @property
     def source(self) -> str:
-        """Return where the emitted rotation comes from: ``override``, ``derived`` or ``raw``."""
+        """Return where the emitted rotation comes from: ``override`` or ``derived``, or ``raw`` for none."""
         if self.override_rotation is not None:
             return "override"
         if self.rotation is not None and self.status in APPLIED_STATUSES:
@@ -138,7 +138,7 @@ class StoredVerdict:
     def emitted_rotation(self) -> Optional[int]:
         """Return the correction the CPL applies: the override, else a green or yellow rotation.
 
-        None leaves the part at its raw angle.
+        None leaves the part to the correction rules.
         """
         if self.override_rotation is not None:
             return self.override_rotation
@@ -150,22 +150,24 @@ class StoredVerdict:
     def origin(self) -> Optional[tuple[float, float]]:
         """Return the package origin the CPL may place this part at, or None.
 
-        Only a green or yellow verdict has one.  An override changes the rotation
-        only, so an overridden green or yellow part keeps its origin.
+        Only a green or yellow verdict has one.  It belongs to the derived rotation:
+        with an override that turns the part differently the pads would miss, so
+        such a part is placed by the middle of its pads.
         """
         if self.status not in APPLIED_STATUSES:
+            return None
+        if self.override_rotation not in (None, self.rotation):
             return None
         if self.origin_dx_mm is None or self.origin_dy_mm is None:
             return None
         return (self.origin_dx_mm, self.origin_dy_mm)
 
     @property
-    def display_text(self) -> str:
-        """Return the emitted rotation as text, or "raw" when the CPL keeps the raw angle.
+    def display_text(self) -> Optional[str]:
+        """Return the emitted rotation as text, None for none.
 
         A derived green rotation reads "180°", a yellow one "90° !" and an override
-        "270° set".  A part without a verdict reads "raw", which is what the CPL
-        emits for it.
+        "270° set".
         """
         if self.override_rotation is not None:
             return f"{self.override_rotation}° set"
@@ -175,7 +177,7 @@ class StoredVerdict:
                 if self.status == "yellow"
                 else f"{self.rotation}°"
             )
-        return "raw"
+        return None
 
 
 _COLUMNS = tuple(field.name for field in fields(StoredVerdict))

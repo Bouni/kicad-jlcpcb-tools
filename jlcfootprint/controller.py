@@ -68,7 +68,7 @@ class CheckedPart:
 
     @property
     def rotation(self) -> Optional[int]:
-        """Return the turn the CPL adds to the part's own angle, None to add none."""
+        """Return the turn the check gives the part, None to leave it to the rules."""
         return None if self.verdict is None else self.verdict.emitted_rotation
 
     @property
@@ -77,9 +77,9 @@ class CheckedPart:
         return None if self.verdict is None else self.verdict.origin
 
     @property
-    def text(self) -> str:
-        """Return what the CPL does with the part's angle, as the parts list shows it."""
-        return "raw" if self.verdict is None else self.verdict.display_text
+    def text(self) -> Optional[str]:
+        """Return the turn as the parts list shows it, None to leave it to the rules."""
+        return None if self.verdict is None else self.verdict.display_text
 
 
 @dataclass(frozen=True)

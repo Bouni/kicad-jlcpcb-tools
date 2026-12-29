@@ -1,6 +1,7 @@
 """Tests for the per-project verdict store: round trips, overrides, emitted rotation, display, origin."""
 
 from contextlib import closing
+from dataclasses import replace
 import sqlite3
 
 import pytest
@@ -143,7 +144,7 @@ def test_an_unchanged_verdict_leaves_the_row_alone(store):
     assert store.get("C1", "h") == renamed
 
 
-def test_a_part_without_a_verdict_goes_out_as_it_is_drawn():
+def test_a_part_without_a_verdict_has_no_turn():
     """A part waiting for its data has no turn and no origin, whatever else is set."""
     waiting = StoredVerdict("C1", "h", rotation=90, origin_dx_mm=1.0, origin_dy_mm=1.0)
     assert (waiting.status, waiting.source, waiting.emitted_rotation) == (
@@ -151,7 +152,7 @@ def test_a_part_without_a_verdict_goes_out_as_it_is_drawn():
         "raw",
         None,
     )
-    assert (waiting.display_text, waiting.origin) == ("raw", None)
+    assert (waiting.display_text, waiting.origin) == (None, None)
 
 
 @pytest.mark.parametrize(
@@ -159,8 +160,8 @@ def test_a_part_without_a_verdict_goes_out_as_it_is_drawn():
     [
         ("green", 180, None, "derived", 180, "180°"),
         ("yellow", 90, None, "derived", 90, "90° !"),
-        ("red", 90, None, "raw", None, "raw"),
-        ("unknown", None, None, "raw", None, "raw"),
+        ("red", 90, None, "raw", None, None),
+        ("unknown", None, None, "raw", None, None),
         ("red", None, 270, "override", 270, "270° set"),
         ("green", 0, 180, "override", 180, "180° set"),
     ],
@@ -168,7 +169,7 @@ def test_a_part_without_a_verdict_goes_out_as_it_is_drawn():
 def test_emitted_rotation_precedence_and_display(
     status, rotation, override, source, emitted, text
 ):
-    """Override first, then a green or yellow derived value, else the raw angle."""
+    """Override first, then a green or yellow derived value, else nothing."""
     stored = StoredVerdict(
         "C1", "h", status=status, rotation=rotation, override_rotation=override
     )
@@ -203,16 +204,17 @@ def test_saving_a_fitting_verdict_writes_the_origin_and_a_refusal_writes_null(st
     )
 
 
-def test_an_override_keeps_the_origin_because_it_only_changes_the_rotation(store):
-    """Setting and clearing an override leaves the two columns exactly as they were."""
+def test_an_override_that_turns_the_part_differently_has_no_origin(store):
+    """The origin belongs to the derived rotation; clearing the override brings it back."""
     saved = store.save("C1", "h", "F", "p", green())
 
     store.set_override("C1", "h", 270, "by hand")
     overridden = store.get("C1", "h")
     store.set_override("C1", "h", None)
 
-    assert overridden.origin == saved.origin
+    assert overridden.origin is None
     assert overridden.emitted_rotation == 270
+    assert replace(overridden, override_rotation=90).origin == saved.origin
     assert store.get("C1", "h").origin == saved.origin
 
 
