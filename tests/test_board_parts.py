@@ -142,6 +142,24 @@ def test_listed_references_start_with_a_word_character_or_hyphen(
     assert parts.board_parts.is_listed(reference) is listed
 
 
+@pytest.mark.parametrize(
+    "reference, flags, placed",
+    [
+        ("R1", {}, True),
+        ("R1", {"exclude_from_bom": True}, True),
+        ("R1", {"exclude_from_pos": True}, False),
+        ("R1", {"dnp": True}, False),
+        ("?", {}, False),
+    ],
+)
+def test_a_listed_part_is_placed_unless_its_flags_say_otherwise(
+    parts: SimpleNamespace, reference: str, flags: dict[str, bool], placed: bool
+) -> None:
+    """The BOM flag has no say in the CPL."""
+    component = parts.fake.component(reference, **flags)
+    assert parts.board_parts.is_placed(component) is placed
+
+
 def test_lookups_find_the_first_footprint_in_board_order(
     parts: SimpleNamespace,
 ) -> None:

@@ -22,6 +22,7 @@ from ..kicad_backend import (
 )
 from ..lcsc import Lcsc
 from .assignments import Assignments, Outcome, TypedPart
+from .footprints import Footprints
 from .notify import Notice, Notifier
 from .preferences import Preferences
 
@@ -61,6 +62,10 @@ class Catalog(Protocol):
         """
         ...
 
+    def data_folder(self) -> str:
+        """Return the folder that holds the library's databases."""
+        ...
+
     def part_preference(self, footprint: str, value: str) -> Optional[str]:  # noqa: UP045
         """Return the part remembered for a footprint and value, if any."""
         ...
@@ -98,6 +103,7 @@ class PluginSession:
         self._check = check
         self.assignments = Assignments(self)
         self.preferences = Preferences(self)
+        self.footprints = Footprints(self)
 
     @property
     def lock(self) -> BoardLock:

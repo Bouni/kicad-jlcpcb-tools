@@ -26,6 +26,15 @@ def is_listed(reference: str) -> bool:
     return _LISTED_REFERENCE.match(reference) is not None
 
 
+def is_placed(component: ComponentRecord) -> bool:
+    """Return whether the CPL places a footprint, as far as the board decides that."""
+    return (
+        is_listed(component.reference)
+        and not component.default.dnp
+        and not component.default.exclude_from_pos
+    )
+
+
 def find_component(
     snapshot: BoardSnapshot, reference: str
 ) -> Optional[ComponentRecord]:  # noqa: UP045

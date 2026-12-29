@@ -38,6 +38,7 @@ def stand_in_session(mainwindow: ModuleType, **parts: Any) -> SimpleNamespace:
     session = SimpleNamespace(
         check_board=lambda _guard=None: None,
         generating=False,
+        footprints=SimpleNamespace(wanted=False),
         backend=SimpleNamespace(
             info=lambda _guard=None: SimpleNamespace(file_name="board.kicad_pcb")
         ),

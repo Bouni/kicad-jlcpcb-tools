@@ -1,0 +1,245 @@
+"""Generate while JLC's footprints place the parts: the wait, the findings and the CPL."""
+
+from collections.abc import Iterator
+import csv
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from .app_footprints_support import app, checking
+from .jlcfootprint_fetch_support import led, sot23
+
+__all__ = ["app", "checking"]
+
+
+@pytest.fixture
+def generating(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[SimpleNamespace]:
+    """Open runs of Generate over a board with these parts."""
+    app = checking.app
+    module = app.load("app.generation")
+    monkeypatch.setattr(
+        module, "run_configured_hook", lambda **_: module.HookRunResult(succeeded=True)
+    )
+
+    def board(*parts: Any, **options: Any) -> Any:
+        session = checking.session(*parts, **options)
+        session.backend.board = app.fake.board_info(
+            str(checking.folder / "board.kicad_pcb")
+        )
+        session.library = None
+        session._read_board = session.read_board
+        session._held_board = session.held_board
+        checking.fabrication = app.load("fabrication").Fabrication(
+            session, session.backend
+        )
+        return session
+
+    checking.board = board
+    checking.open = lambda session, variants=None: session.open_generation(
+        checking.fabrication, variants, count_placeholders=lambda: 1, run_drc=list
+    )
+    checking.rule = app.load("correction_data").LcscCorrection
+    checking.pattern = app.load("correction_data").Correction
+    yield checking
+
+
+def _cpl(generating: SimpleNamespace) -> dict[str, str]:
+    """Return the written CPL's angle of each part."""
+    path = Path(generating.fabrication.get_artifact_paths()["cpl_csv"])
+    with path.open(newline="") as stream:
+        return {row["Designator"]: row["Rotation"] for row in csv.DictReader(stream)}
+
+
+def _finish(run: Any, *, generate_anyway: bool) -> None:
+    """Take a run from its findings to its end."""
+    run.run_pre_hook(generate_anyway=generate_anyway)
+    run.resume()
+    run.plot(None)
+    run.archive()
+    run.write_parts()
+    run.publish()
+    run.run_post_hook()
+    run.end()
+
+
+def test_a_run_waits_for_the_footprints_and_places_the_parts_by_them(
+    generating: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A rule for a part the check turned is compared in the log and changes nothing."""
+    session = generating.board(generating.part(sot23("Q1")))
+    run = generating.open(session)
+    assert run.uses_footprints
+    run.gather_footprints()
+    assert run.waiting_for_footprints().references == ("Q1",)
+    generating.answer()
+    assert run.waiting_for_footprints().references == ()
+
+    run.begin((generating.rule("C2132", 90, (0, 0)),))
+    with caplog.at_level("INFO"):
+        run.check()
+    assert run.check_drc() == []
+    assert (
+        "JLC footprint check: C2132 on SOT-23: turned 180° to match JLC's footprint "
+        "(your correction rules would have turned it 90°): Q1" in caplog.messages
+    )
+    _finish(run, generate_anyway=False)
+    assert _cpl(generating) == {"Q1": "180.0"}
+    assert session.notices.steps[:4] == [
+        "Checking JLC's footprints...",
+        "Checking JLC's footprints done",
+        "Preparing placement data...",
+        "Preparing placement data done",
+    ]
+
+
+def test_parts_still_under_way_are_left_to_the_rules_only_on_the_users_word(
+    generating: SimpleNamespace,
+) -> None:
+    """Skipping the wait makes each a serious issue, which is asked about in its turn."""
+    session = generating.board(generating.part(sot23("Q1")))
+    run = generating.open(session)
+    run.gather_footprints()
+    with pytest.raises(RuntimeError, match="footprints of Q1 have not arrived"):
+        run.begin(())
+    run.end()
+    assert not session.generating
+
+    run = generating.open(session)
+    run.gather_footprints()
+    rule = generating.pattern("SOT-23", 90, (0, 0))
+    run.begin((rule,), skip_footprints=True)
+    generating.answer()  # too late: the CPL is made from what was known
+    run.check()
+    (finding,) = run.check_drc()
+    assert (finding.severity.name, finding.title) == (
+        "ERROR",
+        "Q1: JLC's footprint has not arrived; your correction rule for its footprint "
+        "turned it 90°",
+    )
+    with pytest.raises(RuntimeError, match="Review the findings"):
+        run.run_pre_hook()
+    _finish(run, generate_anyway=True)
+    assert _cpl(generating) == {"Q1": "90.0"}
+
+
+def test_a_project_lost_during_the_wait_ends_the_run_with_a_reason(
+    generating: SimpleNamespace,
+) -> None:
+    """The view drops the store and ends the check when it can't trust the project's data."""
+    session = generating.board(generating.part(sot23("Q1")))
+    run = generating.open(session)
+    run.gather_footprints()
+    session.store = None
+    session.footprints.stop()
+    with pytest.raises(RuntimeError, match="check ended during generation"):
+        run.waiting_for_footprints()
+    with pytest.raises(RuntimeError, match="assignments became unavailable"):
+        run.begin((), skip_footprints=True)
+    run.end()
+    assert not session.generating
+
+
+def test_a_footprint_that_arrives_while_the_cpl_is_made_never_passes_unjudged(
+    generating: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is missing is read before the verdicts, so the run stops rather than goes on."""
+    session = generating.board(generating.part(sot23("Q1")))
+    run = generating.open(session)
+    run.gather_footprints()
+    check = session.footprints.check
+    read = check.checked
+
+    def checked(part: Any) -> Any:
+        """Read a part, and have its answer arrive right after."""
+        state = read(part)
+        generating.answer()
+        return state
+
+    monkeypatch.setattr(check, "checked", checked)
+    with pytest.raises(RuntimeError, match="footprints of Q1 have not arrived"):
+        run.begin(())
+    run.end()
+
+
+def test_a_part_added_during_the_wait_is_not_placed_unjudged(
+    generating: SimpleNamespace,
+) -> None:
+    """The board can change between the wait and the CPL, which judges its own read."""
+    session = generating.board(generating.part(sot23("Q1")))
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    session.backend.components += (generating.part(led("D1")),)
+    with pytest.raises(RuntimeError, match="footprints of D1 have not arrived"):
+        run.begin(())
+    run.end()
+
+
+def test_each_repeat_of_a_reference_is_judged_as_the_footprint_it_is(
+    generating: SimpleNamespace,
+) -> None:
+    """A panel repeats its references; each copy goes out turned."""
+    session = generating.board(
+        generating.part(sot23("Q1")),
+        generating.part(sot23("Q1"), uuid="copy", position_nm=(9_000_000, 0)),
+    )
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    run.begin(())
+    assert [row[5] for row in run._output.cpl_rows] == [180, 180]
+    run.check()
+    assert run.check_drc() == []
+    run.end()
+
+
+def test_the_rules_place_the_parts_while_the_setting_is_off(
+    generating: SimpleNamespace,
+) -> None:
+    """A run without the check asks nothing and reports nothing about it."""
+    session = generating.board(generating.part(sot23("Q1")), enabled=False)
+    run = generating.open(session)
+    assert not run.uses_footprints
+    run.begin((generating.rule("C2132", 90, (0, 0)),))
+    run.check()
+    assert run.check_drc() == []
+    assert [row[5] for row in run._output.cpl_rows] == [90]
+    run.end()
+    assert generating.checks == []
+
+
+def test_a_board_with_variants_keeps_the_rules_and_says_so(
+    generating: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setting has no effect there, which a user who turned it on should see."""
+    session = generating.board(generating.part(sot23("Q1")))
+    variants = SimpleNamespace(
+        begin_generation=lambda: (session.read_board(), "Default"),
+        validate_generation=lambda: None,
+        end_generation=lambda: None,
+    )
+    monkeypatch.setattr(
+        generating.fabrication,
+        "begin_generation",
+        lambda *_args: SimpleNamespace(bom_groups=(), cpl_rows=()),
+    )
+    monkeypatch.setattr(
+        generating.fabrication, "get_part_consistency_warnings", lambda: {}
+    )
+    monkeypatch.setattr(generating.fabrication, "fill_zone_regions", lambda: [])
+    monkeypatch.setattr(generating.fabrication, "abort_generation", lambda: None)
+    run = generating.open(session, variants)
+    assert not run.uses_footprints
+    run.begin(())
+    run.check()
+    (finding,) = run.check_drc()
+    assert finding.severity.name == "INFO"
+    assert finding.title == (
+        "Your correction rules place the parts, since this board has variants"
+    )
+    run.end()
+    assert generating.checks == []

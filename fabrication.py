@@ -16,7 +16,7 @@ import unicodedata
 from .board_parts import (
     ASSEMBLY_FACTS,
     is_in_bom,
-    is_listed,
+    is_placed,
     library_item_name,
     part_facts,
     require_matching_copies,
@@ -659,7 +659,7 @@ class Fabrication:
                     component.reference,
                 )
                 continue
-            if not is_listed(component.reference) or component.default.exclude_from_pos:
+            if not is_placed(component):
                 continue
             part = part_facts(component)
             if not add_without_lcsc and not part["lcsc"]:

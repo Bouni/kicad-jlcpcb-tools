@@ -152,7 +152,7 @@ def test_a_part_without_a_verdict_has_no_turn():
         "raw",
         None,
     )
-    assert (waiting.display_text, waiting.origin) == (None, None)
+    assert (waiting.display_text, waiting.origin) == ("pending", None)
 
 
 @pytest.mark.parametrize(
@@ -164,6 +164,7 @@ def test_a_part_without_a_verdict_has_no_turn():
         ("unknown", None, None, "raw", None, None),
         ("red", None, 270, "override", 270, "270° set"),
         ("green", 0, 180, "override", 180, "180° set"),
+        (PENDING, None, 90, "override", 90, "90° set"),
     ],
 )
 def test_emitted_rotation_precedence_and_display(

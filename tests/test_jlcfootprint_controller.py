@@ -45,7 +45,7 @@ def test_unknown_parts_are_asked_for_and_judged_as_their_data_arrives(session, c
         session.check.refresh([q1, d1, BARE])
     assert "asking EasyEDA about 2 part number(s), about 6 s" in caplog.text
     assert verdict(session, q1).status == PENDING
-    assert session.check.checked(q1).text is None
+    assert session.check.checked(q1).text == "pending"
     assert session.check.worker.run_pending() == 5
     assert session.client.lookups == [["C2132", "C2286"]]
     assert sorted(session.client.documents) == sorted(

@@ -14,6 +14,7 @@ from contextlib import closing
 from dataclasses import dataclass, fields, replace
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 import time
 from typing import Optional
@@ -167,7 +168,7 @@ class StoredVerdict:
         """Return the emitted rotation as text, None for none.
 
         A derived green rotation reads "180°", a yellow one "90° !" and an override
-        "270° set".
+        "270° set".  A part still waiting for its verdict reads "pending".
         """
         if self.override_rotation is not None:
             return f"{self.override_rotation}° set"
@@ -177,7 +178,7 @@ class StoredVerdict:
                 if self.status == "yellow"
                 else f"{self.rotation}°"
             )
-        return None
+        return PENDING if self.status == PENDING else None
 
 
 _COLUMNS = tuple(field.name for field in fields(StoredVerdict))
@@ -188,6 +189,7 @@ class VerdictStore:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = str(db_path)
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as con, con:
             con.executescript(SCHEMA)
 

@@ -180,21 +180,17 @@ class FakeClient:
         )
 
 
-def footprint_check(folder, client=None):
-    """Return a check over the cache and store in ``folder``, its client and what it reported.
+def recorded_client():
+    """Return a client that knows the parts of ``sot23``, ``led`` and ``sod323``."""
+    return FakeClient({lcsc: recorded(lcsc) for lcsc in ("C2132", "C2286", "C7502694")})
 
-    Nothing starts its thread: ``check.worker.run_pending()`` serves the queues on
-    the caller's, on a clock that only waiting advances.
-    """
-    client = client or FakeClient(
-        {lcsc: recorded(lcsc) for lcsc in ("C2132", "C2286", "C7502694")}
-    )
-    changes = []
-    clock = Clock()
-    check = FootprintCheck(
-        Cache(str(folder / "cache.db")),
-        VerdictStore(str(folder / "project.db")),
-        changes.append,
+
+def unthreaded(check_class, cache, verdicts, on_change, *, client, clock):
+    """Return a check on a fake clock whose ``start`` only sets ``started``."""
+    check = check_class(
+        cache,
+        verdicts,
+        on_change,
         client=client,
         buckets=Buckets.default(clock=clock, jitter=lambda: 0.0),
         now=clock,
@@ -202,4 +198,26 @@ def footprint_check(folder, client=None):
     check.worker.clock = clock
     check.worker.wait = clock.wait
     check.worker.lookup_added_at = clock()
+    check.started = False
+    check.worker.start = lambda: setattr(check, "started", True)
+    return check
+
+
+def footprint_check(folder, client=None):
+    """Return a check over the cache and store in ``folder``, its client and what it reported.
+
+    Nothing starts its thread: ``check.worker.run_pending()`` serves the queues on
+    the caller's, on a clock that only waiting advances.
+    """
+    client = client or recorded_client()
+    changes = []
+    clock = Clock()
+    check = unthreaded(
+        FootprintCheck,
+        Cache(str(folder / "cache.db")),
+        VerdictStore(str(folder / "project.db")),
+        changes.append,
+        client=client,
+        clock=clock,
+    )
     return SimpleNamespace(check=check, client=client, changes=changes, clock=clock)

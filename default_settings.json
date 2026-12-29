@@ -29,6 +29,7 @@
     "skip_stub_review": true
   },
   "jlcfootprint": {
+    "enabled": false,
     "exact_origin": false
   },
   "library": {

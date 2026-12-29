@@ -340,6 +340,17 @@ def jlc_placement_findings(
     return findings
 
 
+def variants_not_checked_finding() -> Finding:
+    """Report that the footprint check is on for a board it doesn't cover."""
+    return Finding(
+        Severity.INFO,
+        JLC_CHECK,
+        "Your correction rules place the parts, since this board has variants",
+        "The setting 'Use JLC footprint data for rotations' has no effect on a "
+        "board with variants.",
+    )
+
+
 def _few(references: Sequence[str]) -> str:
     """Name a few references, so that a title says what it is about before it is cut off."""
     if len(references) <= 4:

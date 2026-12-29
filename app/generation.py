@@ -7,6 +7,10 @@ checks found, and what to do when the pre-generate hook fails. The step that
 finds one returns it, and the step after it takes the user's choice as an
 argument, and refuses to go on without it.
 
+While JLC's footprints place the parts (``uses_footprints``), a third comes
+before these: ``gather_footprints`` asks for those not at hand, and the user
+can wait for them or have ``begin`` go on without.
+
 An error that stops a run is raised, for the view to show with the name of
 the step it stopped in, ``Steps.current``.
 """
@@ -24,11 +28,14 @@ from ..generate_hooks import HookRunResult, run_configured_hook
 from ..generation_review import (
     Finding,
     empty_zone_findings,
+    jlc_placement_findings,
     needs_review,
     passive_value_findings,
     placeholder_findings,
     value_mismatch_findings,
+    variants_not_checked_finding,
 )
+from ..jlcfootprint.report import grouped, summary_lines
 from ..lcsc import Lcsc
 
 if TYPE_CHECKING:
@@ -36,6 +43,8 @@ if TYPE_CHECKING:
     from ..correction_data import AnyCorrection
     from ..fabrication import Fabrication, OutputAssemblySnapshot
     from ..fabrication_archive import ArchiveEntry
+    from ..jlcfootprint.controller import CheckedPart, Waiting
+    from ..kicad_backend import BoardSnapshot
     from .notify import Notifier
     from .session import PluginSession
     from .variants import VariantSession
@@ -101,22 +110,44 @@ class Generation:
     ) -> None:
         self.steps = Steps(session.notifier)
         self.findings: list[Finding] = []
+        # Whether JLC's footprints place the parts, and the correction rules only the rest.
+        self.uses_footprints = variants is None and session.footprints.wanted
         self._session = session
         self._fabrication = fabrication
         self._variants = variants
         self._count_placeholders = count_placeholders
         self._run_drc = run_drc
         self._begun = False
+        self._skip_footprints = False
         self._output: OutputAssemblySnapshot
         self._pre_hook: HookRunResult
         self._placeholders: Optional[int] = None
         self._generation_count = 0
 
-    def begin(self, corrections: tuple[AnyCorrection, ...]) -> None:
+    def gather_footprints(self) -> None:
+        """Check the board's parts against JLC's footprints, asking for those not at hand.
+
+        ``waiting_for_footprints`` then says what has not arrived.
+        """
+        self.steps.run("Checking JLC's footprints", self._session.footprints.gather)
+
+    def waiting_for_footprints(self) -> Waiting:
+        """Return which of the parts to place still wait for JLC's footprint."""
+        return self._session.footprints.waiting()
+
+    def begin(
+        self,
+        corrections: tuple[AnyCorrection, ...],
+        *,
+        skip_footprints: bool = False,
+    ) -> None:
         """Capture what the BOM and CPL list, and refuse edits until ``end``.
 
-        Raise RuntimeError while another run is between the two.
+        ``skip_footprints`` is the user's choice about JLC's footprints that
+        have not arrived; without it they stop the run here. Raise RuntimeError
+        while another run is between the two.
         """
+        self._skip_footprints = skip_footprints
         self._output = self.steps.run(
             "Preparing placement data", self._capture, corrections
         )
@@ -133,7 +164,10 @@ class Generation:
     ) -> OutputAssemblySnapshot:
         if self._session.generating:
             raise RuntimeError("Generate is already running")
+        self._parts_store()  # the view can have dropped it during the wait
         self._session.generating = self._begun = True
+        if self.uses_footprints:
+            return self._fabrication.begin_ordinary_generation(corrections, self._judge)
         if self._variants is None:
             return self._fabrication.begin_ordinary_generation(corrections)
         snapshot, variant = self._variants.begin_generation()
@@ -141,10 +175,27 @@ class Generation:
             snapshot, variant, corrections, self._variants.validate_generation
         )
 
+    def _judge(self, board: BoardSnapshot) -> dict[str, CheckedPart]:
+        """Return the footprint check's verdicts on the board the CPL is made from."""
+        checked, waiting = self._session.footprints.judge(board)
+        if waiting.references and not self._skip_footprints:
+            raise RuntimeError(
+                f"JLC's footprints of {', '.join(waiting.references)} have not "
+                "arrived. Generate again to wait for them."
+            )
+        return checked
+
     # Checks
 
     def check(self) -> None:
         """Check the parts and the order-number placeholder, and fill the zones."""
+        if self.uses_footprints:
+            self.findings += self.steps.run(
+                "Reviewing the rotations from JLC's footprints",
+                self._placement_findings,
+            )
+        elif self._session.footprints.wanted:
+            self.findings.append(variants_not_checked_finding())
         self.findings += value_mismatch_findings(
             self.steps.run(
                 "Checking part consistency",
@@ -165,6 +216,13 @@ class Generation:
         self.findings += empty_zone_findings(
             fill_zones(self.steps, self._fabrication, self._session.settings)
         )
+
+    def _placement_findings(self) -> list[Finding]:
+        """Log how each part is placed, and return what the user should know of it."""
+        groups = grouped(self._output.jlc_placements)
+        for line in summary_lines(groups):
+            logger.info("JLC footprint check: %s", line)
+        return jlc_placement_findings(groups)
 
     def _catalog_facts(self, code: str) -> Optional[dict[str, Any]]:
         """Return the catalog's facts for a part, None while it can't be asked.
