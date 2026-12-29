@@ -29,7 +29,7 @@ more than one year reduces the database size by over 90%.
 #### Basic and Preferred Only
 
 This filters the Parts database to the ~1500 components that are either 'Basic'
-or 'Preferred'. Useful for high speed in very simple or price-concious builds.
+or 'Preferred'. Useful for high speed in very simple or price-conscious builds.
 
 #### Empty
 
