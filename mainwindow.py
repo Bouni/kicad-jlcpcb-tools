@@ -135,7 +135,6 @@ from .kicad_backend import (
     BoardSnapshot,
 )
 from .kicad_backend.swig import SwigBackend
-from .kicad_backend.swig.board_items import collection_items
 from .kicad_backend.swig.read import board_identity, footprints_by_key
 from .kicad_drc import DRCViolationCounter
 from .lcsc import Lcsc, LcscDict, extract_lcsc
@@ -3142,62 +3141,10 @@ class JLCPCBTools(wx.Frame):
         self._part_selector.Show()
         self._part_selector.Raise()
 
-    def count_order_number_placeholders(self):
-        """Count the JLC order/serial number placeholders."""
-        count = 0
-        for drawing in collection_items(self._legacy_board(), "GetDrawings"):
-            if drawing.IsOnLayer(kicad_pcbnew.F_SilkS) or drawing.IsOnLayer(
-                kicad_pcbnew.B_SilkS
-            ):
-                if isinstance(drawing, kicad_pcbnew.PCB_TEXT):
-                    if drawing.GetText().strip() == "JLCJLCJLCJLC":
-                        self.logger.info(
-                            "Found placeholder for order number at %.1f/%.1f.",
-                            kicad_pcbnew.ToMM(drawing.GetCenter().x),
-                            kicad_pcbnew.ToMM(drawing.GetCenter().y),
-                        )
-                        count += 1
-
-                if (
-                    isinstance(drawing, kicad_pcbnew.PCB_SHAPE)
-                    and drawing.GetShape() == kicad_pcbnew.S_RECT
-                    and (
-                        (hasattr(drawing, "IsFilled") and drawing.IsFilled())
-                        or (hasattr(drawing, "IsSolidFill") and drawing.IsSolidFill())
-                    )
-                ):
-                    corners = drawing.GetRectCorners()
-
-                    top_left_x = min([p.x for p in corners], default=0)
-                    top_left_y = min([p.y for p in corners], default=0)
-                    bottom_right_x = max([p.x for p in corners], default=0)
-                    bottom_right_y = max([p.y for p in corners], default=0)
-                    width = kicad_pcbnew.ToMM(bottom_right_x - top_left_x)
-                    height = kicad_pcbnew.ToMM(bottom_right_y - top_left_y)
-
-                    if (
-                        (width == 5 and height == 5)
-                        or (width == 8 and height == 8)
-                        or (width == 10 and height == 10)
-                    ):
-                        self.logger.info(
-                            "Found placeholder for 2D barcode (%dmm x %dmm) at %.1f/%.1f.",
-                            width,
-                            height,
-                            kicad_pcbnew.ToMM(drawing.GetCenter().x),
-                            kicad_pcbnew.ToMM(drawing.GetCenter().y),
-                        )
-                        count += 1
-
-                    if (width == 10 and height == 2) or (width == 2 and height == 10):
-                        self.logger.info(
-                            "Found placeholder for serial number at %.1f/%.1f.",
-                            kicad_pcbnew.ToMM(drawing.GetCenter().x),
-                            kicad_pcbnew.ToMM(drawing.GetCenter().y),
-                        )
-                        count += 1
-
-        return count
+    def count_order_number_placeholders(self) -> int:
+        """Count order and serial number placeholders on the checked board."""
+        self.session.check_board()
+        return self.backend.count_order_number_placeholders()
 
     def _continue_after_hook(self, hook: HookRunResult) -> bool:
         """Ask whether to generate although the pre-generate hook failed."""
