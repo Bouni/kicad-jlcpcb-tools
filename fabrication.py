@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
+from functools import partial
 import logging
 import os
 from pathlib import Path
@@ -49,6 +50,16 @@ if TYPE_CHECKING:
         BoardSnapshot,
         BoardView,
     )
+
+
+@dataclass
+class FabricationInputs:
+    """Supply the same settings, board reads and parts store as the editor."""
+
+    settings: dict[str, Any]
+    _read_board: Callable[[], "BoardSnapshot"]
+    _held_board: Callable[[], "BoardSnapshot"]
+    store: Any = None
 
 
 @dataclass(frozen=True)
@@ -137,18 +148,35 @@ def _single_line(text: Any) -> str:
 class Fabrication:
     """Contains all functionality to generate the JLCPCB production files."""
 
-    def __init__(self, parent: Any, backend: "BoardBackend") -> None:
+    _staging: Optional[Path] = None
+
+    def __init__(
+        self,
+        parent: Any,
+        backend: "BoardBackend",
+        *,
+        directory: Optional[Path] = None,
+        lookup: Optional[Callable[[str], dict[str, Any]]] = None,
+    ) -> None:
         self.parent = parent
+        self._staging = directory
+        self._lookup = lookup
         self.logger = logging.getLogger(__name__)
         self.backend = backend
         self.variant_name = ""
         self._generation: Optional[_Generation] = None  # noqa: UP045
         self._ordinary_generation: Optional[_OrdinaryGeneration] = None  # noqa: UP045
         self.path, self.filename = os.path.split(backend.info().file_name)
-        self.create_folders()
+        if directory is not None:
+            self.outputdir = str(directory)
+            self.gerberdir = str(directory / "gerber")
+            # Plotting clears this directory, so never adopt an existing one.
+            Path(self.gerberdir).mkdir(parents=True)
+        else:
+            self.create_folders()
 
     def create_folders(self) -> None:
-        """Create output folders if they not already exist."""
+        """Create the editor's output folders."""
         self.outputdir = os.path.join(self.path, "jlcpcb", "production_files")
         Path(self.outputdir).mkdir(parents=True, exist_ok=True)
         self.gerberdir = os.path.join(
@@ -173,7 +201,7 @@ class Fabrication:
         return tuple(sorted(tuple(part[key] for key in keys) for part in parts))
 
     def _read_parts(self) -> tuple["BoardSnapshot", list[dict[str, Any]]]:
-        """Read the board once, through the window, with its parts list's rows."""
+        """Read the board once and derive its parts list from the same snapshot."""
         board = self.parent._read_board()
         return board, self.parent.store.rows(board)
 
@@ -557,6 +585,8 @@ class Fabrication:
             self.validate_generation()
             return self.output_snapshot.cpl_rows
         if corrections is None:
+            if self._staging is not None:
+                raise ValueError("A saved-board export requires explicit corrections")
             snapshot = self.parent.library.read_correction_data()
             corrections = snapshot.corrections
             if corrections is None:
@@ -694,10 +724,9 @@ class Fabrication:
     ) -> dict[str, tuple[str, str]]:
         """Look up each LCSC number's manufacturer and MPN once in the parts catalog.
 
-        This is the one source of the BOM's Manufacturer and MPN cells. Lookups go
-        through the main window's catalog cache, which the part list has already
-        warmed for every assigned part. A number the catalog lacks, or a catalog
-        that is unavailable or failing, leaves blank cells: the columns document
+        Lookups use the window's warmed cache or the export's explicit catalog.
+        A number the catalog lacks, or a catalog that is unavailable or
+        failing, leaves blank cells. These optional columns document
         the parts, so they never block output. Each number is looked up in its
         canonical form, and its cells are keyed by every group's LCSC cell as
         written.
@@ -708,7 +737,13 @@ class Fabrication:
         )
         if not codes:
             return {}
-        if not self.parent.is_catalog_available():
+        if self._staging is not None:
+            lookup = self._lookup
+        elif self.parent.is_catalog_available():
+            lookup = partial(self.parent._catalog_get_part_details, strict=True)
+        else:
+            lookup = None
+        if lookup is None:
             self.logger.warning(
                 "Parts catalog is unavailable; BOM Manufacturer and MPN left blank"
             )
@@ -716,7 +751,7 @@ class Fabrication:
         found = {}
         for code in codes:
             try:
-                details = self.parent._catalog_get_part_details(code, strict=True)
+                details = lookup(code)
             except (sqlite3.Error, OSError) as error:
                 self.logger.warning(
                     "Parts catalog lookup failed at %s; it and later BOM "
