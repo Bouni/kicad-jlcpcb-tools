@@ -59,6 +59,11 @@ class Footprints:
         """Return whether the user turned the check on."""
         return bool(self.session.settings.get("jlcfootprint", {}).get("enabled", False))
 
+    @property
+    def running(self) -> bool:
+        """Return whether a check follows the board."""
+        return self.check is not None
+
     # The parts list
 
     def refresh(self, board: BoardSnapshot) -> bool:

@@ -48,6 +48,9 @@ def window() -> Iterator[Any]:
             GetChildren=lambda: [],
             Destroy=lambda: steps.append("destroy"),
             assembly_lookup=SimpleNamespace(close=lambda: steps.append("lookup")),
+            session=SimpleNamespace(
+                footprints=SimpleNamespace(stop=lambda: steps.append("footprints"))
+            ),
             _type_cell_tooltip=SimpleNamespace(stop=lambda: steps.append("tooltip")),
             _variant_controller=None,
             steps=steps,
@@ -73,7 +76,7 @@ def test_save_finishes_before_teardown_and_repeated_close_is_inert(window: Any) 
     window.quit_dialog(event)
     window.quit_dialog(CloseEvent())
     assert not event.vetoed
-    assert window.steps == ["save", "lookup", "tooltip", "destroy"]
+    assert window.steps == ["save", "lookup", "footprints", "tooltip", "destroy"]
     window.export_to_schematic.assert_called_once_with(interactive=True)
 
 
@@ -88,7 +91,7 @@ def test_canceled_save_preserves_live_window_and_can_retry(window: Any) -> None:
     second = CloseEvent()
     window.quit_dialog(second)
     assert not second.vetoed
-    assert window.steps == ["lookup", "tooltip", "destroy"]
+    assert window.steps == ["lookup", "footprints", "tooltip", "destroy"]
     assert window.export_to_schematic.call_count == 2
 
 
@@ -105,7 +108,7 @@ def test_nested_close_during_save_does_not_save_or_destroy_twice(window: Any) ->
     window.quit_dialog(CloseEvent())
     assert nested.vetoed
     window.export_to_schematic.assert_called_once()
-    assert window.steps == ["lookup", "tooltip", "destroy"]
+    assert window.steps == ["lookup", "footprints", "tooltip", "destroy"]
 
 
 def test_forced_close_uses_no_interactive_save_and_cannot_be_vetoed(
@@ -118,7 +121,7 @@ def test_forced_close_uses_no_interactive_save_and_cannot_be_vetoed(
     window.quit_dialog(event)
     assert not event.vetoed
     window.export_to_schematic.assert_called_once_with(interactive=False)
-    assert window.steps == ["lookup", "tooltip", "destroy"]
+    assert window.steps == ["lookup", "footprints", "tooltip", "destroy"]
 
 
 @pytest.mark.parametrize("unavailable", ["store", "storage"])
@@ -132,7 +135,7 @@ def test_uninitialized_windows_close_without_schematic_access(
         window._project_storage_unavailable = True
     window.quit_dialog(CloseEvent())
     window.export_to_schematic.assert_not_called()
-    assert window.steps == ["lookup", "tooltip", "destroy"]
+    assert window.steps == ["lookup", "footprints", "tooltip", "destroy"]
 
 
 @pytest.mark.parametrize("variants", [False, True])

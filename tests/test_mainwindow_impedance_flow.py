@@ -761,7 +761,10 @@ def _storage_window(runtime: Any, tmp_path: Path) -> SimpleNamespace:
     window = SimpleNamespace(
         _variant_mode=False,
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=runtime.BoardLock(),
+            check_board=MagicMock(),
+            backend=object(),
+            footprints=MagicMock(),
         ),
         project_path=str(tmp_path),
         fabrication=object(),
