@@ -256,18 +256,13 @@ def _function_note(pairing: FunctionPairing) -> str:
     return f"{note}: {differences}" if differences else note
 
 
-def _resolve_by_function(
+def _function_alignment(
     kicad_pads: list[Pad],
     jlc_pads: list[Pad],
     verdict: Verdict,
     symbol_pins: list[SymbolPin],
-) -> Optional[Verdict]:
-    """Align by pin function when the pad numbers failed; None when that fails too.
-
-    KiCad's ``TO-252-3_TabPin2`` numbers the tab 2 where JLC's DPAK drawing numbers
-    it 3: the numbers differ but the schematic's ``D`` and the symbol's ``D`` are the
-    same physical pin, so the part fits once the pads pair by function.
-    """
+) -> Optional[tuple[FunctionPairing, Placement, FitReport]]:
+    """Return the alignment by pin function, or None when nothing pairs or the pads miss."""
     pairing = pair_by_function(kicad_pads, jlc_pads, symbol_pins)
     if pairing is None:
         return None
@@ -283,8 +278,25 @@ def _resolve_by_function(
         verdict.pad_count_kicad,
         verdict.pad_count_jlc,
     )
-    if not fits(report):
+    return (pairing, placement, report) if fits(report) else None
+
+
+def _resolve_by_function(
+    kicad_pads: list[Pad],
+    jlc_pads: list[Pad],
+    verdict: Verdict,
+    symbol_pins: list[SymbolPin],
+) -> Optional[Verdict]:
+    """Align by pin function when the pad numbers failed; None when that fails too.
+
+    KiCad's ``TO-252-3_TabPin2`` numbers the tab 2 where JLC's DPAK drawing numbers
+    it 3: the numbers differ but the schematic's ``D`` and the symbol's ``D`` are the
+    same physical pin, so the part fits once the pads pair by function.
+    """
+    aligned = _function_alignment(kicad_pads, jlc_pads, verdict, symbol_pins)
+    if aligned is None:
         return None
+    pairing, placement, report = aligned
     verdict.take_placement(placement)
     verdict.take_fit(report)
     verdict.confidence = "medium"
@@ -304,7 +316,12 @@ def _resolve_multi_pin(
     verdict: Verdict,
     symbol_pins: list[SymbolPin],
 ) -> Verdict:
-    """Align by pad name, or by pin function when the names fail."""
+    """Align by pad name, or by pin function when the names fail.
+
+    A part that fits by its names can fit by its functions as well, turned another
+    way: JLC numbers some SK6812 LEDs from the opposite corner.  Nothing then says
+    which of the two is right, so the part is unknown.
+    """
     if min(verdict.pad_count_kicad, verdict.pad_count_jlc) < 2:
         return verdict.unresolved("unknown", "no_data", SINGLE_NUMBER_NOTE)
     kicad, jlc, jlc_rest = pair_by_name(kicad_pads, jlc_pads)
@@ -365,6 +382,12 @@ def _resolve_multi_pin(
         return verdict.unresolved(
             "red", report.fit, _mismatch_note(verdict, report.fit)
         )
+    by_function = _function_alignment(kicad_pads, jlc_pads, verdict, symbol_pins)
+    if (
+        by_function is not None
+        and by_function[1].rotation_deg != placement.rotation_deg
+    ):
+        return verdict.unresolved("unknown", "no_data", CONTRADICTED_NOTE)
     verdict.take_fit(report)
     return _finish_multi_pin(verdict, kicad, jlc, placement)
 
