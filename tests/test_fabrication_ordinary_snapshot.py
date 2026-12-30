@@ -457,6 +457,32 @@ def test_heatsinks_sharing_a_reference_need_the_same_mpn(
     exporter.end_ordinary_generation()
 
 
+@pytest.mark.parametrize("traded", ["position_nm", "orientation_deg"])
+def test_a_part_trading_places_with_artwork_stops_the_files(
+    runtime: SimpleNamespace, traded: str
+) -> None:
+    """Both share HS1, so the board has the same parts and the same places as before."""
+    exporter, (part, drawing) = runtime.exporter, runtime.footprints
+    _fit_heatsinks(runtime, {"LCSC": "C111"}, {})
+    if traded == "orientation_deg":
+        drawing.position_nm = part.position_nm
+        part.orientation_deg = 90.0
+    exporter.begin_ordinary_generation(runtime.corrections)
+    placements = exporter.prepare_cpl()
+
+    was = getattr(part, traded), getattr(drawing, traded)
+    assert was[0] != was[1]
+    setattr(drawing, traded, was[0])
+    setattr(part, traded, was[1])
+
+    with pytest.raises(RuntimeError, match="changed.*generation"):
+        exporter.write_cpl(placements)
+    assert not Path(exporter.get_cpl_csv_path()).exists()
+    with pytest.raises(RuntimeError, match="changed.*generation"):
+        exporter.generate_bom()
+    exporter.end_ordinary_generation()
+
+
 def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:
     """A panel repeats R1 on every board; each agreeing copy is placed where it is."""
     second = runtime.footprints[1]

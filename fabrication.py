@@ -38,7 +38,7 @@ from .fabrication_archive import (
 )
 from .kicad_backend import GerberJob, GerberLayer
 from .lcsc import is_lcsc_part, normalize_lcsc
-from .placements import cpl_row, placement_facts
+from .placements import component_placement, cpl_row, placement_facts
 from .repeated_references import is_left_out, place_text, require_matching_copies
 
 if TYPE_CHECKING:
@@ -165,12 +165,19 @@ class Fabrication:
         return operation.output if operation is not None else None
 
     @staticmethod
-    def _ordinary_mapping(
-        parts: Iterable[dict[str, Any]],
-    ) -> tuple[tuple[Any, ...], ...]:
-        """Compare assembly decisions without supplier cache or table sort state."""
-        keys = ("reference", *ASSEMBLY_FACTS)
-        return tuple(sorted(tuple(part[key] for key in keys) for part in parts))
+    def _ordinary_source(board: "BoardSnapshot") -> tuple[Any, ...]:
+        """Return what the BOM and CPL are made from, to tell two reads apart.
+
+        Each footprint's assembly facts stay with its own placement. A logo
+        can share a part's reference, and if the two trade places the board
+        still has the same parts and the same places.
+        """
+        footprints = []
+        for component in board.components:
+            part = part_facts(component)
+            facts = tuple(part[key] for key in ASSEMBLY_FACTS)
+            footprints.append((component_placement(component), facts))
+        return board.info.file_name, board.aux_origin_nm, sorted(footprints)
 
     def _read_parts(self) -> tuple["BoardSnapshot", list[dict[str, Any]]]:
         """Read the board once, through the window, with its parts list's rows."""
@@ -232,22 +239,17 @@ class Fabrication:
         board, parts = self._read_parts()
         require_matching_copies(parts)
         self._log_artwork(parts)
-        source = self._ordinary_mapping(parts)
-        facts = placement_facts(board)
+        source = self._ordinary_source(board)
 
         def validate_source() -> None:
-            """Reject changed board mappings or physical placement before output.
+            """Reject changed assembly data or physical placement before output.
 
-            The mapping leaves out what only the copy check compares, such as
+            The source leaves out what only the copy check compares, such as
             a footprint's library, so the fresh read is checked for copies too.
             """
             fresh, fresh_parts = self._read_parts()
             require_matching_copies(fresh_parts)
-            if (
-                fresh.info.file_name != board.info.file_name
-                or self._ordinary_mapping(fresh_parts) != source
-                or placement_facts(fresh) != facts
-            ):
+            if self._ordinary_source(fresh) != source:
                 raise RuntimeError(
                     "Board assembly data or placement changed during generation; generate again"
                 )
