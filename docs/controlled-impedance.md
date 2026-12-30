@@ -955,9 +955,10 @@ toolbar reads **Needs KiCad 10**, and Configure and Generate say why before
 any review opens.
 
 Variable-bearing tables that the native bindings expose only as opaque cells
-fail explicitly rather than silently rendering incorrect content or invoking
-geometry-changing setters. KiCad fills in the variables of other text itself.
-Dimensions are drawn in the units, and with the lines, they have in the editor.
+fail explicitly on a layer an image shows, rather than silently rendering
+incorrect content or invoking geometry-changing setters. KiCad fills in the
+variables of other text itself. Dimensions are drawn in the units, and with the
+lines, they have in the editor.
 Palette selection/background use saved PCB Editor preferences with native cached
 foreground colors; failed preference saves or external edits can make those
 sources diverge.

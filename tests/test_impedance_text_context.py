@@ -444,6 +444,28 @@ def test_opaque_native_tables_with_expansions_fail_closed(raw: str) -> None:
         resolve_text_context(Board((table,)), module())
 
 
+def test_text_that_cannot_be_read_counts_only_on_a_plotted_layer() -> None:
+    """A table or a new kind of text blocks no review from a layer no image shows."""
+    api = module()
+    table = Table((), '(table (cell "${VERSION}"))')
+    table.GetLayer = lambda: 40
+    label = NativeText("future", "${VERSION}", "PCB_FUTURE_TEXT")
+    label.style = ("Dwgs.User", 90, 1000)
+    alike = [NativeText("same id", text) for text in ("one", "two")]
+    for number, text in enumerate(alike):
+        text.style, text.this = label.style, native_pointer(987 + number, 0)
+    board = Board((table, label, *alike))
+    assert text_context_records(board, api) == text_context_records(Board(), api)
+
+    table.GetLayer = lambda: 37
+    with pytest.raises(TextContextError, match="table.*bindings"):
+        text_context_records(board, api)
+    table.GetLayer = lambda: 40
+    label.style = ("F.SilkS", 90, 1000)
+    with pytest.raises(TextContextError, match="unsupported.*PCB_FUTURE_TEXT"):
+        text_context_records(board, api)
+
+
 def test_opaque_literal_table_is_preserved_without_guessing_cell_api() -> None:
     """Keep ordinary literal table geometry without touching opaque cell pointers."""
     table = Table((), '(table (cell "Literal RF notes"))')

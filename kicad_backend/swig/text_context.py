@@ -130,8 +130,10 @@ def _literal_table(table: Any, pcbnew_module: Any, check: Check) -> None:
         ) from error
 
 
-def _text_items(board: Any, pcbnew_module: Any, check: Check) -> dict[str, Any]:
-    """List each text of the board, in footprints and tables too."""
+def _text_items(
+    board: Any, pcbnew_module: Any, unplotted_layers: Collection[str], check: Check
+) -> dict[str, Any]:
+    """List each text not on ``unplotted_layers``, in footprints and tables too."""
     result: dict[str, Any] = {}
 
     def visit(item: Any) -> None:
@@ -142,6 +144,8 @@ def _text_items(board: Any, pcbnew_module: Any, check: Check) -> dict[str, Any]:
             for getter in (item.GetFields, item.GraphicalItems):
                 for child in each(container_items(getter(), check), check):
                     visit(child)
+            return
+        if unplotted_layers and _lies_on(item, pcbnew_module, unplotted_layers, check):
             return
         if kind == "PCB_TABLE":
             if not isinstance(getattr(pcbnew_module, "PCB_TABLECELL", None), type):
@@ -223,13 +227,9 @@ def resolve_text_context(
     """
     try:
         result = []
-        items = _text_items(board, pcbnew_module, check)
+        items = _text_items(board, pcbnew_module, unplotted_layers, check)
         for identifier, item in each(sorted(items.items()), check):
             kind = _kind(item, check)
-            if unplotted_layers and _lies_on(
-                item, pcbnew_module, unplotted_layers, check
-            ):
-                continue
             if kind == "PCB_FIELD":
                 visible = check(_typed(item, "IsVisible", check).IsVisible())
                 if type(visible) is not bool:
