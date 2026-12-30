@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 import csv
+from dataclasses import replace
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
@@ -206,6 +207,35 @@ def test_a_footprint_that_arrives_after_a_skip_turns_every_copy_or_none(
         "number turned it 90°"
     )
     run.end()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_pads_that_change_after_the_check_stop_the_run(
+    generating: SimpleNamespace, enabled: bool
+) -> None:
+    """D1's pads trade K and A where they are; only the check turns a part by them."""
+    session = generating.board(generating.part(led("D1")), enabled=enabled)
+    run = generating.open(session)
+    if enabled:
+        run.gather_footprints()
+        generating.answer()
+    run.begin(())
+    run.check()
+    run.check_drc()
+    (part,) = session.backend.components
+    first, second = part.pads
+    traded = (
+        replace(first, pin_function=second.pin_function),
+        replace(second, pin_function=first.pin_function),
+    )
+    session.backend.components = (replace(part, pads=traded),)
+    if enabled:
+        with pytest.raises(RuntimeError, match="changed during generation"):
+            _finish(run, generate_anyway=True)
+        run.end()
+    else:
+        _finish(run, generate_anyway=True)
+        assert _cpl(generating) == {"D1": "0.0"}
 
 
 def test_a_part_added_during_the_wait_is_not_placed_unjudged(

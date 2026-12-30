@@ -40,7 +40,7 @@ from .fabrication_archive import (
 from .jlcfootprint.report import CplPlacement, Rule
 from .kicad_backend import GerberJob, GerberLayer
 from .lcsc import is_lcsc_part, normalize_lcsc
-from .placements import cpl_row, jlc_cpl_row, placement_facts
+from .placements import cpl_row, footprint_facts, jlc_cpl_row, placement_facts
 
 if TYPE_CHECKING:
     from .jlcfootprint.controller import CheckedPart
@@ -203,7 +203,12 @@ class Fabrication:
         board, parts = self._read_parts()
         require_matching_copies(parts)
         source = self._ordinary_mapping(parts)
-        facts = placement_facts(board)
+
+        def placed_by(read: "BoardSnapshot") -> tuple[Any, ...]:
+            """Return what the CPL is worked out from; only the check looks at the pads."""
+            return placement_facts(read), footprint_facts(read) if check else None
+
+        facts = placed_by(board)
 
         def validate_source() -> None:
             """Reject changed board mappings or physical placement before output.
@@ -216,7 +221,7 @@ class Fabrication:
             if (
                 fresh.info.file_name != board.info.file_name
                 or self._ordinary_mapping(fresh_parts) != source
-                or placement_facts(fresh) != facts
+                or placed_by(fresh) != facts
             ):
                 raise RuntimeError(
                     "Board assembly data or placement changed during generation; generate again"

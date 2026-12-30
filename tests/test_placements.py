@@ -275,6 +275,35 @@ def test_placement_facts_ignore_the_boards_order_and_see_a_moved_pad(
     assert facts(first, copy) != facts(moved, copy)
 
 
+@pytest.mark.parametrize(
+    ("changes", "same"),
+    [
+        ({}, True),
+        ({"uuid": "another"}, True),
+        ({"pads": {"pin_function": "K"}}, False),
+        ({"pads": {"size_nm": (2 * MM, MM)}}, False),
+        ({"pads": {"number": "2"}}, False),
+        ({"courtyard": (((0, 0), (MM, 0), (MM, MM)),)}, False),
+    ],
+)
+def test_footprint_facts_change_with_what_the_check_compares(
+    api: SimpleNamespace, changes: dict[str, Any], same: bool
+) -> None:
+    """They hold the pads and the courtyard of each part, in any order of the parts."""
+
+    def facts(**given: Any) -> Any:
+        pad = api.fake.pad(**given.pop("pads", {}))
+        parts = [
+            api.fake.component("U1", pads=[pad], **given),
+            api.fake.component("A1"),
+        ]
+        if given:
+            parts.reverse()
+        return api.placements.footprint_facts(api.fake.FakeBackend(parts).snapshot())
+
+    assert (facts(**changes) == facts()) is same
+
+
 def test_placement_facts_hold_the_anchor_too(api: SimpleNamespace) -> None:
     """A package origin is measured from the anchor, which can move under pads that stay."""
     pads = [api.fake.pad(position_nm=(2 * MM, 4 * MM))]
