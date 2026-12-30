@@ -121,6 +121,42 @@ def _started(project: SimpleNamespace) -> list[str]:
     return [text[: -len("...")] for text in project.steps if text.endswith("...")]
 
 
+@pytest.mark.parametrize("record", [True, False])
+def test_saved_board_stages_the_entire_bundle(
+    project: SimpleNamespace, tmp_path: Path, record: bool
+) -> None:
+    """Hooks see the final paths while the previous release remains untouched."""
+    output = tmp_path / "release"
+    output.mkdir()
+    session = project.session
+    project.fabrication = project.app.load("fabrication").Fabrication(
+        session,
+        session.backend,
+        directory=tmp_path / "private",
+        destination=output,
+        keep_plots=True,
+    )
+    files = _files(project)
+    files["bom_csv"].write_bytes(b"previous")
+    run = _checked(project)
+    try:
+        run.run_pre_hook()
+        run.resume()
+        run.plot(None)
+        run.archive()
+        run.write_parts()
+        assert files["bom_csv"].read_bytes() == b"previous"
+        assert not files["gerber_zip"].exists()
+        assert project.hooks[0][1]["JLCPCB_ARTIFACT_BOM_CSV"] == str(files["bom_csv"])
+        run.publish_staged(record_generation=record)
+        assert session.store.get_generation_count() == int(record)
+        assert all(path.is_file() for path in files.values())
+        assert b"R1" in files["bom_csv"].read_bytes()
+        assert list((output / "gerber").rglob("*.gbr"))
+    finally:
+        run.end()
+
+
 def _files(project: SimpleNamespace) -> dict[str, Path]:
     """Return where each file of the current output goes."""
     paths = project.fabrication.get_artifact_paths()

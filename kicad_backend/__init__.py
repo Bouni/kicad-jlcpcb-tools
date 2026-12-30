@@ -337,6 +337,10 @@ class BoardBackend(BoardOutput, Protocol):
         """
         ...
 
+    def count_order_number_placeholders(self) -> int:
+        """Count silkscreen order text, barcode squares and serial rectangles."""
+        ...
+
     def empty_zones(self) -> tuple[EmptyZone, ...]:
         """Return the open board's zones that have a copper layer without copper.
 

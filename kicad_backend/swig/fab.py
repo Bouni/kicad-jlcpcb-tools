@@ -10,8 +10,52 @@ from typing import Any
 
 from .. import BackendError
 from ..records import GerberJob
+from .board_items import collection_items, container_items
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _placeholder_kind(drawing: Any, pcbnew: Any) -> str:
+    """Recognize JLCPCB's text, barcode and serial number markings."""
+    if isinstance(drawing, pcbnew.PCB_TEXT):
+        return "order number" if drawing.GetText().strip() == "JLCJLCJLCJLC" else ""
+    if not isinstance(drawing, pcbnew.PCB_SHAPE) or drawing.GetShape() != pcbnew.S_RECT:
+        return ""
+    if not (
+        (hasattr(drawing, "IsFilled") and drawing.IsFilled())
+        or (hasattr(drawing, "IsSolidFill") and drawing.IsSolidFill())
+    ):
+        return ""
+    corners = container_items(drawing.GetRectCorners())
+    if not corners:
+        return ""
+    xs = [point.x for point in corners]
+    ys = [point.y for point in corners]
+    width = pcbnew.ToMM(max(xs) - min(xs))
+    height = pcbnew.ToMM(max(ys) - min(ys))
+    if width == height and width in (5, 8, 10):
+        return f"2D barcode ({width:g}mm x {height:g}mm)"
+    if (width, height) in ((10, 2), (2, 10)):
+        return "serial number"
+    return ""
+
+
+def count_placeholders(board: Any, pcbnew: Any) -> int:
+    """Count and locate order placeholders on the two silkscreen layers."""
+    count = 0
+    for drawing in collection_items(board, "GetDrawings"):
+        if not (drawing.IsOnLayer(pcbnew.F_SilkS) or drawing.IsOnLayer(pcbnew.B_SilkS)):
+            continue
+        if kind := _placeholder_kind(drawing, pcbnew):
+            centre = drawing.GetCenter()
+            _LOGGER.info(
+                "Found placeholder for %s at %.1f/%.1f.",
+                kind,
+                pcbnew.ToMM(centre.x),
+                pcbnew.ToMM(centre.y),
+            )
+            count += 1
+    return count
 
 
 def export_gerbers(board: Any, pcbnew: Any, directory: str, job: GerberJob) -> None:

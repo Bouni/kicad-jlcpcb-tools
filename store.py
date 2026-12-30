@@ -19,7 +19,7 @@ from .enrichment.cache import AssemblyMetadataCache
 from .kicad_backend.records import BoardSnapshot, ComponentRecord
 from .lcsc import normalize_lcsc
 from .natural_sort import natural_sort_collation
-from .variant.generation_counter import generation_count_transaction
+from .variant.generation_counter import generation_count_transaction, publication_guard
 
 
 class Store:
@@ -87,6 +87,16 @@ class Store:
             with contextlib.suppress(ValueError, TypeError):
                 return max(0, int(row[0]))
         return 0
+
+    def generation_publication_lock(self) -> contextlib.AbstractContextManager[None]:
+        """Serialize staged exports that update this project's counter."""
+        return publication_guard(self.dbfile)
+
+    def generation_counter_transaction(
+        self, expected_count: Optional[int] = None
+    ) -> contextlib.AbstractContextManager[int]:
+        """Keep the count tied to the same generation seen by the pre-hook."""
+        return generation_count_transaction(self.dbfile, expected_count)
 
     def increment_generation_count(self) -> int:
         """Persist only the existing directory-wide generation counter."""
