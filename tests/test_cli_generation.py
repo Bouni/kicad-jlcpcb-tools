@@ -52,8 +52,6 @@ def project(tmp_path: Path) -> Iterator[SimpleNamespace]:
             [fake.component("R1", value="10k", fields={"LCSC": "C123"})],
             info=fake.board_info(str(board)),
         )
-        native = SimpleNamespace(GetFileName=lambda: backend.info().file_name)
-        backend.pcbnew = SimpleNamespace(GetBoard=lambda: native)
 
         def generate(*options: str) -> int:
             """Parse the flags again, as a new invocation would."""

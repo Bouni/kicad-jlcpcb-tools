@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from kicad_backend.swig import SwigBackend
+from tests.impedance_backend_support import open_controls
 from tests.native_kicad_support import (
     loaded_board,
     native_bindings,
@@ -147,7 +148,7 @@ def _controls(api: SimpleNamespace, frame: Any, provider: Any, dbfile: Path) -> 
 
     frame.prepare_copper_zones = prepare_copper_zones
     toolbar = frame.CreateToolBar()
-    controls = api.integration.ImpedanceControls(frame, toolbar, SwigBackend(provider))
+    controls = open_controls(api.integration, frame, toolbar, SwigBackend(provider))
     controls.attach_store(SimpleNamespace(dbfile=dbfile))
     toolbar.Realize()
     assert controls.checkbox.IsEnabled()

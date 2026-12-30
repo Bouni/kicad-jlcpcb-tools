@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Optional
 
 import pytest
 
-from tests.impedance_backend_support import WindowBackend
+from tests.impedance_backend_support import WindowBackend, open_controls
 from tests.impedance_performance_fixtures import (
     CLASS_COUNT,
     NETS_PER_CLASS,
@@ -482,7 +482,8 @@ def test_configure_entry_and_save_cleanup_maximum_250ms(
         session=SimpleNamespace(check_board=lambda _guard=None: None),
         settings={},
     )
-    controls = integration.ImpedanceControls(
+    controls = open_controls(
+        integration,
         parent,
         SimpleNamespace(AddControl=lambda _control: None),
         WindowBackend(parent.pcbnew),

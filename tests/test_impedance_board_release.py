@@ -16,6 +16,7 @@ from kicad_backend.swig import SwigBackend
 from kicad_backend.swig.board_view import SwigBoardView
 from kicad_backend.swig.read import board_identity
 
+from .impedance_backend_support import open_controls
 from .test_impedance_controls import harness
 from .test_impedance_native_pairing import PairBoard
 from .test_impedance_pad_perimeters import NativePad, NativePolygon
@@ -458,6 +459,15 @@ def _backend(
     return SwigBackend(module), view, module
 
 
+def _reads_of_a_check(path: str) -> list[str]:
+    """Return what KiCad is asked to say which board is open."""
+    reads = _Reads()
+    backend, _view, _module = _backend(path, reads, False)
+    reads.start(0, lambda: None)
+    backend.info()
+    return reads.names
+
+
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("of_view", [False, True])
 @pytest.mark.parametrize("old", [False, True])
@@ -472,10 +482,9 @@ def test_controls_closed_inside_any_read_ask_nothing_more(
     def read_closing_at(stop: int) -> tuple[Optional[Exception], list[str]]:
         """Close inside one read; return the refusal and what KiCad was asked."""
         reads = _Reads()
-        backend, view, module = _backend(harness.board_path, reads, of_view, old)
-        harness.parent.pcbnew = module
-        controls = harness.integration.ImpedanceControls(
-            harness.parent, harness.toolbar, backend
+        backend, view, _module = _backend(harness.board_path, reads, of_view, old)
+        controls = open_controls(
+            harness.integration, harness.parent, harness.toolbar, backend
         )
         reads.start(stop, controls.close, fails)
         try:
@@ -510,12 +519,11 @@ def test_a_refusal_comes_before_what_the_check_of_the_window_finds(
         if released:
             raise getattr(harness.integration, reason)("No longer mine")
 
-    for stop in (1, 2):
+    for stop in range(1, len(_reads_of_a_check(harness.board_path)) + 1):
         reads, released = _Reads(), False
         backend, _view, module = _backend(harness.board_path, reads, False)
-        harness.parent.pcbnew = module
-        controls = harness.integration.ImpedanceControls(
-            harness.parent, harness.toolbar, backend
+        controls = open_controls(
+            harness.integration, harness.parent, harness.toolbar, backend
         )
         controls.check_board(guard)
         reads.start(stop, release, fails)
@@ -529,17 +537,17 @@ def test_controls_closed_while_they_check_their_board_go_no_further(
     harness: SimpleNamespace, ask: str, fails: bool
 ) -> None:
     """No caller's guard is needed for that, and nothing is written afterwards."""
-    for stop in (1, 2):
+    names = _reads_of_a_check(harness.board_path)
+    for stop in range(1, len(names) + 1):
         reads = _Reads()
-        backend, _view, module = _backend(harness.board_path, reads, False)
-        harness.parent.pcbnew = module
-        controls = harness.integration.ImpedanceControls(
-            harness.parent, harness.toolbar, backend
+        backend, _view, _module = _backend(harness.board_path, reads, False)
+        controls = open_controls(
+            harness.integration, harness.parent, harness.toolbar, backend
         )
         reads.start(stop, controls.close, fails)
         with pytest.raises(harness.integration.ValidationError, match="is closed"):
             getattr(controls, ask)()
-        assert reads.names == ["GetBoard", "board.GetFileName"][:stop]
+        assert reads.names == names[:stop]
 
 
 class _Refused(Exception):

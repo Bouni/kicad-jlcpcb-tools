@@ -13,7 +13,7 @@ import pytest
 from copper_zones import EmptyCopperZone
 from impedance.service import ExportArtifacts
 
-from .impedance_backend_support import WindowBackend
+from .impedance_backend_support import WindowBackend, open_controls
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import _make_window
 from .wx_harness import load_mainwindow, module, wx_stubs
@@ -657,8 +657,8 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         pcbnew=provider,
         _legacy_board=lambda: board,
     )
-    window._impedance = runtime.ImpedanceControls(
-        window, MagicMock(), window.session.backend
+    window._impedance = open_controls(
+        runtime, window, MagicMock(), window.session.backend
     )
     runtime.JLCPCBTools.init_store(window)
 

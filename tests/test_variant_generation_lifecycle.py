@@ -19,7 +19,7 @@ from copper_zones import EmptyCopperZone
 
 from .fabrication_test_support import modules as fabrication_modules
 from .generation_window_support import record_steps
-from .impedance_backend_support import WindowBackend, serve_snapshots
+from .impedance_backend_support import WindowBackend, open_controls, serve_snapshots
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
     _make_window,
@@ -601,7 +601,8 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     monkeypatch.setattr(
         integration, "read_theme_context", lambda _settings_dir: "current-theme"
     )
-    controls = generation.module.ImpedanceControls(
+    controls = open_controls(
+        generation.module,
         generation.window,
         SimpleNamespace(AddControl=lambda _control: None),
         WindowBackend(generation.window.pcbnew),

@@ -14,7 +14,7 @@ import pytest
 from kicad_backend import BoardChanged
 from kicad_backend.swig import SwigBackend, board_view
 
-from .impedance_backend_support import serve_snapshots
+from .impedance_backend_support import open_controls, serve_snapshots
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_mainwindow_impedance_flow import runtime
 from .test_schematic_autosave_close import CloseEvent, window
@@ -54,8 +54,8 @@ def reader_api(
 
     harness.parent.session.check_board = check_board
     serve_snapshots(monkeypatch, harness.integration, read)
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     return SimpleNamespace(
         controls=controls,
@@ -467,11 +467,14 @@ def _on_call(number: int, action: Callable[[], None]) -> Callable[[], None]:
     return called
 
 
-@pytest.mark.parametrize("identity_read", [1, 2])
+@pytest.mark.parametrize("identity_read", [1, 2, 3, 4])
 def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
     reader_api: SimpleNamespace, identity_read: int
 ) -> None:
-    """The backend identifies the open board, and stops when the controls close."""
+    """The backend identifies the open board, and stops when the controls close.
+
+    It does so twice before the copper is read and twice after.
+    """
     api = reader_api
     dead_reads: list[str] = []
     board = _FreeableBoard("", 101, api.native.board_path, dead_reads)
@@ -489,7 +492,7 @@ def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
 
     assert board.closed
     assert dead_reads == []
-    assert len(api.state.reads) == (0 if identity_read == 1 else 1)
+    assert len(api.state.reads) == (0 if identity_read <= 2 else 1)
 
 
 def _output_over_the_live_board(
@@ -598,8 +601,8 @@ def test_the_windows_board_check_stops_once_the_controls_close(
 
         native.pcbnew.GetBoard = get_board
         session = _through_the_window(api, runtime)
-        controls = native.integration.ImpedanceControls(
-            native.parent, native.toolbar, session.backend
+        controls = open_controls(
+            native.integration, native.parent, native.toolbar, session.backend
         )
         captures = native.integration.CaptureSession(controls, tmp_path)
         read: Callable[[], Any] = controls._live_snapshot
@@ -716,17 +719,13 @@ def test_prepared_source_keeps_the_failure_to_read_it(
     assert prepared.error is api.state.error and prepared.revision is None
 
 
-@pytest.mark.parametrize("refused", ["board", "variant"])
-def test_a_refused_board_or_variant_is_not_a_prepared_source(
-    reader_api: SimpleNamespace, refused: str
+def test_a_refused_board_is_not_a_prepared_source(
+    reader_api: SimpleNamespace,
 ) -> None:
     """Only a failure to read the copper leaves the settings open to a reset."""
     api = reader_api
-    if refused == "board":
-        api.state.guard_error = ValueError("board was replaced")
-    else:
-        _output(api, name=None)
-    with pytest.raises(ValueError, match="replaced|Select an available"):
+    api.state.guard_error = ValueError("board was replaced")
+    with pytest.raises(ValueError, match="replaced"):
         api.controls.prepared_source_revision()
 
 

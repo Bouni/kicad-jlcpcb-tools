@@ -1231,10 +1231,17 @@ def dialog_capture_session(
         host = wx.Frame(None, title="Native impedance dialog source", size=(640, 80))
         owner.callback(host.Destroy)
         owner.callback(setattr, provider, "board", None)
-        host.pcbnew = provider
-        host.session = SimpleNamespace(check_board=check_board)
+        host.output_variant = None
         toolbar = host.CreateToolBar()
-        controls = ImpedanceControls(host, toolbar, SwigBackend(provider))
+        controls = ImpedanceControls(
+            host,
+            toolbar,
+            SimpleNamespace(
+                backend=SwigBackend(provider), check_board=check_board, settings={}
+            ),
+            output_variant=lambda: host.output_variant,
+            prepare_copper_zones=lambda: True,
+        )
         owner.callback(controls.close)
         toolbar.Realize()
         captures = CaptureSession(controls, directory)

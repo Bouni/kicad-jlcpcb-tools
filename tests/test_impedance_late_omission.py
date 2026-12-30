@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import pytest
 
 from .fabrication_test_support import modules
+from .impedance_backend_support import open_controls
 from .test_impedance_controls import harness
 from .test_impedance_generation_recovery import _choices
 from .test_impedance_output_variant import _approve, _variant_controls
@@ -419,8 +420,8 @@ def test_late_omission_preserves_reports_for_the_next_generation(
     assert harness.database.record == generation.original_config
     generation.failure_stage = "none"
     if reopen:
-        controls = harness.integration.ImpedanceControls(
-            generation.window, harness.toolbar, harness.backend
+        controls = open_controls(
+            harness.integration, generation.window, harness.toolbar, harness.backend
         )
         controls.attach_store(harness.store)
         generation.window._impedance = controls

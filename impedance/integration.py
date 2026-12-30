@@ -52,9 +52,9 @@ else:  # impedance loaded on its own, as the tests and tools do
     from kicad_backend.guards import guarded
 
 if TYPE_CHECKING:
+    from ..app.session import PluginSession
     from ..fabrication import Fabrication
     from ..kicad_backend import BoardBackend, BoardInfo, BoardView, Capabilities
-    from ..kicad_backend.swig import SwigBackend
     from .board_snapshot import SnapshotSource
     from .spacing_review import SpacingReviewEntry
 
@@ -386,15 +386,10 @@ class CaptureSession:
         if self.revision is None:
             raise ValidationError("The capture source has not been verified.")
         snapshot, appearance, variant, _policy = self.revision
+        if not self.controls.board_path.strip():
+            return None
         try:
-            identity = getattr(self.controls, "board_path", None)
-            if identity is None:
-                board = self.controls.parent.pcbnew.GetBoard()
-                filename = getattr(board, "GetFileName", None)
-                identity = filename() if callable(filename) else None
-            if not isinstance(identity, str) or not identity.strip():
-                return None
-            board_identity = str(Path(identity).resolve())
+            board_identity = str(Path(self.controls.board_path).resolve())
         except (RuntimeError, OSError, ValueError):
             # Pixel reuse is optional. An unavailable stable filename must not
             # turn a previously supported native capture into a new failure.
@@ -855,20 +850,22 @@ class CaptureSession:
 class ImpedanceExport:
     """Read saved intent and verify the output board without constructing controls.
 
-    The native provider belongs to the backend for a saved PCB or to the window
-    for a live one. Fabrication owns the variant view through final verification.
+    ``session`` is the plugin's session for the board, whose check every read
+    goes through. ``output_variant`` returns the design variant fabrication
+    makes files for, None on a board without variants. Fabrication owns the
+    variant view through final verification.
     """
 
     def __init__(
-        self, backend: "BoardBackend", pcbnew: Any, variant: Optional[str]
+        self, session: "PluginSession", output_variant: Callable[[], Optional[str]]
     ) -> None:
-        self._pcbnew = pcbnew
-        self._variant = variant
+        self.session = session
+        self._selected_output_variant = output_variant
         self._reports_rendered = False
         self._report_view: Optional[BoardView] = None
-        self.backend = backend
-        self.board_path = str(pcbnew.GetBoard().GetFileName())
-        self._needs_kicad = _needs_newer_kicad(backend.capabilities)
+        self.backend: BoardBackend = session.backend
+        self.board_path = self.backend.info().file_name
+        self._needs_kicad = _needs_newer_kicad(self.backend.capabilities)
         self.database: Optional[ImpedanceDatabase] = None
         self.repository: Optional[ImpedanceRepository] = None
         self.config = Config()
@@ -883,10 +880,10 @@ class ImpedanceExport:
 
     @classmethod
     def for_project(
-        cls, backend: "SwigBackend", project_db: Path, variant: Optional[str]
+        cls, session: "PluginSession", project_db: Path, variant: Optional[str]
     ) -> "ImpedanceExport":
         """Use the saved board's project, even when output goes to another directory."""
-        export = cls(backend, backend.pcbnew, variant)
+        export = cls(session, lambda: variant)
         export.database = ImpedanceDatabase(project_db, initialize=False)
         return export
 
@@ -912,9 +909,7 @@ class ImpedanceExport:
         refuse_closed()
         with guarded(guard or refuse_closed) as check:
             try:
-                board = self._pcbnew.GetBoard()
-                check()
-                current = str(board.GetFileName())
+                current = self.backend.info(check).file_name
             except (RuntimeError, OSError, ValueError) as exc:
                 raise ValidationError(
                     f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
@@ -1048,12 +1043,7 @@ class ImpedanceExport:
         """Refuse an open board that is not the one these settings are for."""
         with guarded(guard) as check:
             self.check_board(check)
-            self._check_live_board(check)
-
-    def _check_live_board(self, guard: Callable[[], None]) -> None:
-        """Admit only the saved board already in use by fabrication."""
-        self.backend.lock.check()
-        self.backend.lock.admit(self._live_board_token(guard))
+            self.session.check_board(check)
 
     def _live_board_token(self, guard: Callable[[], None]) -> str:
         """Identify the open board, refusing a close or reentry while KiCad answers."""
@@ -1069,10 +1059,6 @@ class ImpedanceExport:
         self._forget_reports()
         self._live_source_reader.close()
         self._output_source_reader.close()
-
-    def _selected_output_variant(self) -> Optional[str]:
-        """Keep ordinary boards distinct from the explicit Default variant."""
-        return self._variant
 
     def _source_revision(self) -> tuple[BoardSnapshot, Optional[str]]:
         """Bind a read-only source revision to the independently selected output."""
@@ -1208,11 +1194,25 @@ class ImpedanceExport:
 
 
 class ImpedanceControls(ImpedanceExport):
-    """Own the toolbar state and transactional board configuration workflow."""
+    """Own the toolbar state and transactional board configuration workflow.
 
-    def __init__(self, parent: Any, toolbar: Any, backend: "BoardBackend") -> None:
+    ``parent`` is the window its dialogs open over. ``prepare_copper_zones``
+    fills the board's zones before a review, and returns False when the user
+    stops there.
+    """
+
+    def __init__(
+        self,
+        parent: Any,
+        toolbar: Any,
+        session: "PluginSession",
+        *,
+        output_variant: Callable[[], Optional[str]],
+        prepare_copper_zones: Callable[[], bool],
+    ) -> None:
+        super().__init__(session, output_variant)
         self.parent = parent
-        super().__init__(backend, parent.pcbnew, None)
+        self._prepare_copper_zones = prepare_copper_zones
         self._store: Any = None
         self.checkbox = wx.CheckBox(toolbar, label="Controlled impedance")
         self.configure_button = wx.Button(toolbar, label="Configure…")
@@ -1337,20 +1337,6 @@ class ImpedanceControls(ImpedanceExport):
         self.status.SetLabel(label)
         self.status.SetToolTip("")
 
-    def _check_live_board(self, guard: Callable[[], None]) -> None:
-        """Let the window refuse a board that is not the one it was opened for."""
-        self.parent.session.check_board(guard)
-
-    def _selected_output_variant(self) -> Optional[str]:
-        """Distinguish ordinary boards from an explicit Default variant output."""
-        controller = getattr(self.parent, "_variant_controller", None)
-        if controller is None:
-            return None
-        name = controller.session.output_variant
-        if not isinstance(name, str):
-            raise ValidationError("Select an available fabrication output variant.")
-        return name
-
     def _save(self, config: Config) -> None:
         """Commit checked intent without postcommit database or native UI calls."""
         revision = self._writable_repository().save(config, self.revision)
@@ -1435,7 +1421,7 @@ class ImpedanceControls(ImpedanceExport):
                 config = replace(config, enabled=requested_enabled)
             self.check_board()
             if prepared_source is None:
-                if not self.parent.prepare_copper_zones():
+                if not self._prepare_copper_zones():
                     self.checkbox.SetValue(self.config.enabled)
                     return False
             elif reset_left_off and isinstance(prepared_source.error, Unsupported):
@@ -1549,7 +1535,7 @@ class ImpedanceControls(ImpedanceExport):
                     load_width_results=load_width_results,
                     save_width_result=save_width_result,
                     skip_stub_review=lambda: bool(
-                        self.parent.settings.get("impedance", {}).get(
+                        self.session.settings.get("impedance", {}).get(
                             "skip_stub_review", True
                         )
                     ),

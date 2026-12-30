@@ -232,7 +232,7 @@ def generate_board(args: Namespace, settings: dict[str, Any]) -> None:
         impedance = stack.enter_context(
             closing(
                 ImpedanceExport.for_project(
-                    backend, db, args.variant if variants else None
+                    session, db, args.variant if variants else None
                 )
             )
         )

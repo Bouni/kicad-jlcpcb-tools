@@ -55,10 +55,11 @@ def test_saved_board_scopes_native_ownership(
                 plugin.open_board(path) as backend,
             ):
                 assert backend.info().file_name == str(path)
-                assert backend.pcbnew.GetBoard() is saved
+                assert backend._board() is saved
                 assert pcbnew.GetBoard() is editor
                 raise ValueError("export failed")
-            assert backend.pcbnew.GetBoard() is None
+            with pytest.raises(RuntimeError, match="no longer has an open board"):
+                backend.info()
     pcbnew.LoadBoard.assert_called_once_with(str(path.resolve()))
     wx.App.assert_called_once_with(False)
     wx.Log.SetActiveTarget.assert_called_once_with(wx.LogStderr.return_value)

@@ -494,7 +494,11 @@ class JLCPCBTools(wx.Frame):
 
         self.upper_toolbar.AddControl(self.layer_selection)
         self._impedance = ImpedanceControls(
-            self, self.upper_toolbar, self.session.backend
+            self,
+            self.upper_toolbar,
+            self.session,
+            output_variant=self._output_variant,
+            prepare_copper_zones=self.prepare_copper_zones,
         )
 
         self.upper_toolbar.AddStretchableSpace()
@@ -3205,6 +3209,11 @@ class JLCPCBTools(wx.Frame):
         choice = dialog.ShowModal()
         dialog.Destroy()
         return choice == wx.ID_YES
+
+    def _output_variant(self) -> Optional[str]:
+        """Return the variant Generate makes files for; None on a board without any."""
+        controller = self._variant_controller
+        return controller.session.output_variant if controller else None
 
     def prepare_copper_zones(self) -> bool:
         """Prepare copper and locate empty pours before reviewing board images.

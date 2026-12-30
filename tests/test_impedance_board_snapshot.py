@@ -12,6 +12,7 @@ import pytest
 
 from kicad_backend.records import CopperFacts, EmptyZone, VariantDefinition
 
+from .impedance_backend_support import open_controls
 from .test_impedance_controls import harness
 
 __all__ = ["harness"]
@@ -21,8 +22,8 @@ __all__ = ["harness"]
 def controls(harness: SimpleNamespace) -> Any:
     """Return the window's controls over a board with a variant besides Default."""
     harness.backend.variants = (VariantDefinition("Lite", "Lite"),)
-    return harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    return open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
 
 

@@ -98,11 +98,6 @@ class SwigBackend:
             str(pcbnew.GetMajorMinorVersion()), self._dialect.layer_plots
         )
 
-    @property
-    def pcbnew(self) -> Any:
-        """Supply an impedance export with the KiCad module this backend uses."""
-        return self._pcbnew
-
     def _board(self) -> Any:
         """Return the editor's board, or raise BoardChanged when it has none."""
         board = self._pcbnew.GetBoard()

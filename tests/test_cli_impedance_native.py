@@ -77,9 +77,7 @@ def _review_lite(
     board = pcbnew.LoadBoard(str(path))
     with dialog_capture_session(board, pcbnew, wx, scratch) as captures:
         controls = captures.controls
-        controls.parent._variant_controller = SimpleNamespace(
-            session=SimpleNamespace(output_variant="Lite")
-        )
+        controls.parent.output_variant = "Lite"
         controls.attach_store(SimpleNamespace(dbfile=path.parent / "jlcpcb/project.db"))
         dialog = ImpedanceDialog(
             None,

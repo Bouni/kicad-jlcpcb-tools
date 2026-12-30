@@ -158,9 +158,7 @@ def save_api(
         _source_revision=source_revision,
         snapshot_output=lambda _view: state.snapshot,
         backend=FakeBackend(),
-        parent=SimpleNamespace(
-            pcbnew=SimpleNamespace(GetBoard=lambda: object()),
-        ),
+        board_path="",
     )
     controls.backend.board_view = Owner
     captures = integration.CaptureSession(controls, tmp_path)

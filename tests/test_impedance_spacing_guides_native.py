@@ -231,7 +231,7 @@ def test_native_reported_spacing_guides_approval_save_reopen_and_export(
         database, database.resolve_board(board.GetFileName())
     )
     controls = SimpleNamespace(
-        parent=SimpleNamespace(pcbnew=provider),
+        board_path=board.GetFileName(),
         backend=SwigBackend(provider),
         _selected_output_variant=lambda: None,
         _snapshot=lambda: snapshot_board(board, provider),

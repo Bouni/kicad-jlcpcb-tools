@@ -32,8 +32,8 @@ def _session(harness: SimpleNamespace, directory: Path) -> tuple[Any, Any, Any]:
         return state.snapshot
 
     controls = SimpleNamespace(
-        parent=harness.parent,
         backend=harness.backend,
+        board_path=harness.board_path,
         _selected_output_variant=lambda: state.variant,
         _snapshot=snapshot,
     )
@@ -299,26 +299,13 @@ def test_renderer_cleanup_cannot_replace_the_original_cancellation(
         captures.close()
 
 
-@pytest.mark.parametrize("identity", [None, "", "unreadable"])
+@pytest.mark.parametrize("identity", ["", "not\0a path"])
 def test_missing_stable_board_identity_keeps_the_native_cold_path_working(
-    harness: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    identity: Any,
+    harness: SimpleNamespace, tmp_path: Path, identity: str
 ) -> None:
     """An optional cache must not fabricate a cwd identity or block capture."""
     captures, _state, section = _session(harness, tmp_path)
-    if identity is None:
-        board = object()
-    elif identity == "unreadable":
-
-        def failed_filename() -> str:
-            raise RuntimeError("native identity unavailable")
-
-        board = SimpleNamespace(GetFileName=failed_filename)
-    else:
-        board = SimpleNamespace(GetFileName=lambda: identity)
-    monkeypatch.setattr(harness.parent.pcbnew, "GetBoard", lambda: board)
+    captures.controls.board_path = identity
     captures.preview(section)
     assert captures.verify_captures(captures.snapshot(), (section,)).current
     assert not captures.owned_captures._images

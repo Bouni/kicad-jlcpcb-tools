@@ -227,8 +227,8 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
     frames: list[Any] = []
     real_controls = harness.integration.ImpedanceControls
 
-    def make_controls(parent: Any, toolbar: Any, backend: Any) -> Any:
-        value = real_controls(parent, toolbar, backend)
+    def make_controls(*args: Any, **options: Any) -> Any:
+        value = real_controls(*args, **options)
         controls.append(value)
         return value
 

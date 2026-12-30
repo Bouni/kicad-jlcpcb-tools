@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from kicad_backend.swig.detached import empty_board
-from tests.impedance_backend_support import WindowBackend
+from tests.impedance_backend_support import WindowBackend, open_controls
 from tests.impedance_native_metrics import (
     NativeMetrics,
     annotate_budget_evidence,
@@ -370,8 +370,8 @@ def test_native_control_open_and_save_budgets(
         frame.pcbnew = SimpleNamespace(
             GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path)),
         )
-        host_controls = integration_api.ImpedanceControls(
-            frame, frame.CreateToolBar(), WindowBackend(frame.pcbnew)
+        host_controls = open_controls(
+            integration_api, frame, frame.CreateToolBar(), WindowBackend(frame.pcbnew)
         )
         host_controls.attach_store(SimpleNamespace(dbfile=database.path))
         assert host_controls.configure_button.IsEnabled()
@@ -666,10 +666,10 @@ def test_native_kicad_configure_and_save_budgets(
                 shared_preview.WorkbookPreview, "__init__", count_preview
             )
             frame, host_ready = _ready_plugin_host(plugin.main, provider, wx, cleanup)
-            frame.prepare_copper_zones = metrics.timed(
-                "copper_preparation", frame.prepare_copper_zones
-            )
             controls = frame._impedance
+            controls._prepare_copper_zones = metrics.timed(
+                "copper_preparation", controls._prepare_copper_zones
+            )
             assert controls.repository is not None
             assert controls.repository.load() == repository.load()
             assert f"{package_name}.workbook_grid" not in sys.modules
@@ -908,7 +908,7 @@ def _run_first_use(output: Path) -> None:
                     (api.integration, "read_theme_context", "appearance"),
                     (api.repository.ImpedanceRepository, "load", "settings_load"),
                     (api.repository.ImpedanceRepository, "save", "settings_save"),
-                    (frame, "prepare_copper_zones", "copper_preparation"),
+                    (controls, "_prepare_copper_zones", "copper_preparation"),
                 ):
                     patch.setattr(
                         owner,

@@ -15,7 +15,7 @@ import pytest
 
 from kicad_backend.swig.context_records import read_context_records
 
-from .impedance_backend_support import serve_snapshots
+from .impedance_backend_support import open_controls, serve_snapshots
 from .test_impedance_controls import (
     PNG,
     MemoryDatabase,
@@ -93,8 +93,8 @@ def _variant_controls(
             self.closed = True
 
     harness.backend.board_view = Owner
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     harness.database = MemoryDatabase(_record(_configuration(harness, enabled=True)))
     harness.store = Store(Path(harness.board_path).parent / "jlcpcb" / "project.db")

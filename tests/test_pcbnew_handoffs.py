@@ -42,8 +42,6 @@ _PLAIN_TYPES = {
 _LIVE_ACCESSORS = ("GetBoard", "_legacy_board", "_legacy_footprints")
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
-    # Impedance slice 4: what impedance takes from the window.
-    "impedance/integration.py",
     # PR 5: DRC, saving, selection, schematic and project lookups.
     "kicad_drc.py",
     "mainwindow.py",

@@ -698,7 +698,7 @@ def test_hidden_field_edits_preserve_saved_approval_and_cached_captures(
     controls = SimpleNamespace(
         _selected_output_variant=lambda: None,
         _snapshot=lambda: metadata_snapshot(board),
-        parent=SimpleNamespace(pcbnew=SimpleNamespace(GetBoard=lambda: board)),
+        board_path="",
         backend=FakeBackend(),
     )
     captures = capture_harness.integration.CaptureSession(controls, tmp_path)

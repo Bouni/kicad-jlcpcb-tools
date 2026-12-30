@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 import pytest
 
-from .impedance_backend_support import serve_snapshots
+from .impedance_backend_support import WindowSession, open_controls, serve_snapshots
 from .test_impedance_controls import PNG, Store, _configuration, _snapshot, harness
 from .test_impedance_report_pipeline import _html_images, _media, _png
 
@@ -22,7 +22,7 @@ def project(
 ) -> SimpleNamespace:
     """Use real settings, review checks and writers with a mutable native board."""
     api = harness
-    api.backend.pcbnew = api.pcbnew
+    api.session = WindowSession(api.parent, api.backend)
     api.database_path = Path(api.board_path).parent / "jlcpcb" / "project.db"
     api.board.context = "prepared"
     api.pixels = PNG
@@ -78,7 +78,7 @@ def _save_review(api: SimpleNamespace, variant: Optional[str] = None) -> None:
     api.modal_action = approve
     api.modal_result = api.wx.ID_OK
     with closing(
-        api.integration.ImpedanceControls(api.parent, api.toolbar, api.backend)
+        open_controls(api.integration, api.parent, api.toolbar, api.backend)
     ) as controls:
         controls.attach_store(Store(api.database_path))
         assert controls.on_configure(None), api.errors
@@ -103,7 +103,7 @@ def test_relocated_review_generates_both_reports_without_ui_or_writes(
         output = plotted = api.backend.board_view(variant)
         fabrication.get_report_view = lambda: output
     with closing(
-        api.integration.ImpedanceExport.for_project(api.backend, db, variant)
+        api.integration.ImpedanceExport.for_project(api.session, db, variant)
     ) as export:
         plan = export.preflight(2)
         assert plan is not None
@@ -132,7 +132,7 @@ def test_export_rejects_different_output_variant_and_changed_pixels(
     _save_review(api, "Lite")
     open_export = api.integration.ImpedanceExport.for_project
     with (
-        closing(open_export(api.backend, api.database_path, "")) as export,
+        closing(open_export(api.session, api.database_path, "")) as export,
         pytest.raises(api.model.ValidationError, match="review"),
     ):
         export.preflight(2)
@@ -140,7 +140,7 @@ def test_export_rejects_different_output_variant_and_changed_pixels(
     fabrication = SimpleNamespace(
         get_report_view=lambda: api.backend.board_view("Lite")
     )
-    with closing(open_export(api.backend, api.database_path, "Lite")) as export:
+    with closing(open_export(api.session, api.database_path, "Lite")) as export:
         plan = export.preflight(2)
         with pytest.raises(api.model.ValidationError, match="image changed"):
             export.export_reports(plan, fabrication, 2, tmp_path)
@@ -153,7 +153,7 @@ def test_unused_settings_are_read_only_and_concurrent_enable_is_detected(
     """A board without an entry stays unregistered until the GUI saves one."""
     api = project
     open_export = api.integration.ImpedanceExport.for_project
-    with closing(open_export(api.backend, api.database_path, None)) as export:
+    with closing(open_export(api.session, api.database_path, None)) as export:
         assert export.preflight(None) is None
         export.verify_disabled()
         assert not api.database_path.parent.exists()
@@ -173,7 +173,7 @@ def test_preflight_refuses_an_unreadable_project_without_prompting(
     api.database_path.write_bytes(b"not a database")
     open_export = api.integration.ImpedanceExport.for_project
     with (
-        closing(open_export(api.backend, api.database_path, None)) as export,
+        closing(open_export(api.session, api.database_path, None)) as export,
         pytest.raises(api.integration.ImpedanceStorageError),
     ):
         export.preflight(2)
@@ -193,13 +193,13 @@ def test_enabled_draft_cannot_be_exported_or_ignored(project: SimpleNamespace) -
     open_export = api.integration.ImpedanceExport.for_project
     api.backend.set_kicad("9.0")
     with (
-        closing(open_export(api.backend, api.database_path, None)) as export,
+        closing(open_export(api.session, api.database_path, None)) as export,
         pytest.raises(api.integration.NeedsNewerKiCad),
     ):
         export.preflight(None)
     api.backend.set_kicad("10.0")
     with (
-        closing(open_export(api.backend, api.database_path, None)) as export,
+        closing(open_export(api.session, api.database_path, None)) as export,
         pytest.raises(api.model.ValidationError, match="review"),
     ):
         export.preflight(None)

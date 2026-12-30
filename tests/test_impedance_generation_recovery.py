@@ -13,7 +13,7 @@ import pytest
 
 from copper_zones import EmptyCopperZone
 
-from .impedance_backend_support import serve_snapshots
+from .impedance_backend_support import open_controls, serve_snapshots
 from .modal_test_support import review_pane
 from .test_impedance_controls import Store, _configuration, _controls, _record, harness
 from .test_impedance_output_variant import _approve, _variant_controls
@@ -566,8 +566,8 @@ def test_real_damaged_feature_schema_can_be_omitted_without_repair_or_disable(
     dialogs = _choices(harness, monkeypatch, [2, 0])
     runtime.JLCPCBTools.generate_fabrication_data(window)
     assert path.read_bytes() == before
-    reopened = harness.integration.ImpedanceControls(
-        window, harness.toolbar, harness.backend
+    reopened = open_controls(
+        harness.integration, window, harness.toolbar, harness.backend
     )
     reopened.attach_store(Store(path))
     window._impedance = reopened
