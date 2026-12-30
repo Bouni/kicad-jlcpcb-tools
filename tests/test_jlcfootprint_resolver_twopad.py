@@ -1,4 +1,4 @@
-"""Tests for the two-pad paths: alignment by terminal meaning, by number and by axis."""
+"""Tests for the two-pad paths: alignment by terminal meaning, pin function, number and axis."""
 
 import pytest
 
@@ -11,6 +11,8 @@ from jlcfootprint.polarity import (
     token_reference_side,
 )
 from jlcfootprint.resolver import (
+    CONTRADICTED_NOTE,
+    NO_END_NOTE,
     NO_VOTE_NOTE,
     NON_POLAR_TOKEN_NOTE,
     SINGLE_PAD_NOTE,
@@ -347,13 +349,133 @@ def test_a_two_pin_connector_is_turned_to_its_pin_1():
     assert verdict.origin == pytest.approx((1.25, 0.0), abs=1e-6)
 
 
-def test_pads_numbered_differently_align_by_axis():
-    """Nothing says which end is which, so the turn is the one under 180."""
-    kicad = [Pad("A", -1, 0, 0.8, 0.9), Pad("B", 1, 0, 0.8, 0.9)]
-    jlc = [Pad("1", 1, 0, 0.8, 0.9), Pad("2", -1, 0, 0.8, 0.9)]
-    verdict = resolve(kicad, "My:Part", "ok", "CONN-SMD_2P", jlc, [])
+# A connector JLC draws with pin 1 on the right, and its symbol's names.
+CONNECTOR_JLC = [Pad("1", 1, 0, 0.8, 0.9), Pad("2", -1, 0, 0.8, 0.9)]
+CONNECTOR_PINS = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+
+
+def connector(numbers, functions=("", ""), pins=CONNECTOR_PINS, package="CONN-SMD_2P"):
+    """Resolve a two-pin connector whose pads, left and right, have these numbers and functions."""
+    kicad = [
+        Pad(numbers[0], -1, 0, 0.8, 0.9, 0.0, functions[0]),
+        Pad(numbers[1], 1, 0, 0.8, 0.9, 0.0, functions[1]),
+    ]
+    return resolve(kicad, "My:Part", "ok", package, CONNECTOR_JLC, pins)
+
+
+@pytest.mark.parametrize(
+    ("functions", "pins"),
+    [
+        (("", ""), []),
+        (("VIN", "GND"), []),
+        (("", ""), CONNECTOR_PINS),
+        (("A_A", "B_B"), CONNECTOR_PINS),
+        (("GND", "GND"), CONNECTOR_PINS),
+        (("VIN", "NC"), CONNECTOR_PINS),
+    ],
+)
+def test_pads_numbered_differently_are_unknown_when_nothing_tells_the_ends_apart(
+    functions, pins
+):
+    """A keyed connector half a turn round is wrong, so its axis alone gives no rotation."""
+    verdict = connector("AB", functions, pins)
+    assert (verdict.status, verdict.fit, verdict.rotation, verdict.method) == (
+        "unknown",
+        "no_data",
+        None,
+        "none",
+    )
+    assert verdict.notes == [NO_END_NOTE]
+    assert verdict.origin is None
+
+
+@pytest.mark.parametrize(
+    "package",
+    ["SMF_L2.8-W1.8-LS3.7-BI", "X2SON-2_L1.0-W0.6-BI", "R0603", "C0603", "L0603"],
+)
+def test_a_part_that_goes_either_way_round_goes_by_its_axis_or_its_numbers(package):
+    """Nothing about a bidirectional part or a chip passive depends on what its pins are called."""
+    verdict = connector("AB", ("VIN", "GND"), package=package)
     assert (verdict.rotation, verdict.method, verdict.status) == (0, "axis", "green")
     assert verdict.non_polar
+    verdict = connector("12", ("GND", "VIN"), package=package)
+    assert (verdict.rotation, verdict.method, verdict.status) == (
+        180,
+        "number",
+        "green",
+    )
+
+
+@pytest.mark.parametrize(
+    ("functions", "rotation"), [(("VIN", "GND"), 180), (("GND_A", "VIN_B"), 0)]
+)
+def test_pads_numbered_differently_pair_by_pin_function(functions, rotation):
+    """Each of JLC's pins meets the pad of its own function, and a note says which."""
+    verdict = connector("AB", functions)
+    assert (verdict.rotation, verdict.method, verdict.status) == (
+        rotation,
+        "function",
+        "green",
+    )
+    assert (verdict.confidence, verdict.polarity_light) == ("medium", None)
+    assert verdict.non_polar
+    ends = "AB" if rotation else "BA"
+    assert verdict.notes == [
+        "pin numbers differ from JLC's part; paired by pin function: "
+        f"JLC pin 1 (VIN) is pad {ends[0]} on the footprint, "
+        f"JLC pin 2 (GND) is pad {ends[1]} on the footprint"
+    ]
+
+
+def test_function_paired_pads_that_are_tight_are_yellow():
+    """The fit's caveat shows on a part paired by function too."""
+    kicad = [
+        Pad("A", -0.51, 0, 0.54, 0.64, 0.0, "VIN"),
+        Pad("B", 0.51, 0, 0.54, 0.64, 0.0, "GND"),
+    ]
+    jlc = [Pad("1", 0.7875, 0, 0.875, 0.95), Pad("2", -0.7875, 0, 0.875, 0.95)]
+    verdict = resolve(kicad, "My:Part", "ok", "CONN-SMD_2P", jlc, CONNECTOR_PINS)
+    assert (verdict.method, verdict.rotation) == ("function", 180)
+    assert (verdict.status, verdict.fit) == ("yellow", "fits_tight")
+
+
+@pytest.mark.parametrize(
+    ("numbers", "functions"), [("AB", ("", "")), ("12", ("GND", "VIN"))]
+)
+def test_an_unclear_part_that_does_not_fit_is_red(numbers, functions):
+    """A wrong footprint is that before it is one whose ends can't be told apart."""
+    kicad = [
+        Pad(numbers[0], -3, 0, 0.8, 0.9, 0.0, functions[0]),
+        Pad(numbers[1], 3, 0, 0.8, 0.9, 0.0, functions[1]),
+    ]
+    verdict = resolve(
+        kicad, "My:Part", "ok", "CONN-SMD_2P", CONNECTOR_JLC, CONNECTOR_PINS
+    )
+    assert (verdict.status, verdict.fit, verdict.rotation) == ("red", "pitch", None)
+
+
+def test_pin_functions_are_held_against_equal_numbers():
+    """They agree and the numbers pair the pads, or they don't and neither is trusted."""
+    agrees = connector("12", ("VIN_1", "GND_2"))
+    assert (agrees.rotation, agrees.method, agrees.status) == (180, "number", "green")
+    assert (agrees.confidence, agrees.notes) == ("high", [])
+    against = connector("12", ("GND", "VIN"))
+    # The upright token leaves a part without a polarity to its pads.
+    upright = [Pad("1", 0, -1, 0.9, 0.8), Pad("2", 0, 1, 0.9, 0.8)]
+    board = [
+        Pad("1", 0, -1, 0.9, 0.8, 0.0, "GND"),
+        Pad("2", 0, 1, 0.9, 0.8, 0.0, "VIN"),
+    ]
+    token = resolve(
+        board, "My:Part", "ok", "IND-SMD_L2.0-W1.0-FD", upright, CONNECTOR_PINS
+    )
+    assert (token.status, token.notes[-1]) == ("unknown", CONTRADICTED_NOTE)
+    assert (against.rotation, against.method, against.status) == (
+        None,
+        "none",
+        "unknown",
+    )
+    assert against.notes == [CONTRADICTED_NOTE]
 
 
 def test_0402_pads_under_an_0603_part_are_tight():

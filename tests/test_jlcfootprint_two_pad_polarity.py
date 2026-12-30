@@ -29,7 +29,7 @@ from jlcfootprint.polarity import (
     part_kind,
     terminal_of,
 )
-from jlcfootprint.resolver import SHAPE_NOTE, YELLOW_NOTE, resolve
+from jlcfootprint.resolver import CONTRADICTED_NOTE, SHAPE_NOTE, YELLOW_NOTE, resolve
 from jlcfootprint.resolving import resolve_record
 
 from .jlcfootprint_support import recorded_document
@@ -485,6 +485,37 @@ def test_a_meaning_aligned_part_whose_own_pairing_misses_stays_red():
     )
     # The note says the polarity and the shapes disagree, not only that a pad misses.
     assert any("pad shapes fit the other way round" in note for note in verdict.notes)
+
+
+# Pads that fit both ways round, one way clearly better.
+TALL, WIDE = Pad("1", -2.0, 0.0, 1.0, 1.5), Pad("2", 2.0, 0.0, 1.5, 1.0)
+
+
+@pytest.mark.parametrize("numbers", ["12", "21", "AB", "BA"])
+@pytest.mark.parametrize(
+    ("drawn", "functions", "expected"),
+    [
+        ((TALL, WIDE), ("VIN", "GND"), ("green", 0, [SHAPE_NOTE])),
+        ((TALL, WIDE), ("GND", "VIN"), ("unknown", None, [CONTRADICTED_NOTE])),
+        ((TALL_LEFT, WIDE_RIGHT), ("VIN", "GND"), ("green", 0, [SHAPE_NOTE])),
+        (
+            (TALL_LEFT, WIDE_RIGHT),
+            ("GND", "VIN"),
+            ("yellow", 0, [SHAPE_NOTE, CONTRADICTED_NOTE]),
+        ),
+    ],
+)
+def test_pin_functions_are_held_against_the_pads_shapes(
+    numbers, drawn, functions, expected
+):
+    """With VIN at the other end there is no turn, unless the pads fit one way round only."""
+    kicad = [
+        pad._replace(number=number, pin_function=function)
+        for pad, number, function in zip(drawn, numbers, functions)
+    ]
+    pins = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+    verdict = resolve(kicad, "Custom:Part", "ok", "CONN-SMD_2P", list(drawn), pins)
+    assert (verdict.status, verdict.rotation, verdict.notes) == expected
 
 
 def test_a_meaning_aligned_part_whose_swapped_pairing_misses_stays_green():

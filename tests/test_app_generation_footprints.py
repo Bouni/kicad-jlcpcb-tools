@@ -10,8 +10,11 @@ from typing import Any
 
 import pytest
 
+from jlcfootprint.records import SymbolPin
+
 from .app_footprints_support import app, checking
-from .jlcfootprint_fetch_support import led, sot23
+from .jlcfootprint_fetch_support import led, sot23, two_pads
+from .jlcfootprint_support import recorded
 
 __all__ = ["app", "checking"]
 
@@ -267,6 +270,48 @@ def test_each_repeat_of_a_reference_is_judged_as_the_footprint_it_is(
     assert [row[5] for row in run._output.cpl_rows] == [180, 180]
     run.check()
     assert run.check_drc() == []
+    run.end()
+
+
+@pytest.mark.parametrize(
+    ("functions", "angle", "titles"),
+    [
+        (("VIN", "GND"), 180, []),
+        (("GND", "VIN"), 0, []),
+        (
+            ("Pin_1", "Pin_2"),
+            90,
+            [
+                "J1: the check could not tell its rotation; your correction rule for "
+                "the part number turned it 90°"
+            ],
+        ),
+    ],
+)
+def test_a_connector_numbered_in_its_own_way_goes_by_its_pin_functions(
+    generating: SimpleNamespace,
+    functions: tuple[str, str],
+    angle: int,
+    titles: list[str],
+) -> None:
+    """Its pads are A and B, and JLC's are 1 on the right and 2; without functions its rule turns it."""
+    record = replace(recorded("C2286"), package_name="CONN-SMD_2P")
+    record.symbol_pins = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+    record.symbol_shapes = record.footprint_shapes = []
+    generating.client.records["C2286"] = record
+    drawn = two_pads("J1", "C2286", "My:Conn_2P", 0.7875, (0.875, 0.95))
+    pads = tuple(
+        pad._replace(number=number, pin_function=function)
+        for pad, number, function in zip(drawn.pads, "AB", functions)
+    )
+    session = generating.board(generating.part(replace(drawn, pads=pads)))
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    run.begin((generating.rule("C2286", 90, (0, 0)),))
+    assert [row[5] for row in run._output.cpl_rows] == [angle]
+    run.check()
+    assert [finding.title for finding in run.check_drc()] == titles
     run.end()
 
 

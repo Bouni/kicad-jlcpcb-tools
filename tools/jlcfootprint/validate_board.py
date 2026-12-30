@@ -385,12 +385,13 @@ def compare(
         expected = expected_cpl_rotation(row["placed"], row["bottom"], verdict.rotation)
         # A part aligned by its axis, or a marked inductor whose token only places
         # JLC's cosmetic pin-1 dot, has no polarity to get wrong, so it is compared
-        # modulo 180 degrees.  A part aligned by pad shape or by number is non-polar
-        # too, but its pads say which way round it goes, so a half turn is a
-        # misplacement.
+        # modulo 180 degrees.  A part aligned by pin function, pad shape or number is
+        # non-polar too, but its pads say which way round it goes, so a half turn is
+        # a misplacement.
         modulus = (
             180
-            if verdict.non_polar and verdict.method not in ("shape", "number")
+            if verdict.non_polar
+            and verdict.method not in ("function", "shape", "number")
             else 360
         )
         apart = (expected - observed_angle) % modulus
