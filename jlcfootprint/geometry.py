@@ -53,6 +53,19 @@ def normal_number(number: str) -> str:
     return (number.lstrip("0") or "0") if number.isdigit() else number
 
 
+def normal_function(function: str, number: str) -> str:
+    """Return a KiCad pad's pin function with the number it ends in normalised like the pad's.
+
+    KiCad writes ``GND_01`` for GND on pad ``01``.  The pad is read as ``1``, and
+    ``fit.signal_name`` tells the signal by the pad's number, so it has to see
+    ``GND_1``.  ``number`` is the pad's as KiCad has it.
+    """
+    normal = normal_number(number)
+    if normal != number and function.endswith(f"_{number}"):
+        return function[: -len(number)] + normal
+    return function
+
+
 def named_pads(pads: list[Pad]) -> list[Pad]:
     """Return the pads that carry a name, the only pads that can be paired.
 

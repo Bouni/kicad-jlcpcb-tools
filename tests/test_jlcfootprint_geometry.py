@@ -14,6 +14,7 @@ from jlcfootprint.geometry import (
     mirror_y,
     named_pads,
     naming_rule_to_cpl,
+    normal_function,
     normalize_angle,
     pad_box_centre,
     pad_geom,
@@ -56,6 +57,26 @@ def test_easyeda_pads_to_mm_defaults_rotation_and_shape():
         [{"number": "2", "x": 0, "y": 0, "w": 1, "h": 1, "rotation": None}]
     )
     assert (pad.rotation, pad.shape) == (0.0, "")
+
+
+@pytest.mark.parametrize(
+    ("function", "number", "expected"),
+    [
+        ("GND_01", "01", "GND_1"),
+        ("GND_1", "1", "GND_1"),
+        ("D_002", "002", "D_2"),
+        ("GND", "01", "GND"),
+        ("GND_101", "01", "GND_101"),
+        ("GND_A01", "A01", "GND_A01"),
+        ("", "01", ""),
+        ("NAME_", "", "NAME_"),
+    ],
+)
+def test_a_functions_suffix_is_normalised_like_its_pads_number(
+    function, number, expected
+):
+    """Only the pad's own number at the end of a function changes, and only its leading zeros."""
+    assert normal_function(function, number) == expected
 
 
 def test_pad_hash_is_golden_and_order_independent():

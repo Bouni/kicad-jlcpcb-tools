@@ -280,6 +280,21 @@ def test_a_part_cannot_drift_from_its_key(backend):
     assert replace(part, pads=part.pads[:2]).footprint_hash != part.footprint_hash
 
 
+def test_a_zero_padded_pad_number_goes_from_its_function_too(backend):
+    """KiCad ends a function with the number as drawn: pad 01's GND_01 is pad 1's GND_1."""
+    fake = backend.fake
+    pads = [
+        fake.pad(number=number, pin_function=function)
+        for number, function in (("01", "GND_01"), ("2", "VIN_2"), ("A03", "NC_A03"))
+    ]
+    part = board_part(footprint(fake, "J1", pads))
+    assert [(pad.number, pad.pin_function) for pad in part.pads] == [
+        ("1", "GND_1"),
+        ("2", "VIN_2"),
+        ("A03", "NC_A03"),
+    ]
+
+
 def test_the_verdict_key_includes_the_pin_functions(backend):
     """Swapped K/A functions give different keys; no function gives the pad hash itself."""
     fake = backend.fake

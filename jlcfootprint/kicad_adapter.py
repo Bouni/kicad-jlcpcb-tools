@@ -17,7 +17,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional
 
 from .boardfile import lcsc_assignment
-from .geometry import Pad, mirror_box, mirror_y, normal_number, rotate
+from .geometry import Pad, mirror_box, mirror_y, normal_function, normal_number, rotate
 from .verdicts import verdict_key
 
 if TYPE_CHECKING:
@@ -100,7 +100,7 @@ def footprint_pads(component: ComponentRecord) -> list[Pad]:
                 width=width / NM_PER_MM,
                 height=height / NM_PER_MM,
                 rotation=(pad.orientation_deg - component.orientation_deg) % 360,
-                pin_function=pad.pin_function,
+                pin_function=normal_function(pad.pin_function, pad.number),
                 shape=pad.shape,
             )
         )

@@ -315,6 +315,37 @@ def test_a_connector_numbered_in_its_own_way_goes_by_its_pin_functions(
     run.end()
 
 
+@pytest.mark.parametrize("numbers", [("1", "2"), ("01", "02")])
+@pytest.mark.parametrize("suffixed", [True, False])
+def test_functions_against_the_numbers_leave_a_connector_to_its_rule(
+    generating: SimpleNamespace, numbers: tuple[str, str], suffixed: bool
+) -> None:
+    """KiCad's 01/GND_01 says what 1/GND_1 says: GND is on pad 1, where JLC has VIN."""
+    record = replace(recorded("C2286"), package_name="CONN-SMD_2P")
+    record.symbol_pins = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+    record.symbol_shapes = record.footprint_shapes = []
+    generating.client.records["C2286"] = record
+    drawn = two_pads("J1", "C2286", "My:Conn_2P", 0.7875, (0.875, 0.95))
+    pads = tuple(
+        pad._replace(
+            number=number, pin_function=f"{name}_{number}" if suffixed else name
+        )
+        for pad, number, name in zip(drawn.pads, numbers, ("GND", "VIN"))
+    )
+    session = generating.board(generating.part(replace(drawn, pads=pads)))
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    run.begin((generating.rule("C2286", 0, (0, 0)),))
+    assert [row[5] for row in run._output.cpl_rows] == [0]
+    run.check()
+    assert [finding.title for finding in run.check_drc()] == [
+        "J1: the check could not tell its rotation; your correction rule for the "
+        "part number left it as it is"
+    ]
+    run.end()
+
+
 def test_the_rules_place_the_parts_while_the_setting_is_off(
     generating: SimpleNamespace,
 ) -> None:
