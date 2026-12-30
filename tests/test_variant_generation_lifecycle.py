@@ -27,6 +27,7 @@ from .test_mainwindow_empty_zone_warning import (
 )
 from .test_mainwindow_impedance_flow import _reports, _reviewed_plan
 from .variant_data_support import _native_session
+from .variant_native_support import Footprint
 
 modules = fabrication_modules
 mainwindow_module = handler_module
@@ -722,3 +723,30 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     assert read_stages == expected_stages
     assert reads == [expected_read] * len(expected_stages)
     generation.assert_released()
+
+
+def test_a_variants_repeated_reference_stops_as_a_problem_with_the_board(
+    generation: Generation, modules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same list as other boards get, and the previous files stay (#986)."""
+    # The fixture loads the exporter and the window as two packages.
+    rule = importlib.import_module(
+        modules.fabrication.require_matching_copies.__module__
+    )
+    monkeypatch.setattr(generation.module, "ReferencesDiffer", rule.ReferencesDiffer)
+    board = generation.window.pcbnew.GetBoard()
+    board.parts.append(Footprint(board, "component-2", "R1"))
+
+    generation.run()
+
+    generation.wx.MessageBox.assert_called_once()
+    text, title, _style = generation.wx.MessageBox.call_args.args
+    assert title == "Footprints share a reference"
+    assert "R1 is on 2 footprints, which differ in LCSC number:" in text
+    generation.assert_previous_outputs()
+    assert generation.store.get_generation_count() == 1
+    assert generation.hooks == []
+    generation.assert_released()
+
+    del board.parts[-1]
+    _assert_successful_retry(generation)

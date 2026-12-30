@@ -138,6 +138,7 @@ class Store:
             "exclude_from_bom": bool(footprint.GetAttributes() & (1 << 3)),
             "exclude_from_pos": bool(footprint.GetAttributes() & (1 << 2)),
             "is_dnp": footprint.IsDNP(),
+            "side": "bottom" if footprint.IsFlipped() else "top",
         }
 
 
@@ -271,6 +272,21 @@ def test_populate_and_filtered_reopen_use_all_live_bom_demand(
         "R3",
         "R4",
     }
+
+
+def test_an_excluded_logo_hides_no_stock_concern_of_its_references_part(
+    workflow: types.SimpleNamespace,
+) -> None:
+    """A lookup by reference would find the logo first, and take its flags."""
+    logo = Footprint("", bom=True, pos=True)
+    live = {"R1": logo, "jack": Footprint()}
+    window = workflow.make_window([part("R1")], {"C1": 0}, live)
+    logo.pads = []
+    live["jack"].reference = "R1"
+    window.store.rows = lambda _snapshot: [part("R1", side="top")]
+    window.populate_footprint_list()
+    workflow.drain()
+    assert window.partlist_data_model.stock_concern_refs == {"R1"}
 
 
 def test_assignment_and_removal_update_old_and_new_siblings(

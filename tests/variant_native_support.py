@@ -237,6 +237,9 @@ def State(
         "y_mm": 0.0,
         "pad_count": 2,
         "has_tht": False,
+        "is_artwork": False,
+        "unread_number": "",
+        "mpn": "",
         "source_revision": "r1",
         "footprint_field": "Resistor_SMD:R_0603",
     }

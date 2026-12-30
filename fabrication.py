@@ -21,7 +21,6 @@ from .board_parts import (
     is_placed,
     library_item_name,
     part_facts,
-    require_matching_copies,
     require_single_references,
 )
 from .bom_csv import BomGroup, plan_bom
@@ -42,7 +41,14 @@ from .fabrication_archive import (
 from .jlcfootprint.report import CplPlacement, Rule
 from .kicad_backend import GerberJob, GerberLayer
 from .lcsc import is_lcsc_part, normalize_lcsc
-from .placements import cpl_row, footprint_facts, jlc_cpl_row, placement_facts
+from .placements import (
+    component_placement,
+    cpl_row,
+    footprint_facts,
+    jlc_cpl_row,
+    placement_facts,
+)
+from .repeated_references import is_left_out, place_text, require_matching_copies
 
 if TYPE_CHECKING:
     from .jlcfootprint.controller import CheckedPart
@@ -206,17 +212,68 @@ class Fabrication:
         return operation.output if operation is not None else None
 
     @staticmethod
-    def _ordinary_mapping(
-        parts: Iterable[dict[str, Any]],
-    ) -> tuple[tuple[Any, ...], ...]:
-        """Compare assembly decisions without supplier cache or table sort state."""
-        keys = ("reference", *ASSEMBLY_FACTS)
-        return tuple(sorted(tuple(part[key] for key in keys) for part in parts))
+    def _ordinary_source(board: "BoardSnapshot") -> tuple[Any, ...]:
+        """Return what the BOM and CPL are made from, to tell two reads apart.
+
+        Each footprint's assembly facts stay with its own placement. A logo
+        can share a part's reference, and if the two trade places the board
+        still has the same parts and the same places.
+        """
+        footprints = []
+        for component in board.components:
+            part = part_facts(component)
+            facts = tuple(part[key] for key in ASSEMBLY_FACTS)
+            footprints.append((component_placement(component), facts))
+        return board.info.file_name, board.aux_origin_nm, sorted(footprints)
 
     def _read_parts(self) -> tuple["BoardSnapshot", list[dict[str, Any]]]:
         """Read the board once and derive its parts list from the same snapshot."""
         board = self.parent._read_board()
         return board, self.parent.store.rows(board)
+
+    def _log_artwork(self, parts: Iterable[dict[str, Any]]) -> None:
+        """Log the drawings left out of files that their own flags include them in.
+
+        One with part number text could be a part, so it gets a warning.
+        """
+        # Dicts keep the order and name matching copies once.
+        drawings: dict[str, None] = {}
+        numbered: dict[str, None] = {}
+        for part in parts:
+            if not part["is_artwork"] or is_left_out(part):
+                continue
+            named = f"{part['reference']} ({part['footprint']}"
+            if text := part["unread_number"]:
+                numbered[f'{named}, "{text}")'] = None
+            else:
+                drawings[f"{named})"] = None
+        if drawings:
+            self.logger.info(
+                "Left out of the BOM and CPL, with no pads, LCSC number or MPN: %s",
+                ", ".join(drawings),
+            )
+        if numbered:
+            self.logger.warning(
+                "Left out of the BOM and CPL, with no pads and a part number that is "
+                "neither one LCSC number nor an MPN: %s. Give a footprint an LCSC "
+                "number or an MPN to include it.",
+                ", ".join(numbered),
+            )
+
+    def _warn_unnamed(self, parts: Iterable[dict[str, Any]]) -> None:
+        """Warn of parts with no reference, which neither file can name."""
+        unnamed = [
+            f"{part['footprint']}, {place_text(part)}"
+            for part in parts
+            if not (
+                part["reference"].strip() or part["is_artwork"] or is_left_out(part)
+            )
+        ]
+        if unnamed:
+            self.logger.warning(
+                "Left out of the BOM and CPL, with no reference: %s",
+                "; ".join(unnamed),
+            )
 
     def begin_ordinary_generation(
         self,
@@ -234,27 +291,26 @@ class Fabrication:
         self._check_corrections(corrections)
         board, parts = self._read_parts()
         require_matching_copies(parts)
-        source = self._ordinary_mapping(parts)
+        self._log_artwork(parts)
 
-        def placed_by(read: "BoardSnapshot") -> tuple[Any, ...]:
-            """Return what the CPL is worked out from; only the check looks at the pads."""
-            return placement_facts(read), footprint_facts(read) if check else None
+        def made_from(read: "BoardSnapshot") -> tuple[Any, ...]:
+            """Return what the files are made from; only the check looks at the pads."""
+            return (
+                self._ordinary_source(read),
+                footprint_facts(read) if check else None,
+            )
 
-        facts = placed_by(board)
+        source = made_from(board)
 
         def validate_source() -> None:
-            """Reject changed board mappings or physical placement before output.
+            """Reject changed assembly data or physical placement before output.
 
-            The mapping leaves out what only the copy check compares, such as
+            The source leaves out what only the copy check compares, such as
             a footprint's library, so the fresh read is checked for copies too.
             """
             fresh, fresh_parts = self._read_parts()
             require_matching_copies(fresh_parts)
-            if (
-                fresh.info.file_name != board.info.file_name
-                or self._ordinary_mapping(fresh_parts) != source
-                or placed_by(fresh) != facts
-            ):
+            if made_from(fresh) != source:
                 raise RuntimeError(
                     "Board assembly data or placement changed during generation; generate again"
                 )
@@ -383,27 +439,35 @@ class Fabrication:
         include_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
         )
-        groups: dict[tuple[str, str, str], list[str]] = {}
+        states = assembly_snapshot.for_variant(variant_name)
+        self._warn_unnamed(state.row() for state in states)
+        parts = sorted(
+            (state for state in states if state.reference.strip()),
+            key=lambda part: part.reference,
+        )
+        rows = [part.row() for part in parts]
+        require_matching_copies(rows)
+        self._log_artwork(rows)
+        # A dict of references keeps their order and names a panel's copies once.
+        groups: dict[tuple[str, str, str], dict[str, None]] = {}
         placements = []
-        references: set[str] = set()
-        for part in sorted(
-            assembly_snapshot.for_variant(variant_name), key=lambda part: part.reference
-        ):
-            if part.reference in references:
-                raise ValueError("Output variant has duplicate component references")
-            references.add(part.reference)
+        for part in parts:
             if part.component_id not in shared_corrections:
                 raise ValueError(
                     f"Default component is unavailable for shared corrections: {part.reference}"
                 )
-            if not part.pop or (not include_without_lcsc and not part.lcsc):
+            if (
+                part.is_artwork
+                or not part.pop
+                or (not include_without_lcsc and not part.lcsc)
+            ):
                 continue
             component = board.get(part.component_id)
             package = library_item_name(component.footprint_lib_id)
             if part.bom:
-                groups.setdefault((part.value, package, part.lcsc), []).append(
+                groups.setdefault((part.value, package, part.lcsc), {})[
                     part.reference
-                )
+                ] = None
             if part.pos:
                 placements.append(
                     cpl_row(
@@ -720,7 +784,7 @@ class Fabrication:
             if not is_placed(component):
                 continue
             part = part_facts(component)
-            if not add_without_lcsc and not part["lcsc"]:
+            if part["is_artwork"] or (not add_without_lcsc and not part["lcsc"]):
                 continue
             identity = part["reference"], part["value"], part["footprint"]
             yield component, identity, part["lcsc"]

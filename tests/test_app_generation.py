@@ -427,7 +427,8 @@ def test_a_run_whose_parts_cannot_be_captured_names_the_step(
 ) -> None:
     """Two footprints called R1 that disagree leave no one row to order."""
     first = project.backend.components[0]
-    second = project.app.fake.component("R1", uuid="second", value="22k")
+    fake = project.app.fake
+    second = fake.component("R1", uuid="second", value="22k", pads=[fake.pad()])
     project.backend.components = (first, second)
     run = _open(project)
     with pytest.raises(ValueError, match="R1"):

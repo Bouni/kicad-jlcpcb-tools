@@ -8,17 +8,12 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Optional
 
-from .board_parts import (
-    find_component,
-    is_in_bom,
-    is_listed,
-    part_facts,
-    require_matching_copies,
-)
+from .board_parts import find_component, is_in_bom, is_listed, part_facts
 from .enrichment.cache import AssemblyMetadataCache
 from .kicad_backend.records import BoardSnapshot, ComponentRecord
 from .lcsc import normalize_lcsc
 from .natural_sort import natural_sort_collation
+from .repeated_references import require_matching_copies
 from .variant.generation_counter import generation_count_transaction, publication_guard
 
 
@@ -123,14 +118,20 @@ class Store:
         }
 
     def rows(self, snapshot: BoardSnapshot) -> list[dict[str, Any]]:
-        """Return the listed parts of one board read, ordered by reference."""
+        """Return the listed parts of one board read, ordered by reference.
+
+        Artwork comes before a part that shares its reference, because the
+        window and the estimate keep a reference's last row.
+        """
         rows = [
             self._part_row(component)
             for component in snapshot.components
             if is_listed(component.reference)
         ]
         natural_key = cmp_to_key(natural_sort_collation)
-        return sorted(rows, key=lambda row: natural_key(row["reference"]))
+        return sorted(
+            rows, key=lambda row: (natural_key(row["reference"]), not row["is_artwork"])
+        )
 
     def read_all(self) -> list[dict[str, Any]]:
         """Read the board again: assignments, population and pad facts by reference."""

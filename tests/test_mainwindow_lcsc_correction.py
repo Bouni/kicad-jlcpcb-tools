@@ -97,6 +97,8 @@ def _window_with_part(runtime: SimpleNamespace, lcsc: str) -> tuple[Any, Footpri
             "lcsc": footprint.field.GetText(),
             "exclude_from_bom": 0,
             "exclude_from_pos": 0,
+            "is_dnp": False,
+            "side": "top",
         }
 
     window.store.get_part = get_part

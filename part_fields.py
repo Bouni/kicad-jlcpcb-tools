@@ -35,3 +35,13 @@ def is_part_number_field(name: str) -> bool:
     own number rather than a catalog one, so it is not an MPN field.
     """
     return re.sub(r"[^a-z0-9]", "", name.casefold()) in _PART_NUMBER_KEYS
+
+
+def mentions_part_number(name: str) -> bool:
+    """Whether a field's name mentions a part number, whoever's number it is.
+
+    ``Mouser Part Number``, ``Mfr. Part #``, ``Digi-Key PN`` and ``MPN 1``
+    all do. It is a guess, good enough to warn by and not to order by.
+    """
+    words = re.sub(r"[^a-z0-9#]+", " ", name.casefold())
+    return bool(re.search(r"\bmpn|\bp ?n\b|part ?(#|n(o|r|um|umber)?\b)", words))

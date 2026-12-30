@@ -30,6 +30,8 @@ def test_part_facts_read_the_default_state(parts: SimpleNamespace) -> None:
         fields={"LCSC": " c7950 ", "JLCPCB Part #": "C7950"},
         exclude_from_pos=True,
         dnp=True,
+        side="bottom",
+        position_nm=(1_000_000, -2_000_000),
         pads=[
             fake.pad("pth"),
             fake.pad("smd"),
@@ -51,6 +53,11 @@ def test_part_facts_read_the_default_state(parts: SimpleNamespace) -> None:
         "is_dnp": True,
         "pad_count": 2,
         "has_tht": True,
+        "is_artwork": False,
+        "unread_number": "",
+        "mpn": "",
+        "side": "bottom",
+        "position_nm": (1_000_000, -2_000_000),
         "assembly_flags": json.dumps(
             {"exclude_from_bom": False, "exclude_from_pos": True, "is_dnp": True},
             sort_keys=True,
@@ -171,9 +178,9 @@ def test_lookups_find_the_first_footprint_in_board_order(
     fake = parts.fake
     snapshot = fake.FakeBackend(
         [
-            fake.component("R1", uuid="b", side="bottom"),
-            fake.component("R1", uuid="a"),
-            fake.component("C1", uuid="c"),
+            fake.component("R1", uuid="b", side="bottom", pads=[fake.pad()]),
+            fake.component("R1", uuid="a", pads=[fake.pad()]),
+            fake.component("C1", uuid="c", pads=[fake.pad()]),
         ]
     ).snapshot()
 
@@ -182,6 +189,65 @@ def test_lookups_find_the_first_footprint_in_board_order(
     assert parts.board_parts.placement_sides(snapshot, ["R1", "C1", "R9"]) == {
         "R1": {"bottom", "top"},
         "C1": {"top"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, True),
+        ({"LCSC": ""}, True),
+        ({"LCSC": "C5"}, False),
+        ({"LCSC": "C5", "JLC": "C6"}, False),
+        ({"LCSC": "TBD"}, True),
+        ({"LCSC": " "}, True),
+        ({"MPN": "HS-S01"}, False),
+        ({"LCSC": "", "Manufacturer Part Number": "HS-S01"}, False),
+        ({"MPN": " "}, True),
+        ({"Manufacturer": "Stonecold", "PART NUMBER": "0042"}, True),
+    ],
+)
+def test_a_footprint_without_pads_is_a_part_once_it_has_a_part_number(
+    parts: SimpleNamespace, fields: dict[str, str], expected: bool
+) -> None:
+    """A heatsink has no pads either, so an LCSC number or an MPN tells it from a logo."""
+    record = parts.fake.component("HS1", value="HS-S01", fields=fields)
+    assert parts.board_parts.part_facts(record)["is_artwork"] is expected
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({}, ""),
+        ({"LCSC": " ", "Manufacturer": "Acme", "PART NUMBER": ""}, ""),
+        ({"LCSC": "C123, C456"}, "C123, C456"),
+        ({"PART NUMBER": " BAT-1 "}, "BAT-1"),
+        ({"LCSC": "TBD", "P/N": "BAT-1"}, "TBD, BAT-1"),
+        ({"JLC Part No": "TBD", "Mouser Part Number": "534-1"}, "TBD, 534-1"),
+    ],
+)
+def test_part_number_text_that_names_no_part_is_kept_for_the_log(
+    parts: SimpleNamespace, fields: dict[str, str], expected: str
+) -> None:
+    """Somebody typed it for a part, so leaving the footprint out needs a warning."""
+    record = parts.fake.component("BT1", value="Battery", fields=fields)
+    assert parts.board_parts.part_facts(record)["unread_number"] == expected
+
+
+def test_a_logo_puts_no_part_on_its_side(parts: SimpleNamespace) -> None:
+    """A bottom logo sharing a top jack's reference must not price a second side."""
+    fake = parts.fake
+    logo = {"fields": {}, "pads": (), "side": "bottom"}
+    snapshot = fake.FakeBackend(
+        [
+            fake.component("REF**", uuid="a", **logo),
+            fake.component("REF**", uuid="b", pads=[fake.pad()]),
+            fake.component("QR*****", uuid="c", **logo),
+        ]
+    ).snapshot()
+
+    assert parts.board_parts.placement_sides(snapshot, ["REF**", "QR*****"]) == {
+        "REF**": {"top"}
     }
 
 
@@ -291,9 +357,3 @@ def test_window_lookups_keep_kicads_first_match(parts: SimpleNamespace) -> None:
     # KiCad's own Value field comes before one a user adds with its name.
     repeated = fake.component("R2", value="10k", fields={"Value": "22k"})
     assert board_parts.value_text(repeated) == "10k"
-    rows = [{"reference": ref, "lcsc": ""} for ref in ("R1", "R1", "C1", "R9")]
-    assert board_parts.with_current_flags(rows, snapshot) == [
-        {"reference": "R1", "lcsc": "", "exclude_from_bom": True, "is_dnp": False},
-        {"reference": "R1", "lcsc": "", "exclude_from_bom": True, "is_dnp": False},
-        {"reference": "C1", "lcsc": "", "exclude_from_bom": False, "is_dnp": True},
-    ]
