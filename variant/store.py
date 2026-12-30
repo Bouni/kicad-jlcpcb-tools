@@ -200,14 +200,18 @@ class VariantStore:
     def assembly_rows(
         self, snapshot: "BoardVariantSnapshot", variant_name: str
     ) -> list[dict[str, Any]]:
-        """Join captured native parts to supplier facts for estimates and details."""
+        """Join captured native parts to supplier facts for estimates and details.
+
+        Artwork comes before a part that shares its reference, because the
+        estimate and its details keep a reference's last row.
+        """
         self.ensure_current_board()
         if snapshot.board_id != self.board_id:
             raise VariantSnapshotError("The variant snapshot belongs to another PCB.")
         rows = []
         for part in sorted(
             snapshot.for_variant(variant_name),
-            key=lambda part: self._reference_key(part.reference),
+            key=lambda part: (self._reference_key(part.reference), not part.is_artwork),
         ):
             assembly_process, component_product_type = self._assembly_metadata.get(
                 part.lcsc
@@ -217,21 +221,13 @@ class VariantStore:
             )
             rows.append(
                 {
-                    "reference": part.reference,
-                    "value": part.value,
-                    "footprint": part.footprint,
-                    "lcsc": part.lcsc,
+                    **part.row(),
                     "assignment_status": part.assignment.status,
                     "variant_name": part.variant_name,
-                    "pad_count": part.pad_count,
-                    "has_tht": part.has_tht,
                     "assembly_process": assembly_process,
                     "component_product_type": component_product_type,
                     "least_number": least_number,
                     "loss_number": loss_number,
-                    "exclude_from_bom": not part.bom,
-                    "exclude_from_pos": not part.pos,
-                    "is_dnp": not part.pop,
                 }
             )
         return rows

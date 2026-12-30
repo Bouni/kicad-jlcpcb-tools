@@ -19,7 +19,14 @@ import json
 from types import MappingProxyType
 from typing import Any, Union
 
-from ..board_parts import joint_facts, value_text
+from ..board_parts import (
+    is_artwork,
+    joint_facts,
+    library_item_name,
+    manufacturer_number,
+    unread_number,
+    value_text,
+)
 from ..kicad_backend.records import (
     BoardSnapshot,
     ComponentEdit,
@@ -34,6 +41,7 @@ from ..part_assignments import (
     is_assignment_alias,
     resolve_assignment,
 )
+from ..repeated_references import and_list
 
 # What a matrix edit can change in a footprint, in one variant.
 EDITABLE_FIELDS = ("value", "lcsc", "bom", "pos", "pop")
@@ -91,8 +99,34 @@ class ComponentVariantState:
     y_mm: float
     pad_count: int
     has_tht: bool
+    is_artwork: bool  # a drawing, with nothing to order or place in this variant
+    unread_number: str  # part number text that names no part
+    mpn: str
     source_revision: str
     footprint_field: str
+
+    def row(self) -> dict[str, Any]:
+        """Return its facts by the names the parts list's rows give them."""
+        return {
+            "reference": self.reference,
+            "value": self.value,
+            "footprint": library_item_name(self.footprint),
+            "footprint_lib_id": self.footprint,
+            "lcsc": self.lcsc,
+            "exclude_from_bom": not self.bom,
+            "exclude_from_pos": not self.pos,
+            "is_dnp": not self.pop,
+            "pad_count": self.pad_count,
+            "has_tht": self.has_tht,
+            "is_artwork": self.is_artwork,
+            "unread_number": self.unread_number,
+            "mpn": self.mpn,
+            "side": "bottom" if self.side == "BOT" else "top",
+            "position_nm": (
+                round(self.x_mm * 1_000_000),
+                round(self.y_mm * 1_000_000),
+            ),
+        }
 
 
 @dataclass(frozen=True)
@@ -125,11 +159,8 @@ class BoardVariantSnapshot:
             (component, name) for component in self.inventory for name in names
         }:
             raise NativeVariantError("Read every component and variant together")
-        references = {(s.variant_name, s.reference) for s in self.components}
-        if len(references) != len(self.components) or any(
-            not s.reference or not s.source_revision for s in self.components
-        ):
-            raise NativeVariantError("Native references or revisions are ambiguous")
+        if any(not s.source_revision for s in self.components):
+            raise NativeVariantError("A native revision is missing")
         object.__setattr__(self, "_index", MappingProxyType(index))
 
     def get(self, component_id: str, variant_name: str) -> ComponentVariantState:
@@ -168,15 +199,6 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _and(references: list[str]) -> str:
-    """Join references as a sentence lists them."""
-    return (
-        " and ".join(references)
-        if len(references) < 3
-        else f"{', '.join(references[:-1])} and {references[-1]}"
-    )
-
-
 def _check_unshared(board: BoardSnapshot) -> None:
     """Refuse a board where footprints share a UUID, naming them and the fix.
 
@@ -187,10 +209,12 @@ def _check_unshared(board: BoardSnapshot) -> None:
     shared: dict[str, list[str]] = {}
     for component in board.components:
         if component.uuid_count > 1:
-            shared.setdefault(component.uuid, []).append(component.reference)
+            shared.setdefault(component.uuid, []).append(
+                component.reference or "a footprint with no reference"
+            )
     if not shared:
         return
-    groups = [_and(references) for references in shared.values()]
+    groups = [and_list(references) for references in shared.values()]
     raise NativeVariantError(
         f"{groups[0]} share one UUID"
         + "".join(f", and so do {group}" for group in groups[1:])
@@ -257,6 +281,9 @@ def _state(
         not state.dnp,
         component.footprint_lib_id,
         *placement,
+        is_artwork(component, state, assignment),
+        unread_number(state, assignment),
+        manufacturer_number(state),
         _digest((component.variant_revision(name), placement)),
         overrides.get("Footprint", fields.get("Footprint", component.footprint_lib_id)),
     )

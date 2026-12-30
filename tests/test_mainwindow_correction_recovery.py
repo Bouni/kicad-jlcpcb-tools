@@ -135,6 +135,8 @@ def _population_window(runtime: SimpleNamespace, library: Any = None) -> Any:
             "lcsc": "",
             "exclude_from_bom": 0,
             "exclude_from_pos": 0,
+            "is_dnp": False,
+            "side": "top",
         }
         for reference in ("C1", "C2")
     ]

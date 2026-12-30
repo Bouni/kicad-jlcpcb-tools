@@ -101,11 +101,3 @@ def loadIconScaled(filename, scale=1.0):
     if getWxWidgetsVersion() > 315:
         return bmp
     return wx.Icon(bmp)
-
-
-def dict_factory(cursor, row) -> dict:
-    """Row factory that returns a dict."""
-    d = {}
-    for idx, col in enumerate(cursor.description):
-        d[col[0]] = row[idx]
-    return d

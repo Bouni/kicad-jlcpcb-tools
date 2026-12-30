@@ -43,7 +43,7 @@ def make_footprint(
     rotation: float = 0,
     position_nm: tuple[int, int] = (0, 0),
 ) -> Footprint:
-    """Place one assigned device; it has no pads, so its anchor places it."""
+    """Place one assigned device, its pads centred on its anchor."""
     footprint = Footprint(reference, "C123")
     footprint.value = footprint.footprint = "Device"
     footprint.side = side

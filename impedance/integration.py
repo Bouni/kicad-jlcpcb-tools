@@ -1,4 +1,4 @@
-"""Connect board configuration and the impedance dialog to the main toolbar."""
+"""Share impedance checks and report generation with the interactive toolbar."""
 
 from collections import OrderedDict
 from collections.abc import Callable
@@ -50,7 +50,9 @@ except ImportError:  # impedance loaded on its own, as the tests and tools do
     from kicad_backend import Unsupported
 
 if TYPE_CHECKING:
+    from ..fabrication import Fabrication
     from ..kicad_backend import BoardBackend, BoardInfo, BoardView, Capabilities
+    from ..kicad_backend.swig import SwigBackend
     from .board_snapshot import SnapshotSource
     from .spacing_review import SpacingReviewEntry
 
@@ -94,7 +96,7 @@ class OutputBoardSession:
     """Keep a selected-variant review copy only while its live source is current."""
 
     def __init__(
-        self, controls: "ImpedanceControls", invalidate: Callable[[], None]
+        self, controls: "ImpedanceExport", invalidate: Callable[[], None]
     ) -> None:
         self.controls = controls
         self.invalidate = invalidate
@@ -856,128 +858,56 @@ class CaptureSession:
             raise
 
 
-class ImpedanceControls:
-    """Own the toolbar state and transactional board configuration workflow."""
+class ImpedanceExport:
+    """Read saved intent and verify the output board without constructing controls.
 
-    def __init__(self, parent: Any, toolbar: Any, backend: "BoardBackend") -> None:
-        self.parent = parent
+    The native provider belongs to the backend for a saved PCB or to the window
+    for a live one. Fabrication owns the variant view through final verification.
+    """
+
+    def __init__(
+        self, backend: "BoardBackend", pcbnew: Any, variant: Optional[str]
+    ) -> None:
+        self._pcbnew = pcbnew
+        self._variant = variant
+        self._reports_rendered = False
+        self._report_view: Optional[BoardView] = None
         self.backend = backend
-        self.board_path = str(parent.pcbnew.GetBoard().GetFileName())
+        self.board_path = str(pcbnew.GetBoard().GetFileName())
         self._needs_kicad = _needs_newer_kicad(backend.capabilities)
         self.database: Optional[ImpedanceDatabase] = None
         self.repository: Optional[ImpedanceRepository] = None
         self.config = Config()
         self.revision = 0
         self.error = ""
-        self._store: Any = None
         self._storage_error: Optional[ImpedanceStorageError] = None
         self._export_revision = 0
         self._closed = False
         self._live_source_reader = SourceSnapshotReader()
         self._output_source_reader = SourceSnapshotReader()
         self._owned_capture_cache = OwnedCaptureCache()
-        self.checkbox = wx.CheckBox(toolbar, label="Controlled impedance")
-        self.configure_button = wx.Button(toolbar, label="Configure…")
-        self.status = wx.StaticText(toolbar, label="")
-        self.checkbox.SetToolTip("Include the JLCPCB impedance form in the Gerber ZIP")
-        for control in (self.checkbox, self.configure_button, self.status):
-            toolbar.AddControl(control)
-        self.checkbox.Enable(False)
-        self.configure_button.Enable(False)
-        self.checkbox.Bind(wx.EVT_CHECKBOX, self.on_toggle)
-        self.configure_button.Bind(wx.EVT_BUTTON, self.on_configure)
 
-    def attach_store(self, store: Any) -> None:
-        """Restore feature settings without creating storage or registering a PCB."""
-        self.database = None
-        self.repository = None
-        self._store = store
-        self._storage_error = None
-        try:
-            ImpedanceDatabase.validate_board_path(self.board_path)
-        except (ValueError, OSError) as exc:
-            self.error = str(exc)
-            self.checkbox.Enable(False)
-            self.configure_button.Enable(False)
-            self.status.SetLabel("Impedance settings unavailable")
-            self.status.SetToolTip(self.error)
-            return
-        try:
-            self.database = ImpedanceDatabase(store.dbfile, initialize=False)
-            self.checkbox.Enable(True)
-            self.configure_button.Enable(True)
-            try:
-                self.reload()
-            except ValidationError as exc:
-                self.error = str(exc)
-                self.status.SetLabel("Settings need attention")
-                self.status.SetToolTip(self.error)
-                self.checkbox.SetValue(True)
-        except (RuntimeError, OSError, sqlite3.Error) as exc:
-            self._unavailable_storage(exc)
-        except ValueError as exc:
-            self.error = str(exc)
-            self.checkbox.Enable(False)
-            self.configure_button.Enable(False)
-            self.status.SetLabel("PCB identity needs attention")
-            self.status.SetToolTip(self.error)
+    @classmethod
+    def for_project(
+        cls, backend: "SwigBackend", project_db: Path, variant: Optional[str]
+    ) -> "ImpedanceExport":
+        """Use the saved board's project, even when output goes to another directory."""
+        export = cls(backend, backend.pcbnew, variant)
+        export.database = ImpedanceDatabase(project_db, initialize=False)
+        return export
 
     def _unavailable_storage(self, error: Exception) -> ImpedanceStorageError:
-        """Keep identity and saved intent while leaving a recovery action reachable."""
+        """Preserve board identity and saved intent while reporting a read failure."""
         self._storage_error = ImpedanceStorageError(str(error))
         self.error = str(error)
-        self.checkbox.Enable(False)
-        self.configure_button.Enable(True)
-        self.status.SetLabel("Impedance settings unavailable")
-        self.status.SetToolTip(self.error)
         return self._storage_error
-
-    def retry_storage(self) -> Config:
-        """Retry reads without creating tables or replacing a known board identity."""
-        if self.database is None and self._store is not None:
-            self.check_board()
-            ImpedanceDatabase.validate_board_path(self.board_path)
-            try:
-                self.database = ImpedanceDatabase(self._store.dbfile, initialize=False)
-            except (RuntimeError, OSError, sqlite3.Error) as exc:
-                raise self._unavailable_storage(exc) from exc
-        return self.reload()
-
-    def storage_error_action(
-        self, error: ImpedanceStorageError, *, allow_omit: bool = False
-    ) -> str:
-        """Require an explicit selection for retry or one-time report omission."""
-        choices = ["Cancel", "Retry reading impedance settings"]
-        if allow_omit:
-            choices.append(
-                "Generate without impedance workbook and HTML report this time"
-            )
-        dialog = wx.SingleChoiceDialog(
-            self.parent,
-            f"Controlled-impedance settings could not be read:\n\n{error}\n\n"
-            "Saved settings will be preserved. Choose how to continue.",
-            "Impedance settings unavailable",
-            choices,
-        )
-        try:
-            dialog.SetSelection(0)
-            if dialog.ShowModal() != wx.ID_OK:
-                return "cancel"
-            selection = dialog.GetSelection()
-            if selection == 1:
-                return "retry"
-            if allow_omit and selection == 2:
-                return "omit"
-            return "cancel"
-        finally:
-            dialog.Destroy()
 
     def check_board(self) -> None:
         """Stop an open window from writing to the prior board after Save As."""
         if getattr(self, "_closed", False):
             raise ValidationError("The controlled-impedance window is closed.")
         try:
-            current = str(self.parent.pcbnew.GetBoard().GetFileName())
+            current = str(self._pcbnew.GetBoard().GetFileName())
         except (RuntimeError, OSError, ValueError) as exc:
             raise ValidationError(
                 f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
@@ -1018,30 +948,7 @@ class ImpedanceControls:
             raise self._unavailable_storage(exc) from exc
         self._storage_error = None
         self.error = ""
-        self.checkbox.Enable(True)
-        self.configure_button.Enable(True)
-        self._update_saved_status()
         return self.config
-
-    def _update_saved_status(self) -> None:
-        """Show stored intent without claiming its approval matches the live PCB."""
-        self.checkbox.SetValue(self.config.enabled)
-        if self._needs_kicad is not None:
-            self.status.SetLabel("Needs KiCad 10")
-            self.status.SetToolTip(self._needs_kicad)
-            return
-        count = len(self.config.included_section_ids)
-        specs = len(self.config.specifications)
-        if self.config.reviewed_digest and count:
-            label = (
-                f"{specs} specs · {count} sections with saved approval - All reviewed"
-            )
-        elif self.config.enabled or specs or self.config.stackup is not None:
-            label = f"{specs} specs - Needs review"
-        else:
-            label = ""
-        self.status.SetLabel(label)
-        self.status.SetToolTip("")
 
     def _require_kicad_10(self) -> None:
         """Refuse review on a KiCad that cannot copy the board for its images."""
@@ -1131,16 +1038,20 @@ class ImpedanceControls:
         return self.backend.info(guard)
 
     def _guard_live_board(self, guard: Callable[[], None]) -> Any:
-        """Apply the main window's board-lifetime guard for ordinary boards too."""
+        """Check board identity and lifetime on either side of a native read."""
         guard()
         self.check_board()
         guard()
-        get_board = getattr(self.parent, "_legacy_board", None)
-        board = (
-            get_board(guard) if callable(get_board) else self.parent.pcbnew.GetBoard()
-        )
+        board = self._read_live_board(guard)
         guard()
         return board
+
+    def _read_live_board(self, guard: Callable[[], None]) -> Any:
+        """Admit only the saved board already in use by fabrication."""
+        self.backend.lock.check()
+        self.backend.lock.admit(self._live_board_token(guard))
+        guard()
+        return self._pcbnew.GetBoard()
 
     def _live_board_token(self, guard: Callable[[], None]) -> str:
         """Identify the open board, refusing a close or reentry while KiCad answers."""
@@ -1153,18 +1064,13 @@ class ImpedanceControls:
     def close(self) -> None:
         """Reject queued work and release immutable state after accepted close."""
         self._closed = True
+        self._forget_reports()
         self._live_source_reader.close()
         self._output_source_reader.close()
 
     def _selected_output_variant(self) -> Optional[str]:
-        """Distinguish ordinary boards from an explicit Default variant output."""
-        controller = getattr(self.parent, "_variant_controller", None)
-        if controller is None:
-            return None
-        name = controller.session.output_variant
-        if not isinstance(name, str):
-            raise ValidationError("Select an available fabrication output variant.")
-        return name
+        """Keep ordinary boards distinct from the explicit Default variant."""
+        return self._variant
 
     def _source_revision(self) -> tuple[BoardSnapshot, Optional[str]]:
         """Bind a read-only source revision to the independently selected output."""
@@ -1232,6 +1138,219 @@ class ImpedanceControls:
             ),
             "source_context": lambda: self.snapshot_output(view),
         }
+
+    def preflight(self, layer_count: Optional[int]) -> Optional[ExportPlan]:
+        """Validate enabled settings before any fabrication side effects."""
+        self._forget_reports()
+        config = self.reload()
+        self._export_revision = self.revision
+        if not config.enabled:
+            return None
+        self._require_kicad_10()
+        return prepare(config, self._snapshot(), layer_count)
+
+    def verify_current(self, plan: ExportPlan, layer_count: Optional[int]) -> None:
+        """Reject edits made during hooks, zone checks, or rendering."""
+        config = self.reload()
+        validate_current(plan, config, self._snapshot(), layer_count)
+
+    def verify_disabled(self) -> None:
+        """Prevent a concurrent enable/save from producing a ZIP without its form."""
+        config = self.reload()
+        if config.enabled or self.revision != self._export_revision:
+            raise ValidationError(
+                "Controlled-impedance settings changed during generation. Generate again."
+            )
+
+    def export_reports(
+        self,
+        plan: ExportPlan,
+        fabrication: "Fabrication",
+        layer_count: Optional[int],
+        scratch: Path,
+        *,
+        render: Optional[Callable[..., ExportArtifacts]] = None,
+    ) -> ExportArtifacts:
+        """Render both reports from the same board that supplied the Gerbers."""
+        from .service import export_reports
+
+        self._forget_reports()
+        view = None
+        if self._selected_output_variant() is None:
+            board = self._guard_live_board(self._live_source_reader.lifetime_guard())
+        else:
+            view = fabrication.get_report_view()
+            self.verify_output(plan, view, layer_count)
+            board = view.board
+        reports = (render or export_reports)(
+            plan,
+            board,
+            self._pcbnew,
+            scratch,
+            **self.export_capture_options(plan, view),
+        )
+        self._report_view = view
+        self._reports_rendered = True
+        return reports
+
+    def verify_export(self, plan: ExportPlan, reports: ExportArtifacts) -> None:
+        """Recheck rendered output and appearance while fabrication owns the board."""
+        if not self._reports_rendered:
+            raise ValidationError("No controlled-impedance reports were rendered.")
+        self.verify_report_captures(plan, reports, self._report_view)
+
+    def _forget_reports(self) -> None:
+        """Let go of the view the last reports came from."""
+        self._reports_rendered = False
+        self._report_view = None
+
+
+class ImpedanceControls(ImpedanceExport):
+    """Own the toolbar state and transactional board configuration workflow."""
+
+    def __init__(self, parent: Any, toolbar: Any, backend: "BoardBackend") -> None:
+        self.parent = parent
+        super().__init__(backend, parent.pcbnew, None)
+        self._store: Any = None
+        self.checkbox = wx.CheckBox(toolbar, label="Controlled impedance")
+        self.configure_button = wx.Button(toolbar, label="Configure…")
+        self.status = wx.StaticText(toolbar, label="")
+        self.checkbox.SetToolTip("Include the JLCPCB impedance form in the Gerber ZIP")
+        for control in (self.checkbox, self.configure_button, self.status):
+            toolbar.AddControl(control)
+        self.checkbox.Enable(False)
+        self.configure_button.Enable(False)
+        self.checkbox.Bind(wx.EVT_CHECKBOX, self.on_toggle)
+        self.configure_button.Bind(wx.EVT_BUTTON, self.on_configure)
+
+    def attach_store(self, store: Any) -> None:
+        """Restore feature settings without creating storage or registering a PCB."""
+        self.database = None
+        self.repository = None
+        self._store = store
+        self._storage_error = None
+        try:
+            ImpedanceDatabase.validate_board_path(self.board_path)
+        except (ValueError, OSError) as exc:
+            self.error = str(exc)
+            self.checkbox.Enable(False)
+            self.configure_button.Enable(False)
+            self.status.SetLabel("Impedance settings unavailable")
+            self.status.SetToolTip(self.error)
+            return
+        try:
+            self.database = ImpedanceDatabase(store.dbfile, initialize=False)
+            self.checkbox.Enable(True)
+            self.configure_button.Enable(True)
+            try:
+                self.reload()
+            except ValidationError as exc:
+                self.error = str(exc)
+                self.status.SetLabel("Settings need attention")
+                self.status.SetToolTip(self.error)
+                self.checkbox.SetValue(True)
+        except (RuntimeError, OSError, sqlite3.Error) as exc:
+            self._unavailable_storage(exc)
+        except ValueError as exc:
+            self.error = str(exc)
+            self.checkbox.Enable(False)
+            self.configure_button.Enable(False)
+            self.status.SetLabel("PCB identity needs attention")
+            self.status.SetToolTip(self.error)
+
+    def _unavailable_storage(self, error: Exception) -> ImpedanceStorageError:
+        """Keep the configuration button available for a storage retry."""
+        failure = super()._unavailable_storage(error)
+        self.checkbox.Enable(False)
+        self.configure_button.Enable(True)
+        self.status.SetLabel("Impedance settings unavailable")
+        self.status.SetToolTip(self.error)
+        return failure
+
+    def retry_storage(self) -> Config:
+        """Retry reads without creating tables or replacing a known board identity."""
+        if self.database is None and self._store is not None:
+            self.check_board()
+            ImpedanceDatabase.validate_board_path(self.board_path)
+            try:
+                self.database = ImpedanceDatabase(self._store.dbfile, initialize=False)
+            except (RuntimeError, OSError, sqlite3.Error) as exc:
+                raise self._unavailable_storage(exc) from exc
+        return self.reload()
+
+    def storage_error_action(
+        self, error: ImpedanceStorageError, *, allow_omit: bool = False
+    ) -> str:
+        """Require an explicit selection for retry or one-time report omission."""
+        choices = ["Cancel", "Retry reading impedance settings"]
+        if allow_omit:
+            choices.append(
+                "Generate without impedance workbook and HTML report this time"
+            )
+        dialog = wx.SingleChoiceDialog(
+            self.parent,
+            f"Controlled-impedance settings could not be read:\n\n{error}\n\n"
+            "Saved settings will be preserved. Choose how to continue.",
+            "Impedance settings unavailable",
+            choices,
+        )
+        try:
+            dialog.SetSelection(0)
+            if dialog.ShowModal() != wx.ID_OK:
+                return "cancel"
+            selection = dialog.GetSelection()
+            if selection == 1:
+                return "retry"
+            if allow_omit and selection == 2:
+                return "omit"
+            return "cancel"
+        finally:
+            dialog.Destroy()
+
+    def reload(self) -> Config:
+        """Show the latest successfully read intent in the toolbar."""
+        super().reload()
+        self.checkbox.Enable(True)
+        self.configure_button.Enable(True)
+        self._update_saved_status()
+        return self.config
+
+    def _update_saved_status(self) -> None:
+        """Show stored intent without claiming its approval matches the live PCB."""
+        self.checkbox.SetValue(self.config.enabled)
+        if self._needs_kicad is not None:
+            self.status.SetLabel("Needs KiCad 10")
+            self.status.SetToolTip(self._needs_kicad)
+            return
+        count = len(self.config.included_section_ids)
+        specs = len(self.config.specifications)
+        if self.config.reviewed_digest and count:
+            label = (
+                f"{specs} specs · {count} sections with saved approval - All reviewed"
+            )
+        elif self.config.enabled or specs or self.config.stackup is not None:
+            label = f"{specs} specs - Needs review"
+        else:
+            label = ""
+        self.status.SetLabel(label)
+        self.status.SetToolTip("")
+
+    def _read_live_board(self, guard: Callable[[], None]) -> Any:
+        """Apply the window's board-lifetime guard before reading the live PCB."""
+        get_board = getattr(self.parent, "_legacy_board", None)
+        return (
+            get_board(guard) if callable(get_board) else self.parent.pcbnew.GetBoard()
+        )
+
+    def _selected_output_variant(self) -> Optional[str]:
+        """Distinguish ordinary boards from an explicit Default variant output."""
+        controller = getattr(self.parent, "_variant_controller", None)
+        if controller is None:
+            return None
+        name = controller.session.output_variant
+        if not isinstance(name, str):
+            raise ValidationError("Select an available fabrication output variant.")
+        return name
 
     def _save(self, config: Config) -> None:
         """Commit checked intent without postcommit database or native UI calls."""
@@ -1500,28 +1619,6 @@ class ImpedanceControls:
         database.reset_config(board_id, token, Config().to_dict())
         self.reload()
         return True
-
-    def preflight(self, layer_count: Optional[int]) -> Optional[ExportPlan]:
-        """Validate enabled settings before any fabrication side effects."""
-        config = self.reload()
-        self._export_revision = self.revision
-        if not config.enabled:
-            return None
-        self._require_kicad_10()
-        return prepare(config, self._snapshot(), layer_count)
-
-    def verify_current(self, plan: ExportPlan, layer_count: Optional[int]) -> None:
-        """Reject edits made during hooks, zone checks, or rendering."""
-        config = self.reload()
-        validate_current(plan, config, self._snapshot(), layer_count)
-
-    def verify_disabled(self) -> None:
-        """Prevent a concurrent enable/save from producing a ZIP without its form."""
-        config = self.reload()
-        if config.enabled or self.revision != self._export_revision:
-            raise ValidationError(
-                "Controlled-impedance settings changed during generation. Generate again."
-            )
 
     def verify_omission(self) -> None:
         """Retain native and known registry identity checks after explicit omission."""

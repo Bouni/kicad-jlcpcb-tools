@@ -302,7 +302,13 @@ class MatrixModel:
             )
         self._stock_counts: dict[tuple[str, str], int] = {}
         for state in snapshot.components:
-            if state.bom is True and state.pop is True and state.lcsc:
+            # Generate leaves out a part with no reference, so it needs no stock.
+            if (
+                state.bom is True
+                and state.pop is True
+                and state.lcsc
+                and state.reference.strip()
+            ):
                 key = (state.variant_name, normalize_lcsc(state.lcsc))
                 self._stock_counts[key] = self._stock_counts.get(key, 0) + 1
         self._price_comparisons: dict[str, dict[str, PriceComparison]] = {}

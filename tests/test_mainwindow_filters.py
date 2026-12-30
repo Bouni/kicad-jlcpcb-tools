@@ -101,6 +101,8 @@ def open_window(
                 "lcsc": "",
                 "exclude_from_bom": bom,
                 "exclude_from_pos": pos,
+                "is_dnp": False,
+                "side": "top",
             }
             for reference, bom, pos in (
                 ("R1", 0, 0),

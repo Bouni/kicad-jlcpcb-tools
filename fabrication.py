@@ -4,10 +4,12 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
+from functools import partial
 import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Optional
@@ -19,7 +21,6 @@ from .board_parts import (
     is_listed,
     library_item_name,
     part_facts,
-    require_matching_copies,
     require_single_references,
 )
 from .bom_csv import BomGroup, plan_bom
@@ -39,7 +40,8 @@ from .fabrication_archive import (
 )
 from .kicad_backend import GerberJob, GerberLayer
 from .lcsc import is_lcsc_part, normalize_lcsc
-from .placements import cpl_row, placement_facts
+from .placements import component_placement, cpl_row, placement_facts
+from .repeated_references import is_left_out, place_text, require_matching_copies
 
 if TYPE_CHECKING:
     from .kicad_backend import (
@@ -49,6 +51,16 @@ if TYPE_CHECKING:
         BoardSnapshot,
         BoardView,
     )
+
+
+@dataclass
+class FabricationInputs:
+    """Supply the same settings, board reads and parts store as the editor."""
+
+    settings: dict[str, Any]
+    _read_board: Callable[[], "BoardSnapshot"]
+    _held_board: Callable[[], "BoardSnapshot"]
+    store: Any = None
 
 
 @dataclass(frozen=True)
@@ -137,18 +149,38 @@ def _single_line(text: Any) -> str:
 class Fabrication:
     """Contains all functionality to generate the JLCPCB production files."""
 
-    def __init__(self, parent: Any, backend: "BoardBackend") -> None:
+    _staging: Optional[Path] = None
+
+    def __init__(
+        self,
+        parent: Any,
+        backend: "BoardBackend",
+        *,
+        directory: Optional[Path] = None,
+        destination: Optional[Path] = None,
+        keep_plots: bool = False,
+        lookup: Optional[Callable[[str], dict[str, Any]]] = None,
+    ) -> None:
         self.parent = parent
+        self._staging = directory
+        self._keep_plots = keep_plots
+        self._lookup = lookup
         self.logger = logging.getLogger(__name__)
         self.backend = backend
         self.variant_name = ""
         self._generation: Optional[_Generation] = None  # noqa: UP045
         self._ordinary_generation: Optional[_OrdinaryGeneration] = None  # noqa: UP045
         self.path, self.filename = os.path.split(backend.info().file_name)
-        self.create_folders()
+        if directory is not None:
+            self.outputdir = str(destination or directory)
+            self.gerberdir = str(directory / "gerber")
+            # Plotting clears this directory, so never adopt an existing one.
+            Path(self.gerberdir).mkdir(parents=True)
+        else:
+            self.create_folders()
 
     def create_folders(self) -> None:
-        """Create output folders if they not already exist."""
+        """Create the editor's output folders."""
         self.outputdir = os.path.join(self.path, "jlcpcb", "production_files")
         Path(self.outputdir).mkdir(parents=True, exist_ok=True)
         self.gerberdir = os.path.join(
@@ -165,17 +197,68 @@ class Fabrication:
         return operation.output if operation is not None else None
 
     @staticmethod
-    def _ordinary_mapping(
-        parts: Iterable[dict[str, Any]],
-    ) -> tuple[tuple[Any, ...], ...]:
-        """Compare assembly decisions without supplier cache or table sort state."""
-        keys = ("reference", *ASSEMBLY_FACTS)
-        return tuple(sorted(tuple(part[key] for key in keys) for part in parts))
+    def _ordinary_source(board: "BoardSnapshot") -> tuple[Any, ...]:
+        """Return what the BOM and CPL are made from, to tell two reads apart.
+
+        Each footprint's assembly facts stay with its own placement. A logo
+        can share a part's reference, and if the two trade places the board
+        still has the same parts and the same places.
+        """
+        footprints = []
+        for component in board.components:
+            part = part_facts(component)
+            facts = tuple(part[key] for key in ASSEMBLY_FACTS)
+            footprints.append((component_placement(component), facts))
+        return board.info.file_name, board.aux_origin_nm, sorted(footprints)
 
     def _read_parts(self) -> tuple["BoardSnapshot", list[dict[str, Any]]]:
-        """Read the board once, through the window, with its parts list's rows."""
+        """Read the board once and derive its parts list from the same snapshot."""
         board = self.parent._read_board()
         return board, self.parent.store.rows(board)
+
+    def _log_artwork(self, parts: Iterable[dict[str, Any]]) -> None:
+        """Log the drawings left out of files that their own flags include them in.
+
+        One with part number text could be a part, so it gets a warning.
+        """
+        # Dicts keep the order and name matching copies once.
+        drawings: dict[str, None] = {}
+        numbered: dict[str, None] = {}
+        for part in parts:
+            if not part["is_artwork"] or is_left_out(part):
+                continue
+            named = f"{part['reference']} ({part['footprint']}"
+            if text := part["unread_number"]:
+                numbered[f'{named}, "{text}")'] = None
+            else:
+                drawings[f"{named})"] = None
+        if drawings:
+            self.logger.info(
+                "Left out of the BOM and CPL, with no pads, LCSC number or MPN: %s",
+                ", ".join(drawings),
+            )
+        if numbered:
+            self.logger.warning(
+                "Left out of the BOM and CPL, with no pads and a part number that is "
+                "neither one LCSC number nor an MPN: %s. Give a footprint an LCSC "
+                "number or an MPN to include it.",
+                ", ".join(numbered),
+            )
+
+    def _warn_unnamed(self, parts: Iterable[dict[str, Any]]) -> None:
+        """Warn of parts with no reference, which neither file can name."""
+        unnamed = [
+            f"{part['footprint']}, {place_text(part)}"
+            for part in parts
+            if not (
+                part["reference"].strip() or part["is_artwork"] or is_left_out(part)
+            )
+        ]
+        if unnamed:
+            self.logger.warning(
+                "Left out of the BOM and CPL, with no reference: %s",
+                "; ".join(unnamed),
+            )
 
     def begin_ordinary_generation(
         self, corrections: tuple[AnyCorrection, ...]
@@ -187,22 +270,18 @@ class Fabrication:
         self._check_corrections(corrections)
         board, parts = self._read_parts()
         require_matching_copies(parts)
-        source = self._ordinary_mapping(parts)
-        facts = placement_facts(board)
+        self._log_artwork(parts)
+        source = self._ordinary_source(board)
 
         def validate_source() -> None:
-            """Reject changed board mappings or physical placement before output.
+            """Reject changed assembly data or physical placement before output.
 
-            The mapping leaves out what only the copy check compares, such as
+            The source leaves out what only the copy check compares, such as
             a footprint's library, so the fresh read is checked for copies too.
             """
             fresh, fresh_parts = self._read_parts()
             require_matching_copies(fresh_parts)
-            if (
-                fresh.info.file_name != board.info.file_name
-                or self._ordinary_mapping(fresh_parts) != source
-                or placement_facts(fresh) != facts
-            ):
+            if self._ordinary_source(fresh) != source:
                 raise RuntimeError(
                     "Board assembly data or placement changed during generation; generate again"
                 )
@@ -264,14 +343,15 @@ class Fabrication:
         }
 
     def get_staged_artifact_paths(self) -> dict[str, str]:
-        """Return private destinations while a variant generation is in progress."""
+        """Use private files for saved-board exports and editor variants."""
         paths = self.get_artifact_paths()
-        if self._generation is None:
+        if self._generation is not None:
+            directory = Path(self._generation.directory.name)
+        elif self._staging is not None:
+            directory = self._staging
+        else:
             return paths
-        return {
-            key: str(Path(self._generation.directory.name) / Path(path).name)
-            for key, path in paths.items()
-        }
+        return {key: str(directory / Path(path).name) for key, path in paths.items()}
 
     def _require_output_snapshot(self) -> None:
         """Never reuse a named filename with the ordinary Default export path."""
@@ -324,27 +404,35 @@ class Fabrication:
         include_without_lcsc = self.parent.settings.get("gerber", {}).get(
             "lcsc_bom_cpl", True
         )
-        groups: dict[tuple[str, str, str], list[str]] = {}
+        states = assembly_snapshot.for_variant(variant_name)
+        self._warn_unnamed(state.row() for state in states)
+        parts = sorted(
+            (state for state in states if state.reference.strip()),
+            key=lambda part: part.reference,
+        )
+        rows = [part.row() for part in parts]
+        require_matching_copies(rows)
+        self._log_artwork(rows)
+        # A dict of references keeps their order and names a panel's copies once.
+        groups: dict[tuple[str, str, str], dict[str, None]] = {}
         placements = []
-        references: set[str] = set()
-        for part in sorted(
-            assembly_snapshot.for_variant(variant_name), key=lambda part: part.reference
-        ):
-            if part.reference in references:
-                raise ValueError("Output variant has duplicate component references")
-            references.add(part.reference)
+        for part in parts:
             if part.component_id not in shared_corrections:
                 raise ValueError(
                     f"Default component is unavailable for shared corrections: {part.reference}"
                 )
-            if not part.pop or (not include_without_lcsc and not part.lcsc):
+            if (
+                part.is_artwork
+                or not part.pop
+                or (not include_without_lcsc and not part.lcsc)
+            ):
                 continue
             component = board.get(part.component_id)
             package = library_item_name(component.footprint_lib_id)
             if part.bom:
-                groups.setdefault((part.value, package, part.lcsc), []).append(
+                groups.setdefault((part.value, package, part.lcsc), {})[
                     part.reference
-                )
+                ] = None
             if part.pos:
                 placements.append(
                     cpl_row(
@@ -396,14 +484,15 @@ class Fabrication:
         with self.generation_publication():
             pass
 
-    @contextmanager
-    def generation_publication(self) -> Iterator[None]:
-        """Retain previous artifacts until the caller's bookkeeping succeeds."""
+    def validate_publication(self) -> None:
+        """Check the completed plots even when a dry run will discard them."""
         operation = self._generation
-        if operation is None:
+        if operation is None and (
+            self._staging is None or self._ordinary_generation is None
+        ):
             raise RuntimeError("No staged fabrication generation is in progress")
         self.validate_generation()
-        if operation.view is not None:
+        if operation is not None and operation.view is not None:
             if operation.view.board_changed():
                 raise RuntimeError(
                     "Board manufacturing data changed after plotting; generate again"
@@ -412,10 +501,27 @@ class Fabrication:
                 raise RuntimeError(
                     "Project text variables changed after plotting; generate again"
                 )
+
+    @contextmanager
+    def generation_publication(self) -> Iterator[None]:
+        """Retain previous artifacts until the caller's bookkeeping succeeds."""
+        self.validate_publication()
         staged, final = self.get_staged_artifact_paths(), self.get_artifact_paths()
-        with artifact_publication(
-            tuple((Path(staged[key]), Path(final[key])) for key in final)
-        ):
+        pairs = [(Path(staged[key]), Path(final[key])) for key in final]
+        if self._staging is not None and self._keep_plots:
+            # Keep the private plot directory intact through the post-hook.
+            target = Path(self.outputdir) / "gerber" / Path(final["gerber_zip"]).stem
+            plots = collect_gerber_entries(Path(self.gerberdir))
+            target.mkdir(parents=True, exist_ok=True)
+            if {p.name for p in target.iterdir()} - {p.name for p in plots}:
+                raise ValueError(
+                    f"Use a clean plot directory to avoid stale files: {target}"
+                )
+            for path in plots:
+                source = self._staging / path.name
+                shutil.copyfile(path, source)
+                pairs.append((source, target / path.name))
+        with artifact_publication(pairs):
             yield
 
     def _cleanup_directory(self, directory: TemporaryDirectory) -> None:
@@ -557,6 +663,8 @@ class Fabrication:
             self.validate_generation()
             return self.output_snapshot.cpl_rows
         if corrections is None:
+            if self._staging is not None:
+                raise ValueError("A saved-board export requires explicit corrections")
             snapshot = self.parent.library.read_correction_data()
             corrections = snapshot.corrections
             if corrections is None:
@@ -596,7 +704,7 @@ class Fabrication:
             if not is_listed(component.reference) or component.default.exclude_from_pos:
                 continue
             part = part_facts(component)
-            if not add_without_lcsc and not part["lcsc"]:
+            if part["is_artwork"] or (not add_without_lcsc and not part["lcsc"]):
                 continue
             identity = part["reference"], part["value"], part["footprint"]
             match = match_correction(corrections, *identity, part["lcsc"])
@@ -694,10 +802,9 @@ class Fabrication:
     ) -> dict[str, tuple[str, str]]:
         """Look up each LCSC number's manufacturer and MPN once in the parts catalog.
 
-        This is the one source of the BOM's Manufacturer and MPN cells. Lookups go
-        through the main window's catalog cache, which the part list has already
-        warmed for every assigned part. A number the catalog lacks, or a catalog
-        that is unavailable or failing, leaves blank cells: the columns document
+        Lookups use the window's warmed cache or the export's explicit catalog.
+        A number the catalog lacks, or a catalog that is unavailable or
+        failing, leaves blank cells. These optional columns document
         the parts, so they never block output. Each number is looked up in its
         canonical form, and its cells are keyed by every group's LCSC cell as
         written.
@@ -708,7 +815,13 @@ class Fabrication:
         )
         if not codes:
             return {}
-        if not self.parent.is_catalog_available():
+        if self._staging is not None:
+            lookup = self._lookup
+        elif self.parent.is_catalog_available():
+            lookup = partial(self.parent._catalog_get_part_details, strict=True)
+        else:
+            lookup = None
+        if lookup is None:
             self.logger.warning(
                 "Parts catalog is unavailable; BOM Manufacturer and MPN left blank"
             )
@@ -716,7 +829,7 @@ class Fabrication:
         found = {}
         for code in codes:
             try:
-                details = self.parent._catalog_get_part_details(code, strict=True)
+                details = lookup(code)
             except (sqlite3.Error, OSError) as error:
                 self.logger.warning(
                     "Parts catalog lookup failed at %s; it and later BOM "

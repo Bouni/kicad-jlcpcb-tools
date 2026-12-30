@@ -1,7 +1,9 @@
 """Verify explicit manufacturing ZIP contents and failure-safe publication."""
 
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Any
 from unittest.mock import Mock
 from zipfile import BadZipFile, ZipFile
@@ -78,6 +80,27 @@ def test_archive_has_exact_sorted_manufacturing_members(
         assert archive.testzip() is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
+def test_archive_permissions_match_other_release_files(
+    tmp_path: Path, mask: int
+) -> None:
+    """Allow a CI runner to read the ZIP under the same policy as the BOM."""
+    source = _source(tmp_path, "board.gbr")
+    destination = tmp_path / "production.zip"
+    previous = os.umask(mask)
+    try:
+        bom = _source(tmp_path, "BOM.csv")
+        expected = stat.S_IMODE(bom.stat().st_mode)
+        build_archive(destination, [source])
+        assert stat.S_IMODE(destination.stat().st_mode) == expected
+        destination.chmod(0o600)
+        build_archive(destination, [source])
+        assert stat.S_IMODE(destination.stat().st_mode) == expected
+    finally:
+        os.umask(previous)
+
+
 @pytest.mark.parametrize("name", ["sub\\board.gbr", "C:board.gbr", "board\n.gbr"])
 def test_rejects_nonportable_source_basenames(tmp_path: Path, name: str) -> None:
     """A real source filename cannot become an unsafe member on another platform."""
@@ -121,7 +144,10 @@ def test_rejects_unusable_inputs_preserving_previous_archive(
 
 @pytest.mark.parametrize("failure", ["read", "write", "verify", "replace", "cleanup"])
 def test_archive_failures_preserve_previous_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
 ) -> None:
     """Every failure phase preserves the prior ZIP and attempts temporary cleanup."""
     source = _source(tmp_path, "board.gbr")
@@ -144,7 +170,11 @@ def test_archive_failures_preserve_previous_output(
     }[failure]
     monkeypatch.setattr(target, attribute, replacement)
     if failure == "cleanup":
-        monkeypatch.setattr(Path, "unlink", Mock(side_effect=OSError("cleanup denied")))
+        monkeypatch.setattr(
+            fabrication_archive.shutil,
+            "rmtree",
+            Mock(side_effect=OSError("cleanup denied")),
+        )
     error, message = (
         (PermissionError, "source is unreadable")
         if failure == "read"
@@ -155,7 +185,9 @@ def test_archive_failures_preserve_previous_output(
     with pytest.raises(error, match=message):
         build_archive(destination, [source])
     assert destination.read_bytes() == previous
-    if failure != "cleanup":
+    if failure == "cleanup":
+        assert "Could not remove temporary archive directory" in caplog.text
+    else:
         assert sorted(path.name for path in tmp_path.iterdir()) == [
             "board.gbr",
             "production.zip",

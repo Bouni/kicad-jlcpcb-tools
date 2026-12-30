@@ -42,20 +42,26 @@ def placement_angle(component: ComponentRecord) -> float:
     return component.orientation_deg
 
 
-def placement_facts(board: BoardSnapshot) -> tuple[Any, ...]:
-    """Return what every placement is worked out from, to tell two reads apart."""
+def component_placement(component: ComponentRecord) -> tuple[Any, ...]:
+    """Return what one footprint's placement is worked out from."""
     return (
-        board.aux_origin_nm,
-        sorted(
-            (
-                component.reference,
-                library_item_name(component.footprint_lib_id),
-                component.side,
-                placement_angle(component),
-                placement_centre(component),
-            )
-            for component in board.components
-        ),
+        component.reference,
+        library_item_name(component.footprint_lib_id),
+        component.side,
+        placement_angle(component),
+        placement_centre(component),
+    )
+
+
+def placement_facts(board: BoardSnapshot) -> tuple[Any, ...]:
+    """Return what every placement is worked out from, to tell two reads apart.
+
+    Each comes with its footprint's key, because copies that share a reference
+    can have corrections of their own.
+    """
+    return board.aux_origin_nm, sorted(
+        (component.key, component_placement(component))
+        for component in board.components
     )
 
 

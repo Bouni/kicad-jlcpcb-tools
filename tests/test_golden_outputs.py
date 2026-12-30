@@ -533,6 +533,96 @@ def test_panel_copies_are_named_once_in_the_bom_and_each_placed(
     assert placed[2][1] - placed[1][1] == pytest.approx(5)
 
 
+def _add_padless(
+    pcbnew: ModuleType, board_path: Path, *drawn: tuple[str, str, int, str]
+) -> None:
+    """Add footprints with no pads: each one's reference, value, flags and MPN."""
+    board = pcbnew.LoadBoard(str(board_path))
+    for reference, value, attributes, mpn in drawn:
+        footprint = pcbnew.FOOTPRINT(board)
+        footprint.SetFPID(pcbnew.LIB_ID("Golden", value))
+        footprint.SetReference(reference)
+        footprint.SetValue(value)
+        footprint.SetAttributes(attributes)
+        if mpn and hasattr(footprint, "SetField"):
+            footprint.SetField("MPN", mpn)
+        elif mpn:
+            # KiCad 7 keeps a footprint's fields in a property map.
+            footprint.SetProperty("MPN", mpn)
+        board.Add(footprint)
+    assert pcbnew.SaveBoard(str(board_path), board)
+
+
+def _add_logos(pcbnew: ModuleType, board_path: Path) -> None:
+    """Add three logos, all REF**, one of them not excluded."""
+    excluded = pcbnew.FP_EXCLUDE_FROM_BOM | pcbnew.FP_EXCLUDE_FROM_POS_FILES
+    _add_padless(
+        pcbnew,
+        board_path,
+        ("REF**", "Logo", excluded, ""),
+        ("REF**", "QR", excluded, ""),
+        ("REF**", "CE", 0, ""),
+    )
+
+
+@pytest.mark.native_kicad
+@pytest.mark.kicad_golden
+@requires_native_plotting
+def test_logos_sharing_a_reference_change_neither_assembly_file(
+    golden_modules: SimpleNamespace, tmp_path: Path
+) -> None:
+    """Three REF** logos that don't match leave the BOM and CPL as they were (#986)."""
+    board_path = _copy_board("two_layer", tmp_path, golden_modules.pcbnew)
+    without = _assembly_files(export_ordinary(golden_modules, board_path))
+    _add_logos(golden_modules.pcbnew, board_path)
+    assert _assembly_files(export_ordinary(golden_modules, board_path)) == without
+
+
+@pytest.mark.native_kicad
+@pytest.mark.kicad_golden
+@requires_native_plotting
+def test_a_heatsink_is_listed_once_it_has_an_mpn(
+    golden_modules: SimpleNamespace, tmp_path: Path
+) -> None:
+    """It has no pads, like a logo, so only a part number tells them apart."""
+    board_path = _copy_board("repeated_references", tmp_path, golden_modules.pcbnew)
+    _add_padless(
+        golden_modules.pcbnew,
+        board_path,
+        ("HS1", "Heatsink", 0, "HS-S01"),
+        ("HS2", "Heatsink", 0, ""),
+    )
+    bom, cpl = _assembly_files(export_ordinary(golden_modules, board_path))
+    assert [row[1] for row in bom[1:]] == ["C1", "R1", "HS1"]
+    assert sorted(row[0] for row in cpl[1:]) == ["C1", "HS1", "R1", "R1"]
+
+
+@pytest.mark.native_kicad
+@pytest.mark.kicad_golden
+@pytest.mark.kicad_variants
+@requires_native_plotting
+def test_logos_sharing_a_reference_change_no_variant_assembly_file(
+    golden_modules: SimpleNamespace, tmp_path: Path
+) -> None:
+    """A board with design variants opens and generates with the same logos."""
+    names = ("", "Lite", "Full")
+    board_path = _copy_board("variants", tmp_path, golden_modules.pcbnew)
+    without = _all_assembly_files(export_variants(golden_modules, board_path, names))
+    assert len(without) == 2 * len(names)
+    _add_logos(golden_modules.pcbnew, board_path)
+    outputdir = export_variants(golden_modules, board_path, names)
+    assert _all_assembly_files(outputdir) == without
+
+
+def _all_assembly_files(outputdir: Path) -> dict[str, str]:
+    """Read every published BOM and CPL by name."""
+    return {
+        path.name: path.read_text("utf-8")
+        for pattern in ("BOM-*.csv", "CPL-*.csv")
+        for path in outputdir.glob(pattern)
+    }
+
+
 def _assembly_files(outputdir: Path) -> tuple[list[list[str]], list[list[str]]]:
     """Read the published BOM and CPL rows, header first."""
     bom, cpl = (

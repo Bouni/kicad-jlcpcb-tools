@@ -7,7 +7,7 @@ from enum import Enum
 import json
 import logging
 import os
-from pathlib import Path, PurePath
+from pathlib import Path
 import sqlite3
 from threading import Lock, Thread
 import time
@@ -46,9 +46,16 @@ from .global_db import (
     legacy_db_path,
     migrate_legacy_global_databases,
 )
-from .helpers import dict_factory
 from .lcsc import Lcsc, is_lcsc_part, normalize_lcsc
 from .natural_sort import natural_sort_collation
+from .parts_catalog import (
+    CATALOG_URL,
+    catalog_file,
+    part_details,
+    sqlite_file_uri as _sqlite_file_uri,
+    validate_catalog,
+    write_chunk,
+)
 from .partselector_columns import DB_FIELDS, SORTABLE_COLUMN_INDEX_TO_DB
 from .search_escape import escape_fts_phrase, escape_like_term
 from .unzip_parts import unzip_parts
@@ -168,14 +175,6 @@ def _normalize_part_preference_lcsc(value: object) -> Optional[str]:  # noqa: UP
     the test and the canonical form both come from there.
     """
     return normalize_lcsc(value) if is_lcsc_part(value) else None
-
-
-def _sqlite_file_uri(path: PurePath) -> str:
-    """Keep UNC hosts in SQLite's path while retaining pathlib's escaping."""
-    uri = path.as_uri()
-    if uri.startswith("file://") and not uri.startswith("file:///"):
-        return "file:////" + uri[len("file://") :]
-    return uri
 
 
 class PartsDatabaseInfo(NamedTuple):
@@ -445,16 +444,20 @@ class Library:
 
     def uses_global_correction_database(self) -> bool:
         """Check for a project correction table without creating a project database."""
-        target = self.localcorrectionsdb_file
+        return self.project_uses_global_corrections(self.localcorrectionsdb_file)
+
+    @classmethod
+    def project_uses_global_corrections(cls, target: DatabasePath) -> bool:
+        """Resolve the scope without starting the library or initializing storage."""
         try:
             try:
                 Path(target).stat()
             except FileNotFoundError:
                 return True
-            with contextlib.closing(self._read_database(target)) as con:
-                return not self._has_table(con, "correction")
+            with contextlib.closing(cls._read_database(target)) as con:
+                return not cls._has_table(con, "correction")
         except (sqlite3.Error, OSError) as error:
-            raise self._storage_error(target, error, "correction scope") from error
+            raise cls._storage_error(target, error, "correction scope") from error
 
     def _require_correction_scope(self) -> None:
         """Block correction operations until the project scope is known."""
@@ -1362,6 +1365,20 @@ class Library:
             if Path(target).resolve() == Path(self.globalcorrectionsdb_file).resolve()
             else "local"
         )
+        diagnostics = self._migration_session_diagnostics.get(
+            str(Path(target).resolve()), ((), ())
+        )
+        return self.read_correction_database(target, scope, *diagnostics)
+
+    @classmethod
+    def read_correction_database(
+        cls,
+        target: str,
+        scope: str,
+        session_issues: tuple[CorrectionIssue, ...] = (),
+        session_warnings: tuple[CorrectionIssue, ...] = (),
+    ) -> CorrectionSnapshot:
+        """Validate all rules and migration state in one read-only transaction."""
         rows = []
         issues = []
         corrections = {}
@@ -1369,13 +1386,13 @@ class Library:
         unavailable = False
         warnings = []
         try:
-            with contextlib.closing(self._read_database(target)) as con:
+            with contextlib.closing(cls._read_database(target)) as con:
                 con.execute("BEGIN")
-                self._validate_correction_schema(con)
+                cls._validate_correction_schema(con)
                 for kind, table in _RULE_TABLES.items():
-                    if kind == KIND_FOOTPRINT or self._has_table(con, table.name):
+                    if kind == KIND_FOOTPRINT or cls._has_table(con, table.name):
                         raw_rows[kind] = con.execute(table.select_all).fetchall()
-                _, states = self._correction_metadata(con)
+                _, states = cls._correction_metadata(con)
                 if scope == "global":
                     for _, source, status, message in states:
                         if status in {"pending", "deferred"}:
@@ -1386,22 +1403,19 @@ class Library:
                             )
                 unavailable = bool(issues)
         except (sqlite3.Error, OSError) as error:
-            issues.extend(self._storage_error(target, error).issues)
+            issues.extend(cls._storage_error(target, error).issues)
             unavailable = True
-        session_issues, session_warnings = self._migration_session_diagnostics.get(
-            str(Path(target).resolve()), ((), ())
-        )
         issues.extend(session_issues)
         warnings.extend(session_warnings)
         unavailable = unavailable or bool(session_issues)
         for kind, kind_rows in raw_rows.items():
-            stored, kind_issues, kind_corrections = self._stored_rows(
+            stored, kind_issues, kind_corrections = cls._stored_rows(
                 kind, kind_rows, target
             )
             rows.extend(stored)
             issues.extend(kind_issues)
             corrections.update(kind_corrections)
-        rows, conflicts = self._mark_conflicting_corrections(rows, target)
+        rows, conflicts = cls._mark_conflicting_corrections(rows, target)
         issues.extend(conflicts)
         state = (
             CorrectionState.UNAVAILABLE
@@ -1687,23 +1701,8 @@ class Library:
         if part is None:
             # Nothing that names a part, so there is nothing to look up.
             return {}
-        with contextlib.closing(sqlite3.connect(self.partsdb_file)) as con:
-            con.row_factory = dict_factory
-            cur = con.cursor()
-            query = """SELECT "LCSC Part" AS lcsc, "Stock" AS stock, "Library Type" AS type,
-                "MFR.Part" as part_no, "Manufacturer" AS manufacturer,
-                "Description" as description, "Package" as package,
-                "First Category" as category, "Second Category" as subcategory,
-                "Price" as price
-                FROM parts WHERE parts MATCH :number"""
-            # Quoted as a phrase so the number is looked up, not parsed.
-            cur.execute(query, {"number": f'"{part}"'})
-            # The FTS5 match is not exact, so the row still has to be confirmed.
-            # Comparing parsed values makes the two sides canonical by
-            # construction rather than by remembering to normalise both.
-            return next(
-                (n for n in cur.fetchall() if Lcsc.parse(n["lcsc"]) == part), {}
-            )
+        with contextlib.closing(self._read_database(self.partsdb_file)) as con:
+            return part_details(con, part)
 
     def is_download_running(self) -> bool:
         """Report the live worker claim independently of catalog readiness."""
@@ -1714,26 +1713,7 @@ class Library:
         """Check queryable catalog tables, optionally scanning database integrity."""
         try:
             with contextlib.closing(self._read_database(self.partsdb_file)) as con:
-                if check_integrity and con.execute(
-                    "PRAGMA quick_check(1)"
-                ).fetchone() != ("ok",):
-                    return False
-                fields = ", ".join(
-                    f'parts."{field}"'
-                    for field in [*DB_FIELDS, "Second Category", "Solder Joint"]
-                )
-                first = con.execute(f"SELECT {fields} FROM parts LIMIT 1").fetchone()
-                number = str(first[0]) if first else "C1"
-                phrase = '"' + number.replace('"', '""') + '"'
-                con.execute(
-                    f"SELECT {fields} FROM parts WHERE parts MATCH ? LIMIT 1",
-                    (phrase,),
-                ).fetchone()
-                con.execute(
-                    'SELECT categories."First Category", categories."Second Category" '
-                    "FROM categories LIMIT 1"
-                ).fetchone()
-                # Metadata is optional: the window title has a no-metadata fallback.
+                validate_catalog(con, check_integrity=check_integrity)
             return True
         except (sqlite3.Error, OSError) as error:
             self.logger.warning("Parts catalog is unavailable: %s", error)
@@ -1838,10 +1818,8 @@ class Library:
         library_config = LIBRARY_CONFIGS[self.selected_library]
 
         # Define basic variables
-        url_stub = "https://bouni.github.io/kicad-jlcpcb-tools/"
-        cnt_file = library_config.chunk_file_name
         progress_file = os.path.join(self.datadir, f"{library_config.name}.progress")
-        chunk_file_stub = library_config.name.replace(".db", ".db.zip.")
+        chunk_file_stub = f"{library_config.name}.zip."
         completed_chunks = set()
 
         self.logger.debug("Starting download of JLCPCB parts database...")
@@ -1859,23 +1837,7 @@ class Library:
 
         # Get the total number of chunks to download
         try:
-            r = requests.get(
-                url_stub + cnt_file, allow_redirects=True, stream=True, timeout=300
-            )
-            if r.status_code != requests.codes.ok:
-                wx.PostEvent(
-                    self.parent,
-                    MessageEvent(
-                        title="HTTP GET Error",
-                        text=f"Failed to fetch count of database parts, error code {r.status_code}\n"
-                        + "URL was:\n"
-                        f"'{url_stub + cnt_file}'",
-                        style="error",
-                    ),
-                )
-                return False
-
-            total_chunks = int(r.text)
+            total_chunks = int(catalog_file(library_config.chunk_file_name).text)
         except Exception as e:
             wx.PostEvent(
                 self.parent,
@@ -1886,6 +1848,10 @@ class Library:
                 ),
             )
             return False
+
+        def report_progress(percent: float) -> None:
+            """Show progress for the current download segment."""
+            wx.PostEvent(self.parent, DownloadProgressEvent(value=percent))
 
         # Re-download incomplete or missing chunks
         for i in range(total_chunks):
@@ -1900,7 +1866,9 @@ class Library:
                     try:
                         expected_size = int(
                             requests.head(
-                                url_stub + chunk_file, timeout=300
+                                CATALOG_URL + chunk_file,
+                                headers={"Accept-Encoding": "identity"},
+                                timeout=300,
                             ).headers.get("Content-Length", 0)
                         )
                         actual_size = os.path.getsize(chunk_path)
@@ -1929,36 +1897,11 @@ class Library:
             # Download the chunk
             try:
                 with open(chunk_path, "wb") as f:
-                    r = requests.get(
-                        url_stub + chunk_file,
-                        allow_redirects=True,
-                        stream=True,
-                        timeout=300,
-                    )
-                    if r.status_code != requests.codes.ok:
-                        wx.PostEvent(
-                            self.parent,
-                            MessageEvent(
-                                title="Download Error",
-                                text=f"Failed to download chunk {chunk_index}, error code {r.status_code}\n"
-                                + "URL was:\n"
-                                f"'{url_stub + chunk_file}'",
-                                style="error",
-                            ),
-                        )
-                        return False
-
-                    size = int(r.headers.get("Content-Length", 0))
+                    response = catalog_file(chunk_file, stream=True)
                     self.logger.debug(
-                        "Downloading chunk %d/%d (%.2f MB)",
-                        chunk_index,
-                        total_chunks,
-                        size / 1024 / 1024,
+                        "Downloading chunk %d/%d", chunk_index, total_chunks
                     )
-                    for data in r.iter_content(chunk_size=4096):
-                        f.write(data)
-                        progress = f.tell() / size * 100
-                        wx.PostEvent(self.parent, DownloadProgressEvent(value=progress))
+                    write_chunk(response, f, report_progress)
                     self.logger.debug("Chunk %d downloaded successfully.", chunk_index)
 
                 # Update progress file after successful download
@@ -2533,3 +2476,32 @@ class Library:
                 return None
             except sqlite3.OperationalError:
                 return None
+
+
+def load_generation_corrections(
+    project_db: Path,
+    global_db: Optional[Path] = None,  # noqa: UP045
+    *,
+    no_corrections: bool = False,
+) -> tuple[AnyCorrection, ...]:
+    """Read saved project rules or the explicitly chosen global fallback for CI."""
+    if global_db is not None and no_corrections:
+        raise ValueError("Choose either --global-db or --no-corrections")
+    if not Library.project_uses_global_corrections(project_db):
+        snapshot = Library.read_correction_database(str(project_db), "local")
+    elif global_db is not None:
+        snapshot = Library.read_correction_database(str(global_db), "global")
+    elif no_corrections:
+        return ()
+    else:
+        raise ValueError(
+            f"No project corrections in {project_db}. Supply --global-db PATH "
+            "or use --no-corrections for uncorrected placements."
+        )
+    if snapshot.corrections is None:
+        raise CorrectionDataError(snapshot.issues)
+    logger = logging.getLogger(__name__)
+    for warning in snapshot.warnings:
+        logger.warning("%s", warning)
+    logger.info("Using %s corrections from %s", snapshot.scope, snapshot.db_path)
+    return snapshot.corrections

@@ -6,9 +6,17 @@ the records it returns hold no SWIG object.
 
 from collections.abc import Callable, Sequence
 import logging
+from pathlib import Path
 from typing import Any, Optional
 
-from .. import BOARD_UNREAD, BoardChanged, BoardLock, BoardUnread, Unsupported
+from .. import (
+    BOARD_UNREAD,
+    BackendError,
+    BoardChanged,
+    BoardLock,
+    BoardUnread,
+    Unsupported,
+)
 from ..records import (
     BoardInfo,
     BoardLayers,
@@ -24,7 +32,7 @@ from ..records import (
 from .board_view import SwigBoardView
 from .copper import read_copper_facts
 from .dialects import select
-from .fab import export_drill, export_gerbers
+from .fab import count_placeholders, export_drill, export_gerbers
 from .net_classes import read_net_classes
 from .read import board_identity, read_info, read_layers, read_snapshot, unguarded
 from .settings import settings_dir
@@ -36,8 +44,30 @@ _LOGGER = logging.getLogger(__name__)
 Commit = Callable[[Callable[[], None]], None]
 
 
+class SavedBoard:
+    """Use one loaded board for all native calls without replacing pcbnew.GetBoard."""
+
+    def __init__(self, pcbnew: Any, path: Path) -> None:
+        self._pcbnew = pcbnew
+        self._board = pcbnew.LoadBoard(str(path.resolve(strict=True)))
+        if self._board is None:
+            raise BackendError(f"KiCad could not load the board: {path}")
+
+    def GetBoard(self) -> Any:  # noqa: N802
+        """Return the board this provider owns until it closes."""
+        return self._board
+
+    def __getattr__(self, name: str) -> Any:
+        """Pass the remaining operations through to the native bindings."""
+        return getattr(self._pcbnew, name)
+
+    def close(self) -> None:
+        """Release the board before its wx runtime shuts down."""
+        self._board = None
+
+
 class SwigBackend:
-    """Read and edit the board open in KiCad's PCB editor.
+    """Read and edit the board supplied by KiCad or a SavedBoard.
 
     It speaks the dialect of the KiCad major ``pcbnew`` belongs to, chosen
     when it is made; a major with no dialect raises Unsupported.
@@ -65,6 +95,11 @@ class SwigBackend:
         self.capabilities = Capabilities(
             str(pcbnew.GetMajorMinorVersion()), self._dialect.layer_plots
         )
+
+    @property
+    def pcbnew(self) -> Any:
+        """Supply impedance rendering with the same native board as fabrication."""
+        return self._pcbnew
 
     def _board(self) -> Any:
         """Return the editor's board, or raise BoardChanged when it has none."""
@@ -139,6 +174,22 @@ class SwigBackend:
     def export_drill(self, directory: str) -> None:
         """Write the open board's drill files and their maps."""
         export_drill(self._board(), self._pcbnew, directory)
+
+    def count_order_number_placeholders(self) -> int:
+        """Count order and serial number placeholders on either silkscreen."""
+        return count_placeholders(self._board(), self._pcbnew)
+
+    def save_prepared_board(self, path: Path) -> None:
+        """Write a new, private DRC input with the current fills and no project save."""
+        board = self._board()
+        # The raw writer skips project synchronization. Check the destination
+        # in Python first since native I/O errors can abort the interpreter.
+        with path.open("xb"):
+            pass
+        manager = getattr(self._pcbnew, "PCB_IO_MGR", None) or self._pcbnew.IO_MGR
+        manager.Save(manager.KICAD_SEXP, str(path), board)
+        if not path.stat().st_size:
+            raise BackendError(f"KiCad could not write the prepared board: {path}")
 
     def refill_zones(self) -> None:
         """Fill the open board's zones, once the lock admits the board."""

@@ -433,6 +433,7 @@ class FakeBackend:
         self.text_variables: dict[str, str] = {}
         self.aux_origin_nm = (0, 0)
         self.board_layers = board_layers()
+        self.order_number_placeholders = 0
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
         self.gerber_jobs: list[GerberJob] = []
@@ -560,6 +561,11 @@ class FakeBackend:
         """Return the zones without copper."""
         self.info()
         return self.zones
+
+    def count_order_number_placeholders(self) -> int:
+        """Return the number of silkscreen placeholders the test supplied."""
+        self.info()
+        return self.order_number_placeholders
 
     def _prepare(self, edits: Sequence[ComponentEdit]) -> list[_Planned]:
         """Check a batch against the board, and work out what each edit leads to."""

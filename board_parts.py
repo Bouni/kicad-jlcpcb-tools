@@ -15,6 +15,7 @@ from .part_assignments import (
     is_assignment_alias,
     resolve_assignment,
 )
+from .part_fields import is_mpn_field, mentions_part_number
 
 # The parts list shows footprints whose reference starts with a letter, digit,
 # underscore or hyphen.
@@ -42,47 +43,51 @@ ASSEMBLY_FACTS = (
     "exclude_from_bom",
     "exclude_from_pos",
     "is_dnp",
+    "is_artwork",
 )
 
-# What makes two footprints one part to place, beyond the short footprint
-# name the CSV files show: two libraries can each hold a "Power" footprint.
-PLACEMENT_FACTS = ("footprint_lib_id", "pad_count", "has_tht")
 
+def manufacturer_number(state: ComponentState) -> str:
+    """Return a footprint's MPN in one variant, or "" for none.
 
-def require_matching_copies(parts: Iterable[dict[str, Any]]) -> None:
-    """Refuse footprints that share a reference but not what is assembled there.
-
-    A panel repeats every reference once per board. Its copies agree, so the
-    BOM names the reference once, as JLC requires, and each copy is placed.
-    Copies that differ, even only in the library their footprint comes from,
-    its solder joints or whether one is through-hole, could take another
-    footprint's part, so they stop generation, and every such reference is
-    named. Copies whose own flags
-    keep them out of both outputs (DNP, or excluded from the BOM and the
-    position file), such as logos still named REF**, take no part, so they
-    match one another whatever else they carry.
+    Several fields can hold one. Numbers that differ are all given.
     """
-    seen: dict[str, tuple[Any, ...]] = {}
-    differing: dict[str, None] = {}
-    for part in parts:
-        absent = part.get("is_dnp", False) or (
-            part["exclude_from_bom"] and part["exclude_from_pos"]
-        )
-        facts = (
-            ()
-            if absent
-            else tuple(
-                part.get(key, False) for key in (*ASSEMBLY_FACTS, *PLACEMENT_FACTS)
-            )
-        )
-        if seen.setdefault(part["reference"], facts) != facts:
-            differing[part["reference"]] = None
-    if differing:
-        raise ValueError(
-            "Footprints that share a reference carry different parts, values, "
-            f"footprints or flags: {', '.join(differing)}. Make the copies match, "
-            "or give each footprint its own reference, before generating."
-        )
+    texts = {
+        field.text.strip() for name, field in state.fields.items() if is_mpn_field(name)
+    }
+    return ", ".join(sorted(texts - {""}))
+
+
+def is_artwork(
+    component: ComponentRecord, state: ComponentState, assignment: ResolvedAssignment
+) -> bool:
+    """Return whether a footprint is a drawing in one variant, as a logo is.
+
+    It has no pads, no LCSC number and no MPN, so there is no part to order or
+    place, whatever its flags say. A heatsink has no pads either, but its part
+    number says it is one. Two LCSC numbers that conflict count as having one.
+    """
+    return (
+        not component.pads
+        and assignment.status not in ("valid", "conflict")
+        and not manufacturer_number(state)
+    )
+
+
+def unread_number(state: ComponentState, assignment: ResolvedAssignment) -> str:
+    """Return the part number text that is neither one LCSC number nor an MPN.
+
+    Somebody typed it for a part, so a footprint left out as artwork in spite
+    of it is worth a warning.
+    """
+    invalid = assignment.status == "invalid"
+    texts = [alias.text for alias in assignment.aliases] if invalid else []
+    texts += [
+        field.text
+        for name, field in state.fields.items()
+        if mentions_part_number(name) and not is_assignment_alias(name)
+    ]
+    return ", ".join(text.strip() for text in texts if text.strip())
 
 
 def is_in_bom(part: dict[str, Any], include_unassigned: bool) -> bool:
@@ -91,7 +96,8 @@ def is_in_bom(part: dict[str, Any], include_unassigned: bool) -> bool:
     ``include_unassigned`` keeps a part with no LCSC number.
     """
     return not (
-        part["exclude_from_bom"]
+        part["is_artwork"]
+        or part["exclude_from_bom"]
         or part.get("is_dnp", False)
         or (not include_unassigned and not part["lcsc"])
     )
@@ -132,36 +138,21 @@ def placement_sides(
     """Return the sides, "top" or "bottom", of each reference's footprints.
 
     A panel repeats each reference once per board, and a copy can sit on the
-    other side, so one reference can be placed on both. References with no
-    footprint on the board are left out.
+    other side, so one reference can be placed on both. Artwork is not placed.
+    References with no part on the board are left out.
     """
     sides = {}
     for reference in references:
-        found = snapshot.by_reference(reference)
-        if found:
-            sides[reference] = frozenset(component.side for component in found)
-    return sides
-
-
-def with_current_flags(
-    rows: Iterable[dict[str, Any]], snapshot: BoardSnapshot
-) -> list[dict[str, Any]]:
-    """Return the rows still on the board, with their footprint's BOM and DNP flags.
-
-    A reference that repeats takes the flags of the footprint a lookup finds.
-    """
-    current = []
-    for row in rows:
-        component = find_component(snapshot, row["reference"])
-        if component is not None:
-            current.append(
-                {
-                    **row,
-                    "exclude_from_bom": component.default.exclude_from_bom,
-                    "is_dnp": component.default.dnp,
-                }
+        found = frozenset(
+            component.side
+            for component in snapshot.by_reference(reference)
+            if not is_artwork(
+                component, component.default, default_assignment(component)[0]
             )
-    return current
+        )
+        if found:
+            sides[reference] = found
+    return sides
 
 
 def repeated_field_names(snapshot: BoardSnapshot) -> list[tuple[str, str]]:
@@ -256,5 +247,10 @@ def part_facts(component: ComponentRecord) -> dict[str, Any]:
         **flags,
         "pad_count": pad_count,
         "has_tht": has_tht,
+        "is_artwork": is_artwork(component, state, assignment),
+        "unread_number": unread_number(state, assignment),
+        "mpn": manufacturer_number(state),
+        "side": component.side,
+        "position_nm": component.position_nm,
         "assembly_flags": json.dumps(flags, sort_keys=True),
     }

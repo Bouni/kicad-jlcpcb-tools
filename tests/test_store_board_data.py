@@ -170,6 +170,23 @@ def test_panel_copies_name_their_reference_once_in_the_bom(
     ]
 
 
+@pytest.mark.parametrize("logo_first", [True, False])
+def test_a_logo_comes_before_the_part_that_shares_its_reference(
+    store_module: ModuleType, tmp_path: Path, logo_first: bool
+) -> None:
+    """The window keeps the last row of a reference for its price and details."""
+    logo = Footprint("REF**", lcsc="")
+    logo.pads = []
+    footprints = [logo, Footprint("REF**")]
+    board = Board(*footprints if logo_first else reversed(footprints), Footprint("A1"))
+    store = make_store(store_module, tmp_path, board)
+    assert [(row["reference"], row["lcsc"]) for row in store.read_all()] == [
+        ("A1", "C100"),
+        ("REF**", ""),
+        ("REF**", "C100"),
+    ]
+
+
 def test_bom_grouping_reads_parts_given_once_through(
     store_module: ModuleType, tmp_path: Path
 ) -> None:
@@ -188,7 +205,7 @@ def test_copies_kept_in_one_output_must_still_match(
     first, second = Footprint(), Footprint(lcsc="C200")
     first.attributes = second.attributes = attributes
     store = make_store(store_module, tmp_path, Board(first, second))
-    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+    with pytest.raises(ValueError, match="don't match: R1\\."):
         store.read_bom_parts()
 
 
@@ -226,7 +243,7 @@ def test_copies_that_disagree_cannot_collapse_into_one_bom_row(
     for name, value in change.items():
         setattr(copy, name, value)
     store = make_store(store_module, tmp_path, Board(Footprint(), copy))
-    with pytest.raises(ValueError, match="share a reference.*: R1\\."):
+    with pytest.raises(ValueError, match="don't match: R1\\."):
         store.read_bom_parts()
 
 
@@ -249,7 +266,7 @@ def test_copies_must_be_one_footprint_not_just_one_name(
     for name, value in change.items():
         setattr(copy, name, value)
     store = make_store(store_module, tmp_path, Board(first, copy))
-    with pytest.raises(ValueError, match="share a reference.*: J1\\."):
+    with pytest.raises(ValueError, match="don't match: J1\\."):
         store.read_bom_parts()
 
 
