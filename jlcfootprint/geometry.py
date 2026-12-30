@@ -223,14 +223,15 @@ def pad_pitch(pads: list[Pad]) -> Optional[float]:
     between its two nearest terminals, in millimetres, on a KiCad footprint or a
     JLC drawing alike.  None when fewer than two distinct numbers carry a
     position, so a one-pad drawing reports nothing rather than zero.  Pads sharing
-    a number (a DPAK's tab and its stub) are one terminal and never set the pitch.
+    a number (a DPAK's tab and its stub) are one terminal and never set the pitch,
+    and neither do pads drawn on the same spot (a USB-C receptacle's A1 and B12).
     """
     named = named_pads(pads)
     distances = [
         math.hypot(one.x - other.x, one.y - other.y)
         for index, one in enumerate(named)
         for other in named[index + 1 :]
-        if one.number != other.number
+        if one.number != other.number and (one.x, one.y) != (other.x, other.y)
     ]
     return min(distances) if distances else None
 

@@ -135,7 +135,7 @@ def _why_not(placement: CplPlacement, verdict: StoredVerdict) -> str:
 
 
 def _rule(rule: Rule) -> str:
-    """Return what a correction rule does to a part, as the user entered it."""
+    """Return what a correction rule does to a part."""
     return f"{rule.turn}°{rule.shift}"
 
 

@@ -301,7 +301,7 @@ def test_needs_follows_a_live_row_through_its_pieces(cache):
     assert part.record.symbol_pins == symbol.pins
     assert part.record.symbol_shapes == symbol.shapes
     assert part.record.package_name == record.package_name
-    assert part.fetched_at == 12
+    assert (part.fetched_at, part.footprint_fetched_at) == (12, 11)
     assert not cache.store_symbol("C9", symbol, now=12)
     # A part whose lookup named no symbol is complete once its footprint is in.
     cache.store_lookup("C2", "", "fp-1", now=10)

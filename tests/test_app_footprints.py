@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from .app_footprints_support import app, checking
-from .jlcfootprint_fetch_support import alias, led, sot23
+from .jlcfootprint_fetch_support import alias, led, sod323, sot23
 
 __all__ = ["app", "checking"]
 
@@ -95,6 +95,130 @@ def test_the_rows_say_what_the_check_made_of_a_part(
         "✓",
         f"Turned 90° as you set it.\nJLC's footprint gives 180°.\n{names}",
     )
+
+
+def test_the_details_of_a_part_are_of_the_board_and_the_rules_given(
+    checking: SimpleNamespace,
+) -> None:
+    """They have what the CPL has, and JLC's pads once they have arrived."""
+    session = checking.session(
+        checking.part(sot23("Q1")),
+        checking.part(sot23("Q2")),
+        checking.part(sot23("Q3", lcsc="")),
+        checking.part(sod323("D1", "KA", lcsc="C404")),
+    )
+    footprints = session.footprints
+    assert footprints.detail("Q1", ()) is None, "the check is not running"
+    _refresh(session)
+    waiting = footprints.detail("Q1", ())
+    assert waiting.comparison.record is None
+    checking.answer()
+    rule = checking.app.load("correction_data").LcscCorrection("C404", 90, (0, 0))
+    detail = footprints.detail("Q1", (rule,))
+    assert (detail.part.reference, detail.turn) == ("Q1", 180)
+    assert detail.is_aligned
+    assert [each.reference for each in detail.sharing] == ["Q1", "Q2"]
+    assert len(detail.comparison.pads) == 3
+    assert detail.comparison.fetched_at == int(checking.clock())
+    # EasyEDA does not know this one, so its rule places it.
+    assert footprints.detail("D1", (rule,)).turn == 90
+    unread = footprints.detail("D1", None)
+    assert (unread.turn, unread.rules_known) == (0, False)
+    for reference in ("Q3", "Q9"):
+        assert footprints.detail(reference, ()) is None
+
+
+@pytest.mark.parametrize("side", ["top", "bottom"])
+def test_the_middle_of_a_part_is_where_the_cpl_puts_it(
+    checking: SimpleNamespace, side: str
+) -> None:
+    """On the board, the box around the pads of a part at 30 degrees is another one."""
+    part = checking.part(sot23("Q1"), position_nm=(50_000_000, 30_000_000))
+    placed = replace(
+        part, side=side, orientation_deg=30.0, position_nm=(51_000_000, 30_500_000)
+    )
+    session = checking.session(placed)
+    _refresh(session)
+    detail = session.footprints.detail("Q1", ())
+    row = checking.app.load("placements").jlc_cpl_row
+    by_pads, by_middle = (
+        [float(axis) for axis in row(placed, (0, 0), 0, at, ("Q1", "", ""))[3:5]]
+        for at in (None, detail.middle)
+    )
+    assert by_middle == pytest.approx(by_pads, abs=2e-6)
+    assert by_pads == [50.0, -30.0]
+    assert detail.middle != pytest.approx((-1.0, -0.5), abs=0.1), "it is turned back"
+
+
+def test_the_details_place_a_part_at_jlcs_origin_as_the_cpl_does(
+    checking: SimpleNamespace,
+) -> None:
+    """Only with that setting on, and only a part whose origin is known."""
+    session = checking.session(
+        checking.part(sot23("Q1")), checking.part(sot23("Q2", lcsc="C404"))
+    )
+    _refresh(session)
+    checking.answer()
+    for exact in (False, True):
+        session.settings["jlcfootprint"]["exact_origin"] = exact
+        placed = [
+            session.footprints.detail(name, ()).placement.at_origin
+            for name in ("Q1", "Q2")
+        ]
+        assert placed == [exact, False]
+
+
+def test_a_part_gone_from_the_board_has_no_details(checking: SimpleNamespace) -> None:
+    """The list still has it until it is filled again."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    session.board = replace(session.board, components=())
+    assert session.footprints.detail("Q1", ()) is None
+
+
+def test_the_details_are_of_the_footprint_and_not_of_its_reference(
+    checking: SimpleNamespace,
+) -> None:
+    """Another can have the same reference, and lie at another angle."""
+    first = checking.part(sot23("Q1"), uuid="first")
+    other = replace(checking.part(sot23("Q1"), uuid="other"), orientation_deg=90.0)
+    session = checking.session(first, other)
+    _refresh(session)
+    checking.answer()
+    shown = [session.footprints.detail(key, ()) for key in ("first", "other")]
+    assert [detail.part.key for detail in shown] == ["first", "other"]
+    assert [detail.kicad_angle for detail in shown] == [0, 90]
+
+
+def test_the_details_say_whether_the_cpl_has_the_part(
+    checking: SimpleNamespace,
+) -> None:
+    """One that is not placed is checked and shown all the same."""
+    session = checking.session(
+        checking.part(sot23("Q1")),
+        checking.part(sot23("Q2"), dnp=True),
+        checking.part(sot23("Q3"), exclude_from_pos=True),
+    )
+    _refresh(session)
+    placed = [
+        session.footprints.detail(name, ()).is_placed for name in ("Q1", "Q2", "Q3")
+    ]
+    assert placed == [True, False, False]
+
+
+def test_a_cache_that_cannot_be_read_leaves_the_rest_of_the_details(
+    checking: SimpleNamespace,
+) -> None:
+    """The verdict is in memory, so the part keeps its turn and its sign."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+    checking.checks[-1].cache.path = str(checking.folder)
+    detail = session.footprints.detail("Q1", ())
+    assert detail.turn == 180
+    assert not detail.is_aligned
+    assert detail.comparison.problem == "unable to open database file"
+    assert not session.notices
 
 
 def test_a_check_that_cannot_run_says_so_on_every_part_it_would_cover(

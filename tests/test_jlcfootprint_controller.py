@@ -4,13 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import product
 import logging
+from pathlib import Path
 import sqlite3
 
 import pytest
 
 from jlcfootprint import controller
 from jlcfootprint.cache import Cache
-from jlcfootprint.controller import FootprintCheck
+from jlcfootprint.controller import Comparison, FootprintCheck
 from jlcfootprint.easyeda_client import FOOTPRINT, SYMBOL
 from jlcfootprint.kicad_adapter import BoardPart
 from jlcfootprint.resolver import SKIPPED_PADS_NOTE
@@ -879,6 +880,14 @@ def test_a_cache_that_fails_is_not_tried_for_each_part_given_up_on(
     assert {verdict(session, part).status for part in parts} == {FAILED}
 
 
+def test_a_closer_look_says_how_old_the_footprint_is(session):
+    """It may have come with another part number, long before this one was looked up."""
+    session.check.cache.store(alias("C9"), 10)
+    session.check.refresh([sot23("Q1")])
+    session.check.worker.run_pending()
+    assert session.check.compare(sot23("Q1")).fetched_at == 10
+
+
 def test_parts_that_cannot_be_judged_by_a_new_footprint_say_so(session, monkeypatch):
     """A cache that fails then leaves no part waiting for an answer that has come."""
     session.client.records["C9"] = alias("C9")
@@ -899,6 +908,27 @@ def test_parts_that_cannot_be_judged_by_a_new_footprint_say_so(session, monkeypa
 def test_a_part_no_refresh_has_seen_is_pending(session):
     """Nothing passes for checked that was not."""
     assert verdict(session, sot23("Q1")).status == PENDING
+
+
+def test_a_closer_look_compares_a_part_with_what_the_cache_has(session, monkeypatch):
+    """It agrees with the verdict, and is short of whatever is missing."""
+    part = sot23("Q1")
+    session.check.refresh([part])
+    assert session.check.compare(part) == Comparison()
+    session.check.worker.run_pending()
+    closer = session.check.compare(part)
+    assert closer.record == session.check.cache.part("C2132").record
+    assert closer.solved.rotation == verdict(session, part).rotation
+    assert closer.solved.placement is not None
+    assert sorted(pad.number for pad in closer.pads) == ["1", "2", "3"]
+
+    def trip(*_args):
+        raise ValueError("odd data")
+
+    monkeypatch.setattr(controller, "resolve_record", trip)
+    assert session.check.compare(part) == Comparison(closer.record, closer.fetched_at)
+    session.check.cache.path = str(Path(session.check.cache.path).parent)
+    assert session.check.compare(part).problem == "unable to open database file"
 
 
 def test_a_lookup_answered_after_stop_is_dropped(session):

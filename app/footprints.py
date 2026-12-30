@@ -23,15 +23,17 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from ..board_parts import is_listed, is_placed
+from ..board_parts import is_listed, is_placed, part_facts
 from ..correction_data import AnyCorrection, match_correction
 from ..jlcfootprint.cache import FILENAME, Cache, clear_file
 from ..jlcfootprint.controller import CheckedPart, FootprintCheck, Waiting, reason
-from ..jlcfootprint.kicad_adapter import BoardPart, board_part
+from ..jlcfootprint.detail import PartDetail
+from ..jlcfootprint.kicad_adapter import BoardPart, board_part, local_point
 from ..jlcfootprint.presentation import BLANK, NO_DATA, Sign, sign_of
 from ..jlcfootprint.report import CplPlacement, Rule, some_of
 from ..jlcfootprint.verdicts import VerdictStore
 from ..jlcfootprint.worker import Buckets, describe_seconds, estimate_seconds
+from ..placements import placement_angle, placement_centre
 from .assignments import Outcome
 from .notify import Message
 
@@ -131,6 +133,32 @@ class Footprints:
             self._placement(checked, part, corrections or ()),
             checked.package,
             corrections is not None,
+        )
+
+    def detail(
+        self, key: str, corrections: Optional[Sequence[AnyCorrection]]
+    ) -> Optional[PartDetail]:
+        """Return all that is known of a listed part, None for one not checked.
+
+        ``corrections`` are as for ``sign``.
+        """
+        found = self._listed.get(key)
+        if self.check is None or found is None or not found.lcsc:
+            return None
+        components = self.session.board.components
+        component = next((each for each in components if each.key == key), None)
+        if component is None:
+            return None
+        checked = self.check.checked(found)
+        return PartDetail(
+            found,
+            self._placement(checked, part_facts(component), corrections or ()),
+            placement_angle(component),
+            local_point(placement_centre(component), component),
+            is_placed(component),
+            self.check.sharing(found),
+            corrections is not None,
+            self.check.compare(found),
         )
 
     def _placement(

@@ -23,14 +23,20 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 import logging
+import math
 import sqlite3
 import threading
 import time
 from typing import Any, NamedTuple, Optional
 
 from .cache import Cache
+from .drawing import drawing_marks
 from .easyeda_client import FOOTPRINT, SYMBOL, EasyEdaClient
+from .easyeda_parse import ComponentRecord
+from .geometry import Pad, easyeda_pads_to_mm
 from .kicad_adapter import BoardPart
+from .records import DrawingMarks
+from .resolver import Verdict
 from .resolving import resolve_record
 from .verdicts import FAILED, PENDING, StoredVerdict, VerdictStore
 from .worker import LOOKUP, Buckets, FetchWorker, describe_seconds, estimate_seconds
@@ -84,6 +90,20 @@ class CheckedPart:
     def text(self) -> Optional[str]:
         """Return the turn as the parts list shows it, None to leave it to the rules."""
         return None if self.verdict is None else self.verdict.display_text
+
+
+class Comparison(NamedTuple):
+    """What EasyEDA has on a part, and the part compared with it once more.
+
+    ``solved`` has what is not kept of a verdict, such as how the pads lie on JLC's.
+    """
+
+    record: Optional[ComponentRecord] = None  # None until EasyEDA has answered
+    fetched_at: int = 0  # when its footprint was, or the part if it has none
+    pads: tuple[Pad, ...] = ()  # JLC's, in mm
+    marks: Optional[DrawingMarks] = None
+    solved: Optional[Verdict] = None
+    problem: str = ""  # why the cache can't be read
 
 
 @dataclass(frozen=True)
@@ -218,6 +238,43 @@ class FootprintCheck:
             state = self.states.get(target)
             package = self.packages.get(part.lcsc, "")
         return CheckedPart(part, state or StoredVerdict(*target[:3]), package)
+
+    def compare(self, part: BoardPart) -> Comparison:
+        """Compare a part with what the cache has on it now, for a closer look at it."""
+        try:
+            cached = self.cache.part(part.lcsc)
+        except Exception as problem:
+            logger.debug("jlcfootprint: the cache can't be read", exc_info=True)
+            return Comparison(problem=reason(problem))
+        if cached is None:
+            return Comparison()
+        record = cached.record
+        known = Comparison(record, cached.footprint_fetched_at or cached.fetched_at)
+        try:
+            return known._replace(
+                # One without a place or a size can't be drawn, and gets no turn.
+                pads=tuple(
+                    pad
+                    for pad in easyeda_pads_to_mm(record.pads)
+                    if math.isfinite(
+                        pad.x + pad.y + pad.width + pad.height + pad.rotation
+                    )
+                ),
+                marks=drawing_marks(
+                    record.symbol_shapes,
+                    record.footprint_shapes,
+                    record.footprint_origin,
+                ),
+                solved=resolve_record(
+                    part.pads, part.footprint_name, record, part.courtyard
+                ),
+            )
+        except Exception:
+            # Its verdict says so already: judging it has failed on the same data.
+            logger.debug(
+                "jlcfootprint: comparing %s failed", part.reference, exc_info=True
+            )
+            return known
 
     def waits(self, parts: Iterable[BoardPart]) -> Waiting:
         """Return which of these parts wait for their data, and how long all of it takes.

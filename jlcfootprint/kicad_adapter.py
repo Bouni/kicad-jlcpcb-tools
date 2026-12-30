@@ -81,6 +81,14 @@ def _to_local(
     return round(local_x) / NM_PER_MM, round(local_y) / NM_PER_MM
 
 
+def local_point(
+    point_nm: tuple[int, int], component: ComponentRecord
+) -> tuple[float, float]:
+    """Return a board point in the frame of ``footprint_pads``, in mm."""
+    x, y = _to_local(*point_nm, component)
+    return x, -y if component.side == "bottom" else y
+
+
 def is_soldered(pad: Any) -> bool:
     """Return True for a pad that is soldered: on copper and not an NPTH hole."""
     return pad.kind != "npth" and pad.on_copper

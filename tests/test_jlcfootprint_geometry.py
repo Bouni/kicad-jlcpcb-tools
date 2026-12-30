@@ -199,6 +199,8 @@ def test_pad_pitch_is_the_nearest_two_terminals():
     ]
     # The two pad 2s are 5 mm apart and the stub sits 2.28 mm from pads 1 and 3.
     assert pad_pitch(dpak) == pytest.approx(2.28)
+    stacked = [*dpak, dpak[0]._replace(number="B12")]
+    assert pad_pitch(stacked) == pytest.approx(2.28)
     assert (
         pad_pitch([Pad("2", 0.0, -1.0, 6.0, 6.0), Pad("2", 0.0, 4.0, 1.0, 1.6)]) is None
     )

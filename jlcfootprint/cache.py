@@ -99,6 +99,8 @@ class CachedPart:
 
     record: ComponentRecord
     fetched_at: int
+    # Part numbers share footprints, so this one can be older than the part.
+    footprint_fetched_at: Optional[int] = None  # None without a footprint
 
 
 def compress(shapes: list[str]) -> Optional[bytes]:
@@ -258,7 +260,11 @@ class Cache:
                 float(package["origin_x"]),
                 float(package["origin_y"]),
             )
-        return CachedPart(record=record, fetched_at=int(row["fetched_at"]))
+        return CachedPart(
+            record=record,
+            fetched_at=int(row["fetched_at"]),
+            footprint_fetched_at=package and int(package["fetched_at"]),
+        )
 
     def has_package(self, puuid: str) -> bool:
         """Return True when a footprint with this uuid is stored."""
