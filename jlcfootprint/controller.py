@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 # How long the fetch thread leaves the lock alone between two parts of an answer.
 LET_GO_S = 0.0001
 
+# Why a part has no data once the worker asks EasyEDA for nothing more.
+GAVE_UP = "EasyEDA did not answer, so the check stopped asking"
+
 
 class Target(NamedTuple):
     """What one verdict is about: a part number on one footprint, as the resolver reads it.
@@ -135,6 +138,7 @@ class FootprintCheck:
             self._fetch,
             self._on_lookup,
             self._on_document,
+            self._on_tripped,
             buckets=buckets,
         )
         # Every request, retries included, spends the worker's tokens, and a stop
@@ -184,17 +188,7 @@ class FootprintCheck:
                     continue
                 self.states[target] = replace(state, status=PENDING, notes=None)
                 unjudged[target.lcsc] = None
-            asked = 0
-            for lcsc in unjudged:
-                if lcsc not in self.waiting:
-                    asked += not self._judge_or_ask(lcsc)
-        # A worker that has given up on EasyEDA asks for nothing it is given.
-        if asked and not self.worker.tripped:
-            logger.info(
-                "JLC footprint check: asking EasyEDA about %d part number(s), about %s",
-                asked,
-                describe_seconds(self.worker.estimate_seconds()),
-            )
+            self._settle(unjudged)
 
     def checked(self, part: BoardPart) -> CheckedPart:
         """Return a part with its verdict; one no refresh has seen is pending."""
@@ -265,6 +259,22 @@ class FootprintCheck:
     # ------------------------------------------------------------------
     # Judging and asking, with the lock held
     # ------------------------------------------------------------------
+
+    def _settle(self, lcscs: Collection[str]) -> None:
+        """Judge these part numbers from the cache, or ask for what it lacks."""
+        asked = 0
+        for lcsc in lcscs:
+            if lcsc not in self.waiting:
+                asked += not self._judge_or_ask(lcsc)
+        if self.worker.tripped:
+            # It takes no more requests, so nothing would ever answer these.
+            self._give_up([lcsc for lcsc in lcscs if lcsc in self.waiting], GAVE_UP)
+        elif asked:
+            logger.info(
+                "JLC footprint check: asking EasyEDA about %d part number(s), about %s",
+                asked,
+                describe_seconds(self.worker.estimate_seconds()),
+            )
 
     def _judge_or_ask(self, lcsc: str) -> bool:
         """Judge a part number from the cache, or queue what it still needs; say whether it was judged."""
@@ -449,6 +459,14 @@ class FootprintCheck:
             del self.waiting[lcsc]
             self._judge(lcsc)
         return True
+
+    def _on_tripped(self, _message: str) -> None:
+        """Give up on everything still waited for, as the worker has."""
+        with self.lock:
+            if not self.stopped:
+                given_up = list(self.waiting)
+                self._give_up(given_up, GAVE_UP)
+                self._tell(given_up)
 
 
 def reason(problem: Exception) -> str:

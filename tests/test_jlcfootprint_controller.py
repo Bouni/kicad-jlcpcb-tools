@@ -524,7 +524,7 @@ def test_the_time_left_counts_a_pause_before_a_retry(session):
 
 
 def test_nothing_is_waited_for_once_easyeda_is_given_up_on(session, caplog):
-    """Three failures in a row stop the queue; the parts left have no verdict."""
+    """Three failures in a row stop the queue; the parts left say why they have no verdict."""
     codes = [f"C{number}" for number in range(1, 5)]
     session.client.records = {code: alias(code) for code in codes}
     session.client.failing = {f"sym-{code}" for code in codes}
@@ -533,12 +533,21 @@ def test_nothing_is_waited_for_once_easyeda_is_given_up_on(session, caplog):
     session.check.worker.run_pending()
     assert session.check.worker.tripped
     assert "Generate asks again" in caplog.text
-    assert [verdict(session, part).status for part in parts].count(PENDING) == 1
-    assert session.check.waits(parts).references == ()
+    assert {verdict(session, part).status for part in parts} == {FAILED}
+    unasked = verdict(session, parts[-1]).notes
+    assert unasked == "EasyEDA did not answer, so the check stopped asking"
+    assert sorted(session.changes) == [("Q1",), ("Q2",), ("Q3",), ("Q4",)]
+    assert session.check.waits(parts) == controller.Waiting((), 0.0)
+
     caplog.clear()
+    q9 = sot23("Q9", "C9")
     with caplog.at_level(logging.INFO, logger="jlcfootprint.controller"):
-        session.check.refresh([*parts, sot23("Q9", "C9")])
+        session.check.refresh([*parts, q9])
     assert "asking EasyEDA" not in caplog.text
+    assert (verdict(session, q9).status, verdict(session, q9).notes) == (
+        FAILED,
+        unasked,
+    )
 
 
 def test_a_part_no_refresh_has_seen_is_pending(session):
