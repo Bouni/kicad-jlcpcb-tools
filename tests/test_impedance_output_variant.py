@@ -69,7 +69,9 @@ def _variant_controls(
         state.sources.append((current, netclass_source))
         return replace(
             model_snapshot,
-            context_digest=adapter._context_digest(current, factory, ())
+            context_digest=adapter._context_digest(
+                current, factory, (), ("F.Cu", "B.Cu")
+            )
             + state.version,
         )
 

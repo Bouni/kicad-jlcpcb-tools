@@ -74,6 +74,15 @@ class Catalog(Protocol):
         """Remember parts by footprint and value; return how many changed."""
         ...
 
+    def forget_part_preferences(
+        self, preferences: Sequence[tuple[str, str, str]]
+    ) -> int:
+        """Forget parts by footprint and value where the preference names them.
+
+        Return how many footprint and value pairs had one.
+        """
+        ...
+
 
 class PluginSession:
     """The board, the project's assignments and the catalog, behind plain calls.
@@ -300,8 +309,22 @@ class PluginSession:
         return self.assignments.clear(references)
 
     def toggle(self, references: Sequence[str], *, bom: bool, pos: bool) -> Outcome:
-        """Flip these references' BOM and position exclusions; see ``Assignments``."""
+        """Toggle these references' exclusions together; see ``Assignments``."""
         return self.assignments.toggle(references, bom=bom, pos=pos)
+
+    def set_exclusions(
+        self,
+        references: Sequence[str],
+        *,
+        exclude_from_bom: Optional[bool] = None,  # noqa: UP045
+        exclude_from_pos: Optional[bool] = None,  # noqa: UP045
+    ) -> Outcome:
+        """Set these references' exclusions; see ``Assignments.set_exclusions``."""
+        return self.assignments.set_exclusions(
+            references,
+            exclude_from_bom=exclude_from_bom,
+            exclude_from_pos=exclude_from_pos,
+        )
 
     # Part preferences
 

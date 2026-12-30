@@ -179,9 +179,8 @@ def test_shared_presentation_preserves_main_icons_and_computed_standard_cells() 
         assert model.GetValue(standard, column) == "✓"
         assert model.GetValue(ordinary, column) == "—"
         assert model.HasValue(ordinary, column) is True
-        for key in ("BOM_COL", "POS_COL", "DNP_COL"):
-            icon_column = model.columns[key]
-            assert model.GetValue(standard, icon_column) == ("", standard[icon_column])
+        icon_column = model.columns["DNP_COL"]
+        assert model.GetValue(standard, icon_column) == ("", standard[icon_column])
 
 
 @pytest.mark.parametrize("kind", ["board", "selector"])

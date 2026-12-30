@@ -18,6 +18,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_CASES = {
+    "tests/test_cli_impedance_native.py": 1,
     "tests/test_impedance_capture_examples.py": 20,
     "tests/test_impedance_capture_optimizations.py": 1,
     "tests/test_impedance_connector_captures.py": 2,

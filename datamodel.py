@@ -1,6 +1,6 @@
 """Implementation of the Datamodel for the parts list with natural sort."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 import logging
 from typing import Any, Optional
@@ -136,7 +136,7 @@ class PartListDataModel(_StockDataModel):
         self._order_notes: dict[str, tuple[str, str]] = {}
         self.stock_concern_refs: set[str] = set()
 
-        self.bom_pos_icons = [
+        self.populate_icons = [
             loadIconScaled(
                 "mdi-check-color.png",
                 scale_factor,
@@ -146,6 +146,9 @@ class PartListDataModel(_StockDataModel):
                 scale_factor,
             ),
         ]
+        # Called with the row, its column and the clicked state when the user
+        # clicks a BOM or POS checkbox. The cell changes once the board has.
+        self.on_inclusion_click: Optional[Callable[[list[Any], int, bool], None]] = None
         self.logger = logging.getLogger(__name__)
 
     def set_standard_only_refs(self, refs: Iterable[str]) -> None:
@@ -298,8 +301,8 @@ class PartListDataModel(_StockDataModel):
             "string",
             "string",
             "string",
-            "wxDataViewIconText",
-            "wxDataViewIconText",
+            "bool",
+            "bool",
             "wxDataViewIconText",
             "string",
             "string",
@@ -345,13 +348,8 @@ class PartListDataModel(_StockDataModel):
         row = self.ItemToObject(item)
         if col == self.columns["STANDARD_ONLY_COL"]:
             return self._assembly_indicator(row)
-        if col in [
-            self.columns["BOM_COL"],
-            self.columns["POS_COL"],
-            self.columns["DNP_COL"],
-        ]:
-            icon = row[col]
-            return dv.DataViewIconText("", icon)
+        if col == self.columns["DNP_COL"]:
+            return dv.DataViewIconText("", row[col])
         return row[col]
 
     def _encode_params_value(
@@ -377,9 +375,11 @@ class PartListDataModel(_StockDataModel):
     def SetValue(self, value, item, col):
         """Set value of an item."""
         row = self.ItemToObject(item)
+        if col in (self.columns["BOM_COL"], self.columns["POS_COL"]):
+            if self.on_inclusion_click is not None:
+                self.on_inclusion_click(row, col, bool(value))
+            return False
         if col in [
-            self.columns["BOM_COL"],
-            self.columns["POS_COL"],
             self.columns["DNP_COL"],
             self.columns["SIDE_COL"],
             self.columns["STANDARD_ONLY_COL"],
@@ -393,6 +393,11 @@ class PartListDataModel(_StockDataModel):
         value = super()._comparison_value(item, column)
         if column == self.columns["PARAMS_COL"]:
             return self._decode_params_value(value)
+        if column in (self.columns["BOM_COL"], self.columns["POS_COL"]):
+            return str(int(value))
+        if column == self.columns["DNP_COL"]:
+            populated, _not_populated = self.populate_icons
+            return str(int(self.ItemToObject(item)[column] is populated))
         return value
 
     def find_index(self, ref):
@@ -402,9 +407,9 @@ class PartListDataModel(_StockDataModel):
         except (ValueError, IndexError):
             return None
 
-    def get_bom_pos_icon(self, state: str):
-        """Get an icon for a state."""
-        return self.bom_pos_icons[int(state)]
+    def get_populate_icon(self, is_dnp: int) -> Any:
+        """Get the icon showing whether a part is populated."""
+        return self.populate_icons[int(is_dnp)]
 
     @staticmethod
     def get_side_label(side: str) -> str:
@@ -420,13 +425,9 @@ class PartListDataModel(_StockDataModel):
         else:
             data[self.columns["TRAILING_SPACER_COL"]] = ""
 
-        data[self.columns["BOM_COL"]] = self.get_bom_pos_icon(
-            data[self.columns["BOM_COL"]]
-        )
-        data[self.columns["POS_COL"]] = self.get_bom_pos_icon(
-            data[self.columns["POS_COL"]]
-        )
-        data[self.columns["DNP_COL"]] = self.get_bom_pos_icon(
+        for column in (self.columns["BOM_COL"], self.columns["POS_COL"]):
+            data[column] = not int(data[column])
+        data[self.columns["DNP_COL"]] = self.get_populate_icon(
             data[self.columns["DNP_COL"]]
         )
         data[self.columns["SIDE_COL"]] = self.get_side_label(
@@ -642,8 +643,8 @@ class PartListDataModel(_StockDataModel):
     ) -> None:
         """Show an item's BOM and position exclusions as the board holds them."""
         obj = self.ItemToObject(item)
-        obj[self.columns["BOM_COL"]] = self.bom_pos_icons[int(exclude_from_bom)]
-        obj[self.columns["POS_COL"]] = self.bom_pos_icons[int(exclude_from_pos)]
+        obj[self.columns["BOM_COL"]] = not exclude_from_bom
+        obj[self.columns["POS_COL"]] = not exclude_from_pos
         self.ItemChanged(self.ObjectToItem(obj))
 
 

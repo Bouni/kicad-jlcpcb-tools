@@ -141,6 +141,174 @@ def test_comments_between_native_property_arguments_do_not_hide_existing_alias(
     assert "LCSC" not in target.fields
 
 
+@pytest.mark.parametrize("excluded", [False, True], ids=["in-bom", "excluded"])
+def test_private_metadata_survives_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, excluded: bool
+) -> None:
+    """Two library notes on one placed symbol must not block its public edits."""
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '    (property "LCSC"',
+        '    (property private "KLC_S3.3" "Body outline")\n'
+        '    (property private "KLC_S4.1" "Pin grid")\n'
+        '    (property "LCSC"',
+    )
+    expected = original.replace('"LCSC" "OLD"', '"LCSC" "C200"')
+    if excluded:
+        expected = expected.replace("(in_bom yes)", "(in_bom no)")
+
+    target = _save(tmp_path, monkeypatch, 10, original, expected, excluded=excluded)
+
+    assert dict(target.fields) == {
+        "Reference": "R1",
+        "KLC_S3.3": "Body outline",
+        "KLC_S4.1": "Pin grid",
+        "LCSC": "C200",
+    }
+    assert target.private_fields == {"KLC_S3.3", "KLC_S4.1"}
+
+
+def test_quoted_private_is_a_public_property_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The value of a public field named private can itself look like an alias."""
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '    (property "LCSC"',
+        '    (property "private" "LCSC")\n    (property "LCSC"',
+    )
+    expected = original.replace('"LCSC" "OLD"', '"LCSC" "C200"')
+
+    target = _save(tmp_path, monkeypatch, 10, original, expected)
+
+    assert target.fields["private"] == "LCSC"
+    assert not target.private_fields
+
+
+@pytest.mark.parametrize("value", ["C200", ""], ids=["assign", "clear"])
+def test_private_lcsc_does_not_interfere_with_a_public_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Only the public alias is eligible for PCB synchronization."""
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '(property "LCSC" "OLD"',
+        '(property private "LCSC" "C300")\n    (property "JLCPCB Part Number" "C100"',
+    )
+    expected = original.replace('"C100"', f'"{value}"')
+
+    target = _save(tmp_path, monkeypatch, 10, original, expected, value)
+
+    assert [alias.name for alias in target.assignment.aliases] == ["JLCPCB Part Number"]
+    assert target.private_fields == {"LCSC"}
+
+
+@pytest.mark.parametrize("name", ["JLCPCB", "lcsc"])
+def test_private_alias_with_a_different_name_allows_public_lcsc_insertion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Only an exact field name collision prevents adding the public field."""
+    private = f'    (property private "{name}" "C100"'
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '    (property "LCSC" "OLD"', private
+    )
+    expected = original.replace(
+        private,
+        '    (property "LCSC" "C200"\n'
+        "      (at 0 0 0)\n"
+        "      (effects (font (size 1.27 1.27)) (hide yes))\n"
+        "    )\n" + private,
+    )
+
+    target = _save(tmp_path, monkeypatch, 10, original, expected)
+
+    assert target.private_fields == {name}
+    assert target.fields[name] == "C100"
+    assert [alias.name for alias in target.assignment.aliases] == ["LCSC"]
+
+
+@pytest.mark.parametrize("status", ["valid", "empty", "missing"])
+def test_private_lcsc_alone_only_blocks_insertion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """A private number cannot sync to the PCB or be cleared by a PCB edit."""
+    path = tmp_path / "board.kicad_sch"
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '(property "LCSC" "OLD"', '(property private "LCSC" "C100"'
+    )
+    path.write_text(original, encoding="utf-8")
+    row = _row("C200" if status == "valid" else "")
+    if status == "missing":
+        row.update(assignment_status="missing", fields={})
+
+    outcome = _load_schematic(tmp_path, monkeypatch, 10, [path], [row])
+
+    assert path.read_bytes() == original.encode("utf-8")
+    assert not _backup(path, tmp_path).exists()
+    assert not outcome.advisory
+    if status == "valid":
+        assert not outcome.saved
+        assert outcome.skipped == ("footprint-R1",)
+        assert not outcome.retirement_eligible
+        assert any(
+            "private LCSC" in line and "R1" in line for line in outcome.diagnostics
+        )
+    else:
+        assert not outcome.diagnostics
+        assert outcome.retirement_eligible
+    target = _module.SchematicIndex.from_paths([str(path)]).resolve(
+        "/root-R1/symbol-R1"
+    )
+    assert target.assignment.status == "missing"
+    assert target.fields["LCSC"] == "C100"
+
+
+def test_private_lcsc_conflict_can_be_resolved_with_an_unused_public_alias(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reopening after adding a public alias lets the pending assignment save."""
+    path = tmp_path / "board.kicad_sch"
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '(property "LCSC" "OLD"',
+        '(property private "LCSC" "C100")\n    (property private "JLCPCB" "C300"',
+    )
+    path.write_text(original, encoding="utf-8")
+    blocked = _load_schematic(tmp_path, monkeypatch, 10, [path], [_row("C200")])
+    assert blocked.skipped == ("footprint-R1",)
+    assert path.read_text(encoding="utf-8") == original
+
+    corrected = original.replace(
+        '    (property private "LCSC"',
+        '    (property "JLC" "")\n    (property private "LCSC"',
+    )
+    expected = corrected.replace('"JLC" ""', '"JLC" "C200"')
+    target = _save(tmp_path, monkeypatch, 10, corrected, expected)
+    assert target.private_fields == {"LCSC", "JLCPCB"}
+
+
+@pytest.mark.parametrize(
+    "property_text",
+    [
+        '(property private "LCSC")',
+        '(property private "LCSC" "C100")',
+        '(property private "Notes" "a") (property private "Notes" "b")',
+    ],
+    ids=["missing-value", "same-name-as-public", "duplicate-private"],
+)
+def test_ambiguous_private_properties_leave_sheet_and_backup_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, property_text: str
+) -> None:
+    """Invalid fields must still stop preparation before any replacement."""
+    path = tmp_path / "board.kicad_sch"
+    original = _schematic(10, "yes", ("R1",), reference="R1").replace(
+        '    (property "LCSC"', f'    {property_text}\n    (property "LCSC"'
+    )
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="property"):
+        _load_schematic(tmp_path, monkeypatch, 10, [path], [_row("C200")])
+
+    assert path.read_bytes() == original.encode("utf-8")
+    assert not _backup(path, tmp_path).exists()
+
+
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
 @pytest.mark.parametrize("separator", ["\u2028", "\x85", "\v"])
 def test_unicode_separator_stays_inside_comment_while_real_bom_flag_updates(

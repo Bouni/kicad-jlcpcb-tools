@@ -22,8 +22,6 @@ from impedance import render as renderer_module
 from impedance.model import BoardSnapshot, Bounds, Section, Trace
 from impedance.pcbnew_adapter import (
     BoardSnapshotError,
-    _footprint_context_record,
-    _without_fill_cache,
     copper_layers,
     sample_arc,
     snapshot_board,
@@ -36,7 +34,12 @@ from impedance.render import (
     board_outline_bounds,
     section_viewport,
 )
+from kicad_backend import BackendError
 from kicad_backend.fake import FakeBackend
+from kicad_backend.swig.context_records import (
+    _footprint_context_record,
+    _without_fill_cache,
+)
 from tests.test_impedance_controls import harness as _capture_harness
 from tests.test_impedance_text_context import Footprint, NativeText
 
@@ -980,7 +983,7 @@ def test_unknown_or_partially_plotted_board_graphics_remain_dependencies(
 )
 def test_malformed_footprint_context_is_an_actionable_error(record: str) -> None:
     """Malformed records must never authorize a partial context fingerprint."""
-    with pytest.raises(BoardSnapshotError, match="snapshot"):
+    with pytest.raises(BackendError, match="snapshot"):
         _footprint_context_record(record)
 
 
@@ -3320,5 +3323,5 @@ def test_quoted_cache_lookalikes_keep_the_quote_aware_path(record: str) -> None:
 )
 def test_incomplete_cache_records_still_fail_closed(record: str) -> None:
     """An unterminated generated-cache expression cannot become approval evidence."""
-    with pytest.raises(BoardSnapshotError, match="incomplete zone record"):
+    with pytest.raises(BackendError, match="incomplete zone record"):
         _without_fill_cache(record)

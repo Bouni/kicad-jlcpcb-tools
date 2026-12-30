@@ -18,6 +18,7 @@ from impedance.model import (
     ValidationError,
 )
 from impedance.pcbnew_adapter import BoardSnapshotError, snapshot_board
+from impedance.render_context import unplotted_layers
 
 
 class ContextBoard:
@@ -260,6 +261,23 @@ def native_module(source: ContextBoard) -> Any:
     )
 
 
+def test_context_leaves_out_only_layers_known_not_to_show() -> None:
+    """Approvals hang on this list; a layer it doesn't name counts as context."""
+    left_out = unplotted_layers(("F.Cu", "In2.Cu", "B.Cu"))
+    assert left_out >= {"F.Mask", "B.Paste", "F.Adhes", "F.Fab", "B.CrtYd"}
+    assert left_out >= {"Dwgs.User", "Eco2.User", "User.1", "User.45"}
+    assert left_out >= {"Margin", "Rescue", "In1.Cu", "In30.Cu"}
+    shown = {"F.Cu", "In2.Cu", "B.Cu", "F.SilkS", "B.SilkS", "Edge.Cuts"}
+    unfamiliar = {"User.46", "In31.Cu", "*.Cu", "F&B.Cu", "*.Mask", "Future.Layer"}
+    assert left_out.isdisjoint(shown | unfamiliar)
+
+
+def test_boards_with_the_same_copper_layers_share_one_set_of_names() -> None:
+    """The backend's record cache holds it in every key, outside its byte limit."""
+    first, second = (unplotted_layers(tuple("F.Cu B.Cu".split())) for _read in range(2))
+    assert first is second
+
+
 @pytest.mark.parametrize("fail_format", [False, True])
 def test_snapshot_releases_settings_shadow_on_success_and_failure(
     fail_format: bool, monkeypatch: pytest.MonkeyPatch
@@ -285,6 +303,35 @@ def test_snapshot_releases_settings_shadow_on_success_and_failure(
         assert module.allocations
         assert all(allocation.destroyed for allocation in module.allocations)
         assert not board.destroyed and not board.thisown
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("empty-load", "KiCad returned an empty board snapshot."),
+        ("truncated", "KiCad returned an incomplete board settings record."),
+    ],
+)
+def test_unusable_board_settings_are_named_once(
+    failure: str, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user reads the backend's own message, not one wrapped in another."""
+    board = ContextBoard()
+    module = native_module(board)
+
+    def truncated(_io: Any, output: Any, _board: Any) -> None:
+        """Stop in the middle of a record."""
+        output.text = '(kicad_pcb (general (thickness 1.6)) (paper "A4"'
+
+    name, stub = {
+        "empty-load": ("LoadBoard", lambda *_args: None),
+        "truncated": ("FormatBoardToFormatter", truncated),
+    }[failure]
+    monkeypatch.setattr(module.PCB_IO_KICAD_SEXPR, name, stub)
+    with pytest.raises(BoardSnapshotError) as caught:
+        snapshot_board(board, module)
+    assert str(caught.value) == message
+    assert all(allocation.destroyed for allocation in module.allocations)
 
 
 def test_unsaved_live_project_text_change_invalidates_approval() -> None:
@@ -353,6 +400,7 @@ def test_live_text_resolution_failure_blocks_snapshot() -> None:
         "copper-label",
         "silk-label",
         "copper-type",
+        "silk-layer-disabled",
         "page",
     ],
 )
@@ -387,6 +435,8 @@ def test_rendered_setting_change_invalidates_reopened_approval(
         board.layer_names[37] = "Assembly text"
     elif changed_field == "copper-type":
         board.layer_types[4] = "signal"
+    elif changed_field == "silk-layer-disabled":
+        board.layers = (0, 4, 2)
     else:
         board.page = "A3"
     current = analyze(reopened, review_snapshot(board, module))

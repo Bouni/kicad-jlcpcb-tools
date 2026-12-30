@@ -222,7 +222,7 @@ def test_main_table_menu_opens_the_prompt_on_the_shared_number(
 
         ui.dialog.footprint_list.PopupMenu = popup
         with modal_handler(ui, ui.mainwindow.LcscEntryDialog, interact) as opened:
-            ui.dialog.OnRightDown()
+            ui.dialog.OnRightDown(ui.wx.dataview.DataViewEvent())
 
         assert labels[labels.index("Paste LCSC") + 1] == "Enter LCSC…"
         assert len(opened) == 1

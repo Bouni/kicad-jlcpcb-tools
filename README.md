@@ -102,6 +102,24 @@ In order to get it working you can run the following 3 commands:
 
 See [issue #94](https://github.com/Bouni/kicad-jlcpcb-tools/issues/94) for more info.
 
+### Where your settings and databases are
+
+A plugin installed with the Plugin and Content Manager keeps its `settings.json` and its data folder `jlcpcb` (parts database, global corrections and part preferences) in KiCad's settings, in the folder `plugins/com.github.bouni.kicad-jlcpcb-tools` below:
+
+- Windows: `%APPDATA%\kicad\<version>`
+- macOS: `~/Library/Preferences/kicad/<version>`
+- Linux: `~/.config/kicad/<version>`, or `~/.var/app/org.kicad.KiCad/config/kicad/<version>` with Flatpak
+
+A git checkout keeps both in its own folder instead.
+
+What this means for you:
+
+- **Updating** the plugin does not touch that folder. Older versions kept everything in the plugin's own folder, and the first start after the update moves it. Close all other KiCad windows before that: one that still runs the older version would look for its files in the old place. If another KiCad version uses these databases through its "Database directory", choose the new folder there.
+- **The databases stay in the plugin's folder** if KiCad's settings are on another drive, if there are links in `jlcpcb`, or if one of the plugin's settings leads into it. They work there, and updates keep them, but KiCad says after every update that it couldn't delete the folder. To stop that, close all KiCad windows and move `jlcpcb` to the folder above, or move it anywhere else and choose it as "Database directory". Delete the old `jlcpcb` if it is still there afterwards. The plugin's log names the reason and both folders.
+- **Uninstalling** the plugin leaves it behind. If you no longer need your settings and databases, delete it afterwards. The parts database takes up about 800 MB, or 5 GB with all parts.
+- **A new KiCad version**, such as 11.0 after 10.0, starts with a new folder. To keep your settings and databases, close KiCad and copy the old folder to the new place.
+- **To keep the databases somewhere else**, choose a "Database directory" in the plugin's settings.
+
 ## Usage 🥳
 
 To access the plugin choose `Tools → External Plugins → JLCPCB Tools` from the *PCB Editor* menus
@@ -122,7 +140,7 @@ table. Boards without named variants keep the ordinary parts table.
 - **Copy and paste selected components between variants:** Copy transfers Value, LCSC and BOM/POS/POP settings for every selected component; select the same components in another variant and Paste. Use **Copy cell value** for an individual value, or **Copy to variants…** to choose fields and destination variants.
 - **Drag variant headers to reorder them** and bring variants together for comparison.
 - **Compare price and stock availability** using compact indicators and hover details.
-- **Choose an Output variant** to generate its BOM, placement, and fabrication files.
+- **Choose an Output variant** to generate its BOM, placement, and fabrication files. This, and reviewing the variant's controlled impedance, stops with an error if the project's custom rules give a pad different solder mask or paste margins on its two sides, or give vias without tenting different mask margins.
 - **Review placement corrections for the Output variant** in the Correction column. Exact LCSC rules follow that variant's assigned part; pattern rules use Default's reference, Value, and placed footprint.
 
 Assignments and flags are stored in the KiCad board; save the PCB to preserve edits.
@@ -183,7 +201,9 @@ Pressing enter in the keyword text box will start a search.
 
 ### Toggle BOM / CPL attributes
 
-You can easily toggle the `exclude from BOM` and `exclude from CPL` attributes of one or multiple footprints.
+Click a checkbox in the **BOM** or **POS** column to include a footprint in that file or leave it out. With several footprints selected, clicking the checkbox of one of them sets them all to the same state.
+
+The **Toggle** buttons do the same for the selected footprints: if any of them is left out, all are included, and otherwise all are left out.
 
 ### Select LCSC parts from the JLCPCB parts database
 
@@ -196,6 +216,8 @@ The LCSC number of your selection will then be assigned to the footprints.
 To type or paste an LCSC number instead, right-click the selected footprints and choose **Enter LCSC…**. It accepts a part number such as `C25804` or a product link copied from lcsc.com or jlcpcb.com. The number may be one the downloaded parts library does not list: JLC can still assemble LCSC-only parts it buys in through pre-order or global sourcing, and your library may be older than the part. The plugin asks once before assigning such a number. With no library downloaded there is nothing to check against, so it assigns without asking.
 
 The part selector helps the same way: search for one LCSC number, and if the results don't show that exact part, a button beside the result count assigns it with one click.
+
+To unassign a part, right-click the selected footprints and choose **Remove LCSC number**.
 
 ### Automatic schematic saving
 
@@ -273,6 +295,15 @@ existing alias names. A nonempty assignment creates a hidden `LCSC` field when n
 recognized alias exists. Other prefixed fields, such as `JLCPCB Rotation` or
 `LCSC custom code`, remain metadata; move part numbers from such fields into a
 recognized assignment field.
+
+KiCad omits private symbol fields from **Update PCB from Schematic**. The
+plugin preserves those fields during automatic saves. A hidden public field
+still participates in synchronization. If a private `LCSC` field prevents
+the plugin from adding a new public `LCSC` field, the plugin reports the
+conflict and skips the part number for all linked units of that component.
+Other components and independent BOM and POS changes can still save. Add a
+public assignment field with an unused name, such as `JLCPCB`, to the
+affected symbol and retry the save.
 
 ![KiCad Symbol Properties showing a 10k 0603 resistor with LCSC field C25804](images/schematic-lcsc-field.png)
 
@@ -352,7 +383,7 @@ Part preferences remember which LCSC part to use for a value and footprint combi
 Applying part preferences, including automatic filling on opening, writes the
 native board fields. Save the PCB to keep those assignments.
 
-Clearing an LCSC assignment keeps its part preference, so an eligible blank assignment may fill again on the next opening. Exclude the part or disable automatic filling to keep it blank. The right-click actions **Save part preferences** and **Apply part preferences** remain available even when automation is disabled. Use **Part preferences** to delete, import, or export preferences. Deleting a preference does not remove assignments from your boards.
+While **Remember my part preferences** is on, removing an LCSC number in the parts list also forgets the part preference that names it, for every project, so the assignment is not filled in again on the next opening. Assignments on your boards stay. With the setting off the preference is kept, and an eligible blank assignment may fill again. The right-click actions **Save part preferences** and **Apply part preferences** remain available even when automation is disabled. Use **Part preferences** to delete, import, or export preferences. Deleting a preference does not remove assignments from your boards.
 
 ### Moving between plugin versions
 
@@ -362,9 +393,13 @@ Going back to an older version, or using two versions side by side, is not somet
 - **Global corrections and part preferences** are kept in `global.db` in the data folder since version 2026.12.10, and in `corrections.db` and `mappings.db` before that. A newer version imports an older version's files once, and only into lists that are still empty in `global.db`. The default corrections, downloaded at the first start, already fill the list of corrections. After that, neither version sees what you add in the other.
 - **To restore an older `corrections.db` or `mappings.db`** from a backup, close KiCad, move `global.db` out of the data folder, put the old files in and start the plugin again. This replaces both lists, so export them first if you want to keep anything.
 - **To carry entries over**, export them as CSV in one version and import that file in the other. Corrections are exported from and imported into the list that is active, so do this on a board without its own corrections. Imported entries replace those for the same footprint pattern, or the same footprint and value. An export from an older version includes the default corrections it downloaded. Corrections for a single LCSC part number are not in the CSV, and older versions do not have them.
+- **The databases** stay in KiCad's settings. Version 2026.12.10 finds them through "Database directory", which the move sets in the old `settings.json`. Versions 2026.04.01 to 2026.04.03 bring their own `settings.json`, so choose the folder there yourself. Older versions have no such setting and start with empty databases.
 - **Fabrication files** made with an older version do not use the global corrections you entered in a newer one. Check part numbers and rotations before you order.
 
 ### Generate fabrication data
+
+To build the same files from a saved PCB in CI or a KiCad jobset, see
+[Command-line generation](docs/cli.md).
 
 Generate all necessary assembly files for your board with a simple click.
 
@@ -484,7 +519,7 @@ See [testing instructions](docs/testing.md) for architecture and output options.
 ### Settings
 
 `default_settings.json` holds the settings a fresh install starts from and is the only
-settings file tracked in git. The plugin writes the settings you actually use to
+settings file tracked in git. A checkout writes the settings you actually use to
 `settings.json` beside it, which is git-ignored, so toggling a checkbox while developing
 no longer shows up as a change to commit.
 
@@ -665,6 +700,8 @@ two-part versions belong to nightlies:
       files an update must not delete (`KEEP_ON_UPDATE`), and updates repository.json
 1. The plugin should now be visible to users via the plugin manager.
 
+An installed plugin keeps the user's files in KiCad's settings (core/user_data.py). The list is for an update from a
+version that kept them in the plugin's folder, so that they are still there for the new version to move.
 An update deletes the plugin's folder except for the files that list matches: settings.json and everything in jlcpcb/.
 (If KiCad fails to unpack the update, or the user cancels it, KiCad deletes those as well.)
 KiCad reads the list from packages.json for an update from the repository, and from the zip's metadata.json only for

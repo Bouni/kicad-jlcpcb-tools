@@ -89,16 +89,13 @@ def build_archive(
     """
     destination = Path(destination)
     members = _validate_entries(entries)
-    with tempfile.NamedTemporaryFile(
-        prefix=".jlcpcb-zip-",
-        suffix=".tmp",
-        dir=destination.parent,
-        delete=False,
-    ) as temporary:
-        temporary_path = Path(temporary.name)
+    # A private directory keeps the unfinished ZIP hidden while normal file
+    # creation applies the same umask as the BOM and CPL.
+    staging = Path(tempfile.mkdtemp(prefix=".jlcpcb-zip-", dir=destination.parent))
+    temporary_path = staging / "archive.zip"
     try:
         with ZipFile(
-            temporary_path, "w", compression=ZIP_DEFLATED, compresslevel=9
+            temporary_path, "x", compression=ZIP_DEFLATED, compresslevel=9
         ) as archive:
             for entry in members:
                 archive.write(entry.source, entry.archive_name)
@@ -111,10 +108,12 @@ def build_archive(
         os.replace(temporary_path, destination)
     finally:
         try:
-            temporary_path.unlink(missing_ok=True)
+            shutil.rmtree(staging)
         except OSError:
             logging.getLogger(__name__).warning(
-                "Could not remove temporary archive %s", temporary_path, exc_info=True
+                "Could not remove temporary archive directory %s",
+                staging,
+                exc_info=True,
             )
     return destination
 

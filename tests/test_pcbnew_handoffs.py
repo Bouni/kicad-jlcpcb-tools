@@ -53,9 +53,7 @@ _LIVE_ACCESSORS = (
 _HOLDERS = {
     # Impedance slice 2: copper, freshness and context reads.
     "impedance/pcbnew_adapter.py",
-    "impedance/render_context.py",
     "impedance/source_evidence.py",
-    "impedance/text_context.py",
     # Impedance slice 3: layer plots and the empty-zone preview.
     "copper_zone_dialog.py",
     "copper_zone_preview.py",

@@ -93,6 +93,36 @@ def test_only_actually_placed_units_need_a_footprint_contribution(
     assert outcome.retirement_eligible
 
 
+def test_private_lcsc_on_another_unit_blocks_only_that_component_assignment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collision on unit two preserves both units' fields while safe edits save."""
+    root = _write(
+        tmp_path / "root.kicad_sch",
+        "root",
+        _symbol("a", 1),
+        _symbol("b", 2).replace('(property "LCSC"', '(property private "LCSC"'),
+        _symbol("other", 1, "U105").replace("C6961", "C123"),
+    )
+    original = root.read_text(encoding="utf-8").replace("20250114", "20260306")
+    original = original.replace("(in_bom yes)", "(in_bom yes) (in_pos_files yes)")
+    root.write_text(original, encoding="utf-8")
+    dual = _row("dual", "/root/a")
+    dual["exclude_from_pos"] = True
+    other = _row("other", "/root/other", "C456", excluded=False)
+
+    outcome = _export(tmp_path, monkeypatch, [root], [dual, other])
+
+    expected = original.replace(
+        "(in_bom yes) (in_pos_files yes)", "(in_bom no) (in_pos_files no)", 2
+    ).replace("C123", "C456")
+    assert root.read_text(encoding="utf-8") == expected
+    assert outcome.saved == ("other",)
+    assert outcome.skipped == ("dual",)
+    assert not outcome.retirement_eligible
+    assert any("private" in line and "LCSC" in line for line in outcome.diagnostics)
+
+
 def test_component_assignment_and_bom_reach_units_in_other_sheets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

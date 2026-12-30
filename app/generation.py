@@ -314,7 +314,7 @@ class Generation:
         if self._variants is None:
             self.steps.run("Updating the generation count", self._count_generation)
         else:
-            self.steps.run("Publishing fabrication files", self._publish_variant)
+            self.steps.run("Publishing fabrication files", self.publish_staged)
 
     def _count_generation(self) -> None:
         """Count a generation whose files are already in their final place."""
@@ -322,8 +322,11 @@ class Generation:
         self._fabrication.validate_generation()
         self._generation_count = store.increment_generation_count()
 
-    def _publish_variant(self) -> None:
-        """Replace the variant's files and count them together, or do neither."""
+    def publish_staged(self, *, record_generation: bool = True) -> None:
+        """Publish a staged bundle and optionally commit the counter with it."""
+        if not record_generation:
+            self._fabrication.publish_generation()
+            return
         store = self._parts_store()
         with (
             store.generation_publication_lock(),
