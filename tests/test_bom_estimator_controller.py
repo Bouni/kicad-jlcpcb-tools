@@ -42,7 +42,8 @@ def _part(reference="R1", *, component_product_type=0, **values):
 def _board(**sides: str) -> Any:
     """Read a board holding one footprint per ``reference=side`` entry."""
     return fake.FakeBackend(
-        fake.component(reference, side=side) for reference, side in sides.items()
+        fake.component(reference, side=side, pads=[fake.pad()])
+        for reference, side in sides.items()
     ).snapshot()
 
 
@@ -250,7 +251,7 @@ def test_attrition_counts_each_copy_side_of_a_repeated_reference(
     its own reference on the bottom does.
     """
     board = fake.FakeBackend(
-        fake.component(reference, uuid=f"u{index}", side=side)
+        fake.component(reference, uuid=f"u{index}", side=side, pads=[fake.pad()])
         for index, (reference, side) in enumerate(copies)
     ).snapshot()
     parts = [

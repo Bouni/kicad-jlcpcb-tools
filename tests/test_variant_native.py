@@ -812,26 +812,140 @@ def test_snapshot_reads_physical_fields_and_pads_once_per_footprint(
     } == {(2, False, 10, 20)}
 
 
-@pytest.mark.parametrize("duplicate", ["reference", "uuid"])
-def test_ambiguous_native_inventory_is_rejected_before_editing(
-    native: Any, duplicate: str
+def test_an_edit_reaches_its_own_footprint_among_those_sharing_a_reference(
+    native: Any,
 ) -> None:
-    """A board with repeated references or identities has no safe assignment target."""
+    """The matrix tells footprints apart by UUID, so it can show and edit each (#986)."""
+    board, adapter = native
+    board.parts.append(Footprint(board, "component-2", "R1"))
+
+    source = adapter.snapshot()
+    adapter.apply_edits(
+        (VariantEdit(source.target("component-2", "A"), (("lcsc", "C9"),)),)
+    )
+
+    shown = adapter.snapshot()
+    assert [
+        (part.component_id, part.reference, part.lcsc)
+        for part in shown.for_variant("A")
+    ] == [("component-1", "R1", "C1"), ("component-2", "R1", "C9")]
+    assert [bool(part.variants) for part in board.parts] == [False, True]
+
+
+def test_the_matrix_reads_a_board_with_a_footprint_without_a_reference(
+    native: Any,
+) -> None:
+    """A graphic whose reference was deleted stops nothing else from being shown."""
+    board, adapter = native
+    board.parts.append(Footprint(board, "component-2", ""))
+
+    assert [part.reference for part in adapter.snapshot().for_variant("")] == ["R1", ""]
+
+
+@pytest.mark.parametrize(
+    ("pads", "fields", "expected"),
+    [
+        ([], {}, {"": True, "A": False, "B": True}),
+        ([], {"LCSC": "C1"}, {"": False, "A": False, "B": False}),
+        ([1], {}, {"": False, "A": False, "B": False}),
+    ],
+    ids=["drawing", "numbered", "padded"],
+)
+def test_a_variant_that_assigns_a_part_makes_a_drawing_one(
+    native: Any, pads: list[int], fields: dict[str, str], expected: dict[str, bool]
+) -> None:
+    """Whether a footprint is artwork is read in each variant, as its number is."""
+    board, adapter = native
+    (footprint,) = board.parts
+    footprint.fields = {"Reference": "REF**", "Value": "Logo", **fields}
+    footprint.Pads = lambda: [swig_doubles.Pad(str(number)) for number in pads]
+    footprint.AddVariant("A").SetFieldValue("LCSC", "C5")
+
+    shown = adapter.snapshot()
+
+    assert {
+        name: shown.get("component-1", name).is_artwork for name in expected
+    } == expected
+
+
+def test_a_variants_part_number_text_that_names_no_part_is_kept(native: Any) -> None:
+    """Each variant's own text is the one its log warns about."""
+    board, adapter = native
+    (footprint,) = board.parts
+    footprint.fields = {"Reference": "BT1", "Value": "Battery", "LCSC": "TBD"}
+    footprint.Pads = list
+    footprint.AddVariant("A").SetFieldValue("LCSC", "C1, C2")
+
+    shown = adapter.snapshot()
+
+    assert {
+        name: shown.get("component-1", name).row()["unread_number"]
+        for name in ("", "A", "B")
+    } == {"": "TBD", "A": "C1, C2", "B": "TBD"}
+
+
+def test_each_variant_has_its_own_mpn(native: Any) -> None:
+    """Copies are compared by the MPN of the variant that Generate writes."""
+    board, adapter = native
+    (footprint,) = board.parts
+    footprint.fields = {"Reference": "HS1", "Value": "Heatsink", "MPN": "HS-A"}
+    footprint.AddVariant("A").SetFieldValue("MPN", "HS-B")
+
+    shown = adapter.snapshot()
+
+    assert {
+        name: shown.get("component-1", name).row()["mpn"] for name in ("", "A", "B")
+    } == {"": "HS-A", "A": "HS-B", "B": "HS-A"}
+
+
+def test_a_variant_that_gives_an_mpn_makes_a_drawing_a_part(native: Any) -> None:
+    """Variant A fits a heatsink that the others leave unnamed."""
+    board, adapter = native
+    (footprint,) = board.parts
+    footprint.fields = {"Reference": "HS1", "Value": "Heatsink", "MPN": ""}
+    footprint.Pads = list
+    footprint.AddVariant("A").SetFieldValue("MPN", "HS-S01")
+
+    shown = adapter.snapshot()
+
+    assert {
+        name: shown.get("component-1", name).is_artwork for name in ("", "A", "B")
+    } == {"": True, "A": False, "B": True}
+
+
+def test_footprints_sharing_a_uuid_cannot_be_edited(native: Any) -> None:
+    """A board with repeated identities has no safe assignment target."""
     board, adapter = native
     source = adapter.snapshot()
-    board.parts.append(
-        Footprint(
-            board,
-            "component-1" if duplicate == "uuid" else "component-2",
-            "R1" if duplicate == "reference" else "R2",
-        )
-    )
-    with pytest.raises(NativeVariantError, match="ambiguous|share one UUID"):
+    board.parts.append(Footprint(board, "component-1", "R2"))
+    with pytest.raises(NativeVariantError, match="share one UUID"):
         adapter.apply_edits(
             (VariantEdit(source.target("component-1", "A"), (("lcsc", "C9"),)),)
         )
     assert not any(part.variants for part in board.parts)
     assert not board.modified
+
+
+def test_a_snapshot_needs_every_revision(native: Any) -> None:
+    """An edit made on a part without one could never be found stale."""
+    snapshot = native[1].snapshot()
+    first, *others = snapshot.components
+    with pytest.raises(NativeVariantError, match="revision is missing"):
+        replace(snapshot, components=(replace(first, source_revision=""), *others))
+
+
+def test_a_footprint_without_a_reference_that_shares_a_uuid_is_named_as_such(
+    native: Any,
+) -> None:
+    """The refusal still says that there are two footprints."""
+    board, adapter = native
+    board.parts.append(Footprint(board, "component-1", ""))
+
+    with pytest.raises(
+        NativeVariantError,
+        match="^R1 and a footprint with no reference share one UUID",
+    ):
+        adapter.snapshot()
 
 
 def test_footprints_sharing_a_uuid_are_refused_with_the_way_out(native: Any) -> None:

@@ -23,7 +23,9 @@ class Footprint:
         self.footprint = "R_0603"
         self.attributes = 0  # KiCad's bits: 8 excludes from the BOM, 4 from placement
         self.dnp = False
-        self.pads: list[Any] = []  # pads, or the kinds of pad to build
+        # pads, or the kinds of pad to build where the footprint is; none makes
+        # a footprint without an LCSC number artwork, which is no part
+        self.pads: list[Any] = ["smd", "smd"]
         self.fields: Optional[dict[str, str]] = None  # noqa: UP045
         self.side = "top"
         self.position_nm = (0, 0)
@@ -43,7 +45,12 @@ class Footprint:
             side=self.side,
             position_nm=self.position_nm,
             orientation_deg=self.orientation_deg,
-            pads=[fake.pad(pad) if isinstance(pad, str) else pad for pad in self.pads],
+            pads=[
+                fake.pad(pad, position_nm=self.position_nm)
+                if isinstance(pad, str)
+                else pad
+                for pad in self.pads
+            ],
         )
 
 

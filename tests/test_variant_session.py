@@ -122,6 +122,29 @@ def test_generation_blocks_mutations_and_detects_assembly_changes_not_timestamps
     assert session.begin_generation()[1] == "B"
 
 
+def test_a_part_trading_places_with_artwork_stops_a_variants_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both share R1, so only who is where tells the board from the captured one."""
+    _, session, _, board = _native_session(tmp_path)
+    part, drawing = board.parts[0], Footprint(board, "drawing", "R1")
+    del drawing.fields["LCSC"]
+    monkeypatch.setattr(drawing, "Pads", list)
+    monkeypatch.setattr(part, "Pads", list)
+    board.parts.append(drawing)
+    here, there = (SimpleNamespace(x=x, y=0) for x in (10_000_000, 20_000_000))
+    for places in ((here, there), (there, here)):
+        for footprint, place in zip((part, drawing), places):
+            monkeypatch.setattr(footprint, "GetPosition", lambda place=place: place)
+        if places == (here, there):
+            session.refresh()
+            session.begin_generation()
+            session.validate_generation()
+
+    with pytest.raises(session_module.VariantSessionError, match="changed"):
+        session.validate_generation()
+
+
 def test_a_generation_check_returns_the_very_read_it_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -182,8 +182,7 @@ class VariantSession:
         board no longer has, is stale. So is one whose target the matrix now
         reads at another revision: the footprint, the variant, the
         footprint's placement or its pads changed since. A board the matrix
-        cannot show, as one whose footprints share a UUID or a reference, is
-        refused.
+        cannot show, as one whose footprints share a UUID, is refused.
         """
         shown = assembly_snapshot(board, self.cache.board_id)
         result = []

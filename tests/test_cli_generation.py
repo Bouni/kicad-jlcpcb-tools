@@ -87,7 +87,9 @@ def test_legacy_numbers_require_review_on_every_run(
     """The old database is evidence, never an automatic source of BOM values."""
     backend = project.backend
     backend.order_number_placeholders = 1
-    backend.components = (project.fake.component("R1", value="10k"),)
+    # Without pads or a part number it would be artwork, which the BOM leaves out.
+    pads = [project.fake.pad(), project.fake.pad()]
+    backend.components = (project.fake.component("R1", value="10k", pads=pads),)
     db = Path(project.store.dbfile)
     db.parent.mkdir()
     seed(db, (legacy_row(footprint="Footprint"),))

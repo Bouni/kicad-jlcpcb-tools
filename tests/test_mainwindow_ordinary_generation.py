@@ -12,6 +12,7 @@ import pytest
 from tests.generation_window_support import answer_hooks
 from tests.modal_test_support import review_pane
 from tests.test_stock_fabrication_recovery import (
+    GenerationFootprint,
     generation_window,
     mainwindow,
     make_window,
@@ -244,3 +245,54 @@ def test_an_edit_asked_for_during_generation_waits_for_it(
     assert r1.default.fields["LCSC"].text == "C100"
     assert window.store.get_generation_count() == 1
     assert window.session.clear(["R1"]).ok
+
+
+def test_a_repeated_reference_stops_as_a_problem_with_the_board(
+    generation_window: Callable[..., SimpleNamespace],
+) -> None:
+    """Issue #986: the message lists the footprints; the log has them, and no traceback."""
+    context = generation_window("healthy")
+    window = prepare_output(context)
+    window.logger = MagicMock()
+    footprints = window.pcbnew.GetBoard().footprints
+    footprints["another R1"] = GenerationFootprint(value="22k")
+
+    window.generate_fabrication_data()
+
+    context.message_box.assert_called_once()
+    text, title, _style = context.message_box.call_args.args
+    assert title == "Footprints share a reference"
+    assert "R1 is on 2 footprints, which differ in value:" in text
+    assert "failed during" not in text
+    window.logger.exception.assert_not_called()
+    (logged,) = window.logger.warning.call_args_list
+    assert text in logged.args[0] % logged.args[1:]
+    assert window.store.get_generation_count() == 0
+    assert window.fabrication.output_snapshot is None
+    assert not window.session.generating
+
+    context.message_box.reset_mock()
+    del footprints["another R1"]
+    window.generate_fabrication_data()
+    context.message_box.assert_not_called()
+    assert window.store.get_generation_count() == 1
+
+
+def test_a_long_refusal_is_shown_short_and_logged_whole(
+    generation_window: Callable[..., SimpleNamespace],
+) -> None:
+    """The box fits the screen; the log it sends the user to has every footprint."""
+    context = generation_window("healthy")
+    window = prepare_output(context)
+    window.logger = MagicMock()
+    window.pcbnew.GetBoard().footprints.update(
+        {ohms: GenerationFootprint(value=f"{ohms}R") for ohms in range(100, 160)}
+    )
+
+    window.generate_fabrication_data()
+
+    text = context.message_box.call_args.args[0]
+    assert "The log lists every footprint." in text
+    assert "159R" not in text
+    (logged,) = window.logger.warning.call_args_list
+    assert "159R" in logged.args[0] % logged.args[1:]
