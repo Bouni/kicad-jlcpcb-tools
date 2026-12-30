@@ -241,6 +241,38 @@ def test_pads_that_change_after_the_check_stop_the_run(
         assert _cpl(generating) == {"D1": "0.0"}
 
 
+@pytest.mark.parametrize("traded", ["pads", "side"])
+def test_copies_that_trade_what_turns_them_stop_the_run(
+    generating: SimpleNamespace, traded: str
+) -> None:
+    """Two D1s lie on opposite sides at one place, and the board has the same of each after."""
+    front = generating.part(led("D1"), uuid="front")
+    cathode, anode = front.pads
+    turned = (replace(cathode, pin_function="A"), replace(anode, pin_function="K"))
+    back = replace(generating.part(led("D1"), uuid="back"), side="bottom", pads=turned)
+    session = generating.board(front, back)
+    run = generating.open(session)
+    run.gather_footprints()
+    generating.answer()
+    run.begin(())
+    placed = [(row[6], row[5]) for row in run._output.cpl_rows]
+    run.check()
+    run.check_drc()
+    session.backend.components = (
+        replace(front, **{traded: getattr(back, traded)}),
+        replace(back, **{traded: getattr(front, traded)}),
+    )
+    with pytest.raises(RuntimeError, match="changed during generation"):
+        _finish(run, generate_anyway=True)
+    run.end()
+
+    run = generating.open(session)
+    run.gather_footprints()
+    run.begin(())
+    assert sorted((row[6], row[5]) for row in run._output.cpl_rows) != sorted(placed)
+    run.end()
+
+
 def test_a_part_added_during_the_wait_is_not_placed_unjudged(
     generating: SimpleNamespace,
 ) -> None:

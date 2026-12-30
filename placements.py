@@ -6,7 +6,6 @@ down; the file's are millimetres from the drill and place file origin, its Y
 pointing up.
 """
 
-from collections import Counter
 import logging
 import math
 from typing import Any, Optional
@@ -67,16 +66,22 @@ def placement_facts(board: BoardSnapshot) -> tuple[Any, ...]:
     )
 
 
-def footprint_facts(board: BoardSnapshot) -> Counter[tuple[Any, ...]]:
-    """Return what JLC's footprints are compared with, to tell two reads apart.
+def footprint_facts(board: BoardSnapshot) -> dict[str, tuple[Any, ...]]:
+    """Return what the check turns and places each footprint by, to tell two reads apart.
 
     Pads can trade their pin functions or change their size without moving the
-    footprint, and the part then takes another turn to match JLC's.
+    footprint, and the part then takes another turn to match JLC's. All of it is
+    kept by the footprint's key: a panel's copies share a reference, and what
+    one of them has must not pass for the other's.
     """
-    return Counter(
-        (component.reference, component.pads, component.courtyard)
+    return {
+        component.key: (
+            component_placement(component),
+            component.pads,
+            component.courtyard,
+        )
         for component in board.components
-    )
+    }
 
 
 def _coordinate(value: float) -> int:
