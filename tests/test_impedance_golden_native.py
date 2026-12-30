@@ -27,8 +27,8 @@ from impedance.matching import analyze
 from impedance.model import BoardSnapshot, Config, LayerSettings, Specification
 from impedance.render import SectionRenderer
 from impedance.review_tracking import layer_fingerprint, source_fingerprint
+from kicad_backend.guards import unguarded
 from kicad_backend.swig import SwigBackend
-from kicad_backend.swig.read import unguarded
 from tests.impedance_snapshot_support import snapshot_board
 from tests.native_kicad_support import Editor, native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native

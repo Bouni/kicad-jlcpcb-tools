@@ -7,7 +7,7 @@ This is logically read-only for the source model; native font/text caches may be
 consulted by const shown-text methods.
 """
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from inspect import getattr_static
 import json
@@ -15,6 +15,7 @@ import re
 from typing import Any, Optional
 
 from .. import BackendError
+from ..guards import each, unguarded
 from .board_items import collection_items, container_items, has_collection
 
 _TEXT_KINDS = {
@@ -131,7 +132,9 @@ def _literal_table(table: Any, pcbnew_module: Any) -> None:
         ) from error
 
 
-def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
+def _text_items(
+    board: Any, pcbnew_module: Any, check: Callable[[], None] = unguarded
+) -> dict[str, Any]:
     """Enumerate typed text, footprint children and supported table cells once."""
     result: dict[str, Any] = {}
 
@@ -140,10 +143,8 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
         kind = _kind(item)
         if kind == "FOOTPRINT":
             item = _typed(item, "GetFields")
-            for child in (
-                *item.GetFields(),
-                *container_items(item.GraphicalItems()),
-            ):
+            children = *item.GetFields(), *container_items(item.GraphicalItems())
+            for child in each(children, check):
                 visit(child)
             return
         if kind == "PCB_TABLE":
@@ -151,7 +152,7 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
                 _literal_table(item, pcbnew_module)
                 return
             item = _typed(item, "GetCells")
-            for child in item.GetCells():
+            for child in each(item.GetCells(), check):
                 visit(child)
             return
         if kind not in _TEXT_KINDS:
@@ -175,11 +176,12 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
         result[identifier] = item
 
     for method in ("GetDrawings", "GetFootprints"):
+        check()
         if not has_collection(board, method):
             raise TextContextError(
                 f"KiCad cannot read the {method} collection for rendered text."
             )
-        for item in collection_items(board, method):
+        for item in each(collection_items(board, method), check):
             visit(item)
     return result
 
@@ -218,11 +220,13 @@ def resolve_text_context(
     *,
     include_hidden_fields: bool = True,
     unplotted_layers: Collection[str] = (),
+    check: Callable[[], None] = unguarded,
 ) -> tuple[ResolvedText, ...]:
     """Resolve live values, retaining hidden dependency fields for render copies."""
     try:
         result = []
-        for identifier, item in sorted(_text_items(board, pcbnew_module).items()):
+        items = _text_items(board, pcbnew_module, check)
+        for identifier, item in each(sorted(items.items()), check):
             kind = _kind(item)
             if unplotted_layers and _lies_on(item, pcbnew_module, unplotted_layers):
                 continue
@@ -248,7 +252,10 @@ def resolve_text_context(
 
 
 def text_context_records(
-    board: Any, pcbnew_module: Any, unplotted_layers: Collection[str]
+    board: Any,
+    pcbnew_module: Any,
+    unplotted_layers: Collection[str],
+    check: Callable[[], None] = unguarded,
 ) -> tuple[str, ...]:
     """Fingerprint shown fields and resolved consumers of hidden field values."""
     return ("resolved-text:version:3",) + tuple(
@@ -263,6 +270,7 @@ def text_context_records(
             pcbnew_module,
             include_hidden_fields=False,
             unplotted_layers=unplotted_layers,
+            check=check,
         )
     )
 

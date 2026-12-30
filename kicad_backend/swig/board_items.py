@@ -6,9 +6,11 @@ how KiCad's bindings hand those collections out, so the IPC backend replaces
 these readers in one place.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..guards import each, unguarded
 from .dialects import select
 
 # BOARD.GetTracks() and GetDrawings() list() their raw container, whose
@@ -78,7 +80,9 @@ class GeneratorItems:
     unreached: int
 
 
-def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
+def generator_items(
+    board: Any, pcbnew: Any, check: Callable[[], None] = unguarded
+) -> GeneratorItems:
     """Read the board's generators, such as tuning patterns, as BOARD_ITEMs.
 
     KiCad's bindings have no class for PCB_GENERATOR (KiCad 8 to 10), so
@@ -94,6 +98,7 @@ def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
     if not has_collection(board, "Generators"):
         return GeneratorItems((), 0)
     listed = container_items(board.Generators())
+    check()
     if all(isinstance(item, pcbnew.BOARD_ITEM) for item in listed):
         return GeneratorItems(listed, 0)
     dialect = select(pcbnew)
@@ -103,13 +108,14 @@ def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
         member
         for method in _MEMBER_COLLECTIONS
         if has_collection(board, method)
-        for member in collection_items(board, method)
+        for member in each(collection_items(board, method), check)
     )
     reached: dict[str, Any] = {}
     climbed: set[str] = set()
     for member in members:
         group = member.GetParentGroup()
         while group is not None:
+            check()
             item = dialect.group_board_item(pcbnew, group)
             uuid = str(item.m_Uuid.AsString())
             # Members of one group share the climb above it.

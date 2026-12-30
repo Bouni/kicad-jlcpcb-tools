@@ -526,7 +526,7 @@ class FakeBoard:
 
     def GetEnabledLayers(self) -> Any:
         """Return the layer stack in physical order."""
-        return SimpleNamespace(CuStack=lambda: self.layers)
+        return SimpleNamespace(CuStack=lambda: self.layers, Seq=lambda: self.layers)
 
     def GetFootprints(self) -> tuple[Any, ...]:
         """Return serialized context placeholders."""

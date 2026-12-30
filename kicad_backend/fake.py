@@ -35,6 +35,7 @@ from .edits import (
     variant_gone,
     write_refused,
 )
+from .guards import guarded
 from .records import (
     BoardInfo,
     BoardLayer,
@@ -309,10 +310,14 @@ class FakeBoardView:
         """Close the view; closing again does nothing."""
         self.closed = True
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Return the layers the board had."""
-        self._check_open()
-        return self._layers
+        with guarded(guard):
+            self._check_open()
+            return self._layers
 
     def copper_facts(
         self,
@@ -321,17 +326,13 @@ class FakeBoardView:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> CopperFacts:
         """Return the copper the board had, with the net classes it has now."""
-        if guard is not None:
-            guard()
-        self._check_source()
-        self._check_open()
-        copper = replace(self._copper, net_classes=self._backend.copper.net_classes)
-        facts = _shown_facts(
-            copper, self._context_layers, unplotted_layers, wants_outline
-        )
-        if guard is not None:
-            guard()
-        return facts
+        with guarded(guard):
+            self._check_source()
+            self._check_open()
+            copper = replace(self._copper, net_classes=self._backend.copper.net_classes)
+            return _shown_facts(
+                copper, self._context_layers, unplotted_layers, wants_outline
+            )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Write a file for each layer, as plotted from the variant."""
@@ -453,14 +454,12 @@ class FakeBackend:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> BoardInfo:
         """Describe the board; raise BoardChanged once it is closed."""
-        if guard is not None:
-            guard()
-        if self.board is None:
-            raise BoardChanged("The PCB editor no longer has an open board")
-        info = replace(self.board, has_variants=True) if self.variants else self.board
-        if guard is not None:
-            guard()
-        return info
+        with guarded(guard):
+            if self.board is None:
+                raise BoardChanged("The PCB editor no longer has an open board")
+            if self.variants:
+                return replace(self.board, has_variants=True)
+            return self.board
 
     def _in_variants(self, component: ComponentRecord) -> ComponentRecord:
         """Give a footprint its state in each design variant, from its records."""
@@ -502,19 +501,20 @@ class FakeBackend:
         major = self._major()
         if major < 10:
             raise Unsupported(f"KiCad {major} has no design variants")
-        if guard is not None:
-            guard()
-        view = FakeBoardView(self, variant)
-        if guard is not None:
-            guard()
-        if variant not in {definition.name for definition in view.board.variants}:
-            raise BackendError(f"The board has no design variant {variant!r}")
-        return view
+        with guarded(guard):
+            view = FakeBoardView(self, variant)
+            if variant not in {definition.name for definition in view.board.variants}:
+                raise BackendError(f"The board has no design variant {variant!r}")
+            return view
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Return the layers the test gave the board."""
-        self.info()
-        return self.board_layers
+        with guarded(guard):
+            self.info()
+            return self.board_layers
 
     def copper_facts(
         self,
@@ -528,13 +528,11 @@ class FakeBackend:
             raise Unsupported(
                 f"KiCad {major} does not say what copper a pad or via has on each layer"
             )
-        self.info(guard)
-        facts = _shown_facts(
-            self.copper, self.context_layers, unplotted_layers, wants_outline
-        )
-        if guard is not None:
-            guard()
-        return facts
+        with guarded(guard):
+            self.info()
+            return _shown_facts(
+                self.copper, self.context_layers, unplotted_layers, wants_outline
+            )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Write a file for each layer, as plotted from the open board."""

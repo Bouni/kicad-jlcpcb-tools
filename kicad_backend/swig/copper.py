@@ -12,6 +12,7 @@ import math
 from typing import Any, Optional
 
 from .. import BackendError
+from ..guards import each, unguarded
 from ..records import CopperFacts, CopperLand, CopperPolygon, CopperTrack, NetClassFacts
 from .board_items import collection_items
 from .context_records import read_context_records
@@ -32,10 +33,14 @@ def _canonical_layer_name(layer_id: int, pcbnew: Any) -> str:
     raise BackendError(f"Cannot resolve copper layer {layer_id}.")
 
 
-def copper_layers(board: Any, pcbnew: Any) -> dict[str, int]:
+def copper_layers(
+    board: Any, pcbnew: Any, check: Callable[[], None] = unguarded
+) -> dict[str, int]:
     """Return enabled copper names in physical stack order using runtime IDs."""
     try:
-        layer_ids = tuple(board.GetEnabledLayers().CuStack())
+        enabled = board.GetEnabledLayers()  # The board's own set, not a copy of it.
+        check()
+        layer_ids = tuple(enabled.CuStack())
     except AttributeError as error:
         raise BackendError("KiCad cannot enumerate enabled copper layers.") from error
     layers = {}
@@ -297,16 +302,21 @@ def _bounds(board: Any) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
 
 
 def read_lands(
-    board: Any, vias: Iterable[Any], layers: dict[str, int], pcbnew: Any
+    board: Any,
+    vias: Iterable[Any],
+    layers: dict[str, int],
+    pcbnew: Any,
+    check: Callable[[], None] = unguarded,
 ) -> tuple[CopperLand, ...]:
     """Read every via's and pad's lands, in board order."""
     lands: list[CopperLand] = []
-    for via in vias:
+    for via in each(vias, check):
         lands.extend(_via_lands(via, layers))
     footprints = board.GetFootprints() if hasattr(board, "GetFootprints") else ()
-    for footprint in footprints:
+    for footprint in each(footprints, check):
         uuid = _uuid(footprint)
-        for pad in footprint.Pads() if hasattr(footprint, "Pads") else ():
+        pads = footprint.Pads() if hasattr(footprint, "Pads") else ()
+        for pad in each(pads, check):
             lands.extend(_pad_lands(pad, uuid, layers, pcbnew))
     return tuple(lands)
 
@@ -317,28 +327,33 @@ def read_copper_facts(
     pcbnew: Any,
     unplotted_layers: frozenset[str],
     wants_outline: _WantsOutline,
+    check: Callable[[], None] = unguarded,
 ) -> CopperFacts:
     """Read ``board``'s copper and what surrounds it, without changing the board.
 
     The caller reads the net classes, which may not be this board's own.
+    ``check`` is called before each of the board's own getters and each item.
     """
-    layers = copper_layers(board, pcbnew)
+    check()
+    layers = copper_layers(board, pcbnew, check)
     names = {layer_id: name for name, layer_id in layers.items()}
     vias, routed = [], []
-    for item in collection_items(board, "GetTracks"):
+    check()
+    for item in each(collection_items(board, "GetTracks"), check):
         (vias if _is_via(item, pcbnew) else routed).append(item)
-    lands = read_lands(board, vias, layers, pcbnew)
+    lands = read_lands(board, vias, layers, pcbnew, check)
     tracks = tuple(
         _track(item, names[int(item.GetLayer())], lands, pcbnew, wants_outline)
-        for item in routed
+        for item in each(routed, check)
         if int(item.GetLayer()) in names
     )
+    bounds = _bounds(board)
     return CopperFacts(
         tuple(layers),
         tracks,
         lands,
-        _bounds(board),
+        bounds,
         net_classes,
-        read_coupled_nets(board),
-        tuple(read_context_records(board, pcbnew, vias, unplotted_layers)),
+        read_coupled_nets(board, check),
+        tuple(read_context_records(board, pcbnew, vias, unplotted_layers, check)),
     )

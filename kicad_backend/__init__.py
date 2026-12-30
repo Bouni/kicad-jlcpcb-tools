@@ -199,8 +199,14 @@ class BoardOutput(Protocol):
     editor has another board or none.
     """
 
-    def layers(self) -> BoardLayers:
-        """Return the board's layers, with the names it gives them."""
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
+        """Return the board's layers, with the names it gives them.
+
+        ``guard`` is the caller's, as for ``copper_facts``.
+        """
         ...
 
     def copper_facts(
@@ -221,8 +227,9 @@ class BoardOutput(Protocol):
         A view's net classes are the open board's as they are now, since a
         copy of a board can have lost its own.
 
-        ``guard`` is the caller's, as for the backend's ``info``: it is called
-        before the open board is read and after the last read of all.
+        ``guard`` is the caller's, as for the backend's ``info``. It is called
+        before the first read, between reads and after the last. Listing a
+        collection is one read, and so is all that one item says about itself.
 
         Raise BackendError when KiCad could not give something the facts need,
         and Unsupported on a KiCad before 9, whose pads and vias do not say
@@ -326,7 +333,9 @@ class BoardBackend(BoardOutput, Protocol):
 
         KiCad may run other code while it answers, and that code can release
         the board. ``guard`` is called before anything else and after every
-        read, and raises when the caller may not read the board any more.
+        read, and raises when the caller may not read the board any more. What
+        it raises comes out as it is, also in place of an error of the read it
+        follows, since a released board can answer with any.
 
         Raise BoardChanged when no board is open.
         """

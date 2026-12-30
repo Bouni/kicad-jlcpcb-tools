@@ -20,7 +20,7 @@ def read_board(
     """
     copper = copper_layers(board, pcbnew)
     output = SimpleNamespace(
-        layers=lambda: BoardLayers(
+        layers=lambda _guard: BoardLayers(
             len(copper), tuple(BoardLayer(name, name) for name in copper)
         ),
         copper_facts=lambda left_out, wants_outline, _guard: read_copper_facts(

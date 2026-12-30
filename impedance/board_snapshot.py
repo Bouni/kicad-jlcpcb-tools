@@ -76,9 +76,8 @@ def read_source(
     or None for the open board itself. ``guard`` goes to the backend's own
     reads, since the caller can lose the board during them.
     """
-    copper = tuple(
-        layer.name for layer in output.layers().enabled if layer.name.endswith(".Cu")
-    )
+    layers = output.layers(guard).enabled
+    copper = tuple(layer.name for layer in layers if layer.name.endswith(".Cu"))
     facts = output.copper_facts(unplotted_layers(copper), arc_needs_outline, guard)
     project = project_context_records(Path(board_path)) if board_path else ()
     return SnapshotSource(facts, project, variant)

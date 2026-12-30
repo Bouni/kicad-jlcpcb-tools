@@ -9,9 +9,10 @@ from typing import Any, Optional
 import pytest
 
 from kicad_backend.fake import FakeBackend, board_info
+from kicad_backend.guards import unguarded
 from kicad_backend.records import BoardInfo, Capabilities
 from kicad_backend.swig.dialects import select
-from kicad_backend.swig.read import board_identity, unguarded
+from kicad_backend.swig.read import board_identity
 
 
 class WindowBackend(FakeBackend):

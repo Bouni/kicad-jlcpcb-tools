@@ -71,7 +71,9 @@ def _fixture(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, dict[str, Any]]
         B_Cu=31,
         PAD_SHAPE_RECT=1,
     )
-    monkeypatch.setattr(copper, "read_coupled_nets", lambda _board: CoupledNets())
+    monkeypatch.setattr(
+        copper, "read_coupled_nets", lambda _board, _check: CoupledNets()
+    )
     monkeypatch.setattr(copper, "_polygons", lambda *args, **kwargs: state["polygons"])
     return board, module, state
 

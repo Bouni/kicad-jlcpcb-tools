@@ -14,6 +14,7 @@ from inspect import getattr_static
 from typing import Any, Optional
 
 from .. import BoardChanged
+from ..guards import each, unguarded
 from ..records import (
     BoardInfo,
     BoardLayer,
@@ -51,10 +52,6 @@ _PAD_SHAPES = (
 # IDs changed in KiCad 9 (47 and 46 before, 31 and 29 after), so the layers are
 # found by name, never by number.
 _COURTYARD_NAMES = frozenset({"F.Courtyard", "B.Courtyard"})
-
-
-def unguarded() -> None:
-    """Allow every read, for a caller whose board stays open meanwhile."""
 
 
 def board_identity(board: Any, guard: Callable[[], None] = unguarded) -> str:
@@ -181,18 +178,29 @@ class _CourtyardLayers:
         return self._known[layer]
 
 
-def board_layer(board: Any, layer: int) -> BoardLayer:
+def board_layer(
+    board: Any, layer: int, check: Callable[[], None] = unguarded
+) -> BoardLayer:
     """Name one of KiCad's layer numbers, which changed in KiCad 9."""
-    return BoardLayer(
-        str(board.GetStandardLayerName(layer)), str(board.GetLayerName(layer))
-    )
+    name = str(board.GetStandardLayerName(layer))
+    check()
+    return BoardLayer(name, str(board.GetLayerName(layer)))
 
 
-def read_layers(board: Any) -> BoardLayers:
-    """Read which layers a board has and what it calls them."""
+def read_layers(board: Any, check: Callable[[], None] = unguarded) -> BoardLayers:
+    """Read which layers a board has and what it calls them.
+
+    ``check`` is called before each of the board's getters.
+    """
+    check()
+    copper = int(board.GetCopperLayerCount())
+    check()
+    enabled = board.GetEnabledLayers()  # The board's own set, not a copy of it.
+    check()
+    layers = enabled.Seq()
     return BoardLayers(
-        int(board.GetCopperLayerCount()),
-        tuple(board_layer(board, layer) for layer in board.GetEnabledLayers().Seq()),
+        copper,
+        tuple(board_layer(board, layer, check) for layer in each(layers, check)),
     )
 
 

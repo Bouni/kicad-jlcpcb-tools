@@ -111,6 +111,24 @@ def test_a_guard_refuses_info_before_a_missing_board_is_noticed(
         made.backend.info(refuse)
 
 
+def test_a_guards_no_to_info_wins_over_what_a_closed_board_answers(
+    board: MakeBoard,
+) -> None:
+    """The board can close after the guard allowed the read."""
+    made = board([Part("R1")])
+    asked = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked > 1:
+            raise _NoLongerMine
+        made.close()
+
+    with pytest.raises(_NoLongerMine):
+        made.backend.info(guard)
+
+
 def test_default_fields_and_flags_read_back(board: MakeBoard) -> None:
     """Fields keep KiCad's order and visibility; the three flags are independent.
 

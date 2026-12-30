@@ -46,8 +46,10 @@ from .stackup_model import WidthResult
 
 try:
     from ..kicad_backend import Unsupported
+    from ..kicad_backend.guards import guarded
 except ImportError:  # impedance loaded on its own, as the tests and tools do
     from kicad_backend import Unsupported
+    from kicad_backend.guards import guarded
 
 if TYPE_CHECKING:
     from ..fabrication import Fabrication
@@ -902,16 +904,29 @@ class ImpedanceExport:
         self.error = str(error)
         return self._storage_error
 
-    def check_board(self) -> None:
-        """Stop an open window from writing to the prior board after Save As."""
-        if getattr(self, "_closed", False):
-            raise ValidationError("The controlled-impedance window is closed.")
-        try:
-            current = str(self._pcbnew.GetBoard().GetFileName())
-        except (RuntimeError, OSError, ValueError) as exc:
-            raise ValidationError(
-                f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
-            ) from exc
+    def check_board(self, guard: Optional[Callable[[], None]] = None) -> None:
+        """Stop an open window from writing to the prior board after Save As.
+
+        ``guard`` is asked around each of KiCad's answers, or else whether the
+        window closed meanwhile. What it raises goes before anything the board
+        answers, as one that is gone can answer with an error or another name.
+        """
+
+        def refuse_closed() -> None:
+            """Stop once the window is closed."""
+            if getattr(self, "_closed", False):
+                raise ValidationError("The controlled-impedance window is closed.")
+
+        refuse_closed()
+        with guarded(guard or refuse_closed) as check:
+            try:
+                board = self._pcbnew.GetBoard()
+                check()
+                current = str(board.GetFileName())
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise ValidationError(
+                    f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
+                ) from exc
         if not current or Path(current).resolve() != Path(self.board_path).resolve():
             raise ValidationError(
                 "The PCB filename changed. Reopen JLCPCB Tools for the current board."
@@ -1039,12 +1054,9 @@ class ImpedanceExport:
 
     def _guard_live_board(self, guard: Callable[[], None]) -> Any:
         """Check board identity and lifetime on either side of a native read."""
-        guard()
-        self.check_board()
-        guard()
-        board = self._read_live_board(guard)
-        guard()
-        return board
+        with guarded(guard) as check:
+            self.check_board(check)
+            return self._read_live_board(check)
 
     def _read_live_board(self, guard: Callable[[], None]) -> Any:
         """Admit only the saved board already in use by fabrication."""

@@ -189,8 +189,21 @@ class _NoLongerMine(Exception):
     """What a caller's guard raises once it may not read the board any more."""
 
 
+def _read_layers(output: Any, guard: Callable[[], None]) -> None:
+    """Ask a board which layers it has."""
+    output.layers(guard)
+
+
+def _read_copper(output: Any, guard: Callable[[], None]) -> None:
+    """Ask a board for its copper."""
+    output.copper_facts(_NO_LAYERS, _no_outline, guard)
+
+
+@pytest.mark.parametrize("read", [_read_layers, _read_copper])
 def test_a_guard_can_stop_the_read_before_it_and_after_it(
-    variant_board: MakeBoard, shown: Callable[[Board], Any]
+    variant_board: MakeBoard,
+    shown: Callable[[Board], Any],
+    read: Callable[[Any, Callable[[], None]], None],
 ) -> None:
     """Nothing hides its no."""
     output = shown(_routed(variant_board, _VARIANTS))
@@ -203,14 +216,36 @@ def test_a_guard_can_stop_the_read_before_it_and_after_it(
         if asked == refuse_at:
             raise _NoLongerMine
 
-    output.copper_facts(_NO_LAYERS, _no_outline, guard)
+    read(output, guard)
     times = asked
     assert times >= 2
     for refusal in range(1, times + 1):
         asked, refuse_at = 0, refusal
         with pytest.raises(_NoLongerMine):
-            output.copper_facts(_NO_LAYERS, _no_outline, guard)
+            read(output, guard)
         assert asked == refusal
+
+
+@pytest.mark.parametrize("read", [_read_layers, _read_copper])
+def test_a_guards_no_wins_over_what_a_closed_board_answers(
+    variant_board: MakeBoard,
+    shown: Callable[[Board], Any],
+    read: Callable[[Any, Callable[[], None]], None],
+) -> None:
+    """The board can close after the guard allowed the read."""
+    made = _routed(variant_board, _VARIANTS)
+    output = shown(made)
+    asked = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked > 1:
+            raise _NoLongerMine
+        made.close()
+
+    with pytest.raises(_NoLongerMine):
+        read(output, guard)
 
 
 def test_a_guard_can_stop_the_read_that_an_outline_was_asked_in(

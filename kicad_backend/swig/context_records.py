@@ -12,7 +12,7 @@ settings shadow is formatted that way; live items use const Format().
 """
 
 from collections import OrderedDict
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 import hashlib
 import json
 import re
@@ -20,6 +20,7 @@ from threading import Lock
 from typing import Any, Optional
 
 from .. import BackendError
+from ..guards import each, unguarded
 from .board_items import collection_items, generator_items, has_collection
 from .detached import empty_board, record_tokens
 from .text_context import text_context_records
@@ -179,10 +180,13 @@ def _normalize_record_tokens(serialized: str) -> str:
     return "".join(normalized)
 
 
-def settings_records(board: Any, pcbnew_module: Any) -> list[str]:
+def settings_records(
+    board: Any, pcbnew_module: Any, check: Callable[[], None] = unguarded
+) -> list[str]:
     """Fingerprint a detached settings board; full formatting can update fonts."""
     io_class = getattr(pcbnew_module, "PCB_IO_KICAD_SEXPR", None)
     output_class = getattr(pcbnew_module, "STRING_FORMATTER", None)
+    check()
     if (
         io_class is None
         or output_class is None
@@ -191,26 +195,41 @@ def settings_records(board: Any, pcbnew_module: Any) -> list[str]:
     ):
         if hasattr(board, "GetDesignSettings"):
             settings = board.GetDesignSettings()
+            check()
             if hasattr(settings, "GetBoardThickness"):
                 return [f"board-thickness:{int(settings.GetBoardThickness())}"]
         return []
+    check()
     try:
         with empty_board(pcbnew_module) as settings_board:
-            settings_board.SetDesignSettings(board.GetDesignSettings())
+            # What a getter returns can be the board's own object, so the board
+            # has to be there for the setter too.
+            check()
+            design_settings = board.GetDesignSettings()
+            check()
+            settings_board.SetDesignSettings(design_settings)
+            check()
             enabled_layers = board.GetEnabledLayers()
+            check()
             settings_board.SetEnabledLayers(enabled_layers)
+            check()
+            layer_ids = tuple(enabled_layers.Seq())
             # Read every setting _copy_settings in impedance/board_copy.py copies
             # for a capture. Title and property substitutions can change visible
             # text without changing a drawing's raw record.
             for suffix in ("PageSettings", "TitleBlock", "Properties"):
+                check()
                 getter = getattr(board, "Get" + suffix, None)
                 if callable(getter):
-                    getattr(settings_board, "Set" + suffix)(getter())
+                    value = getter()
+                    check()
+                    getattr(settings_board, "Set" + suffix)(value)
             for suffix in ("LayerName", "LayerType"):
+                check()
                 getter = getattr(board, "Get" + suffix, None)
                 if callable(getter):
                     setter = getattr(settings_board, "Set" + suffix)
-                    for layer_id in enabled_layers.Seq():
+                    for layer_id in each(layer_ids, check):
                         setter(layer_id, getter(layer_id))
             output = output_class()
             formatter = io_class()
@@ -370,6 +389,7 @@ def read_context_records(
     pcbnew_module: Any,
     vias: Iterable[Any],
     unplotted_layers: frozenset[str],
+    check: Callable[[], None] = unguarded,
 ) -> list[str]:
     """Read rendered context, including fills, without changing the live board.
 
@@ -377,17 +397,19 @@ def read_context_records(
     """
     items = [(item, "") for item in vias]
     for method in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
+        check()
         if has_collection(board, method):
             items.extend((item, method) for item in collection_items(board, method))
-    generators = generator_items(board, pcbnew_module)
+    check()
+    generators = generator_items(board, pcbnew_module, check)
     items.extend((item, "Generators") for item in generators.items)
     records = []
     if generators.unreached:
         # A generator no track or drawing belongs to cannot be formatted, but
         # its count still changes when one is added or removed.
         records.append(f"render-context:unreached-generators:{generators.unreached}")
-    records.extend(settings_records(board, pcbnew_module))
-    records.extend(text_context_records(board, pcbnew_module, unplotted_layers))
+    records.extend(settings_records(board, pcbnew_module, check))
+    records.extend(text_context_records(board, pcbnew_module, unplotted_layers, check))
     if not items:
         return records
     formatter_class = getattr(pcbnew_module, "PCB_IO_KICAD_SEXPR", None)
@@ -400,7 +422,7 @@ def read_context_records(
         raise BackendError(
             "This KiCad version cannot fingerprint PCB context for review."
         )
-    for item, collection in items:
+    for item, collection in each(items, check):
         formatter.Format(item)
         serialized = str(formatter.GetStringOutput(True))
         # Cached plots contain the actual filled polygons. Omitting them from
@@ -422,7 +444,7 @@ def read_context_records(
                 else ()
             )
         )
-        for zone in zones:
+        for zone in each(zones, check):
             if collection == "Zones":
                 zone_record = serialized
             else:
