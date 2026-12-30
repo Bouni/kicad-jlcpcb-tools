@@ -247,6 +247,7 @@ def part_facts(component: ComponentRecord) -> dict[str, Any]:
         "is_dnp": state.dnp,
     }
     return {
+        "key": component.key,
         "reference": component.reference,
         "value": value_text(component),
         "footprint": library_item_name(component.footprint_lib_id),

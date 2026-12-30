@@ -54,7 +54,8 @@ def sot23(reference: str, lcsc: str = "C2132", is_bottom: bool = False) -> Board
             ("3", 0.9375, 0.0, "C"),
         )
     )
-    return BoardPart(reference, lcsc, "Package_TO_SOT_SMD:SOT-23", is_bottom, 0.0, pads)
+    footprint = "Package_TO_SOT_SMD:SOT-23"
+    return BoardPart(reference, lcsc, footprint, is_bottom, 0.0, pads, key=reference)
 
 
 def two_pads(
@@ -71,7 +72,7 @@ def two_pads(
         Pad("1", -half, 0.0, *size, 0.0, first),
         Pad("2", half, 0.0, *size, 0.0, second),
     )
-    return BoardPart(reference, lcsc, footprint, False, 0.0, pads)
+    return BoardPart(reference, lcsc, footprint, False, 0.0, pads, key=reference)
 
 
 def led(reference: str, lcsc: str = "C2286") -> BoardPart:

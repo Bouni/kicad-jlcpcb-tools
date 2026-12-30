@@ -135,6 +135,7 @@ class PartListDataModel(_StockDataModel):
         self._assembly_metadata: dict[str, _AssemblyMetadata] = {}
         self._order_notes: dict[str, tuple[str, str]] = {}
         self.stock_concern_refs: set[str] = set()
+        self._rows_by_key: dict[object, list[Any]] = {}
 
         self.populate_icons = [
             loadIconScaled(
@@ -472,6 +473,7 @@ class PartListDataModel(_StockDataModel):
         for data, part, pending in entries:
             row = self._prepare_entry(data)
             self.data.append(row)
+            self._rows_by_key[part["key"]] = row
             self._store_assembly_metadata(row, part, pending=pending)
         self.Cleared()
 
@@ -494,6 +496,7 @@ class PartListDataModel(_StockDataModel):
             self.data, entries, before
         ):
             row[:] = self._prepare_entry(data)
+            self._rows_by_key[part["key"]] = row
             self._store_assembly_metadata(row, part, pending=pending)
             if (
                 row != cells
@@ -505,8 +508,9 @@ class PartListDataModel(_StockDataModel):
             self.ItemChanged(self.ObjectToItem(row))
 
     def _reset_row_state(self) -> set[str]:
-        """Forget every row's metadata and marks, returning the marked references."""
+        """Forget every row's key, metadata and marks, returning the marked references."""
         marked = self.standard_only_refs | self.stock_concern_refs
+        self._rows_by_key.clear()
         self.standard_only_refs.clear()
         self._assembly_metadata.clear()
         self._order_notes.clear()
@@ -547,12 +551,12 @@ class PartListDataModel(_StockDataModel):
         return alike
 
     def set_lcsc(
-        self, ref: str, lcsc: str, type: str, stock: object, params: str
+        self, key: str, lcsc: str, type: str, stock: object, params: str
     ) -> None:
-        """Set an lcsc number, type and stock for given reference."""
-        if (index := self.find_index(ref)) is None:
+        """Set the LCSC number, type and stock in the row of the footprint with this key."""
+        if (item := self._rows_by_key.get(key)) is None:
             return
-        item = self.data[index]
+        ref = str(item[self.columns["REF_COL"]] or "")
         item[self.columns["LCSC_COL"]] = lcsc
         item[self.columns["TYPE_COL"]] = type
         item[self.columns["STOCK_COL"]] = stock
@@ -589,13 +593,16 @@ class PartListDataModel(_StockDataModel):
             )
             self.ItemChanged(self.ObjectToItem(row))
 
-    def set_correction(self, ref, correction):
-        """Show the correction rule now selected for the given reference."""
-        if (index := self.find_index(ref)) is None:
+    def set_correction(self, key: str, correction: str) -> None:
+        """Show what now turns the footprint with this key, in its own row only.
+
+        Footprints that share a reference each have a row, and JLC's data can
+        turn them differently.
+        """
+        if (row := self._rows_by_key.get(key)) is None:
             return
-        item = self.data[index]
-        item[self.columns["ROT_COL"]] = correction
-        self.ItemChanged(self.ObjectToItem(item))
+        row[self.columns["ROT_COL"]] = correction
+        self.ItemChanged(self.ObjectToItem(row))
 
     def set_bom_price(self, ref, price_label):
         """Set BOM price text for a given part reference."""

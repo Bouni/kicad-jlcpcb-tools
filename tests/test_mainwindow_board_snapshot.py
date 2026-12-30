@@ -94,8 +94,8 @@ def test_each_edit_is_read_back_once_before_its_rows_are_published(
     window = make_window(part_preferences={("R_0603", "10k"): "C200"})
     backend = _counted(window)
     published = []
-    window.partlist_data_model.set_lcsc.side_effect = lambda ref, lcsc, *_: (
-        published.append((lcsc, window.store.get_part(ref)["lcsc"]))
+    window.partlist_data_model.set_lcsc.side_effect = lambda _key, lcsc, *_: (
+        published.append((lcsc, window.store.get_part("R1")["lcsc"]))
     )
 
     act(action, window, mainwindow, monkeypatch, "C200")

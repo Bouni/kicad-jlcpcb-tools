@@ -90,7 +90,8 @@ def test_assigned_blank_stock_is_visible_without_mutating_raw_data(
     """Missing supply has a visible label only while the main row is assigned."""
     with stock_modules() as modules:
         model = modules.datamodel.PartListDataModel(1.0, simplified)
-        model.AddEntry(board_row("R1", stock, lcsc="C1"))
+        entry = (board_row("R1", stock, lcsc="C1"), {"key": "a"}, False)
+        model.ReplaceAll([entry])
         item = model.ObjectToItem(model.data[0])
         column = model.columns["STOCK_COL"]
         assert model.GetValue(item, column) == "?"
@@ -102,7 +103,7 @@ def test_assigned_blank_stock_is_visible_without_mutating_raw_data(
 
         model.remove_lcsc_number(item)
         assert model.GetValue(item, column) == ""
-        model.set_lcsc("R1", "C2", "Basic", stock, "")
+        model.set_lcsc("a", "C2", "Basic", stock, "")
         assert model.GetValue(item, column) == "?"
         assert model.ItemToObject(item)[column] is stock
 

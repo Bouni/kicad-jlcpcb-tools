@@ -129,6 +129,7 @@ def _population_window(runtime: SimpleNamespace, library: Any = None) -> Any:
     window.store = MagicMock()
     window.store.read_all.return_value = [
         {
+            "key": reference,
             "reference": reference,
             "value": "47u",
             "footprint": "Capacitor_SMD:C_0603",
@@ -153,7 +154,8 @@ def _population_window(runtime: SimpleNamespace, library: Any = None) -> Any:
     window.session.backend = SimpleNamespace(
         info=lambda _guard=None: fake.board_info(board.GetFileName()),
         snapshot=lambda: fake.FakeBackend(
-            fake.component(row["reference"]) for row in window.store.read_all()
+            fake.component(row["reference"], uuid=row["key"])
+            for row in window.store.read_all()
         ).snapshot(),
         lock=window.session.lock,
     )

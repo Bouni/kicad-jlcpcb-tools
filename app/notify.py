@@ -53,10 +53,10 @@ class Notifier(Protocol):
         """Show how far a long operation is."""
         ...
 
-    def footprints_checked(self, references: tuple[str, ...]) -> None:
-        """Show the footprint check's verdict on parts it waited for.
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
+        """Show the footprint check's verdict on the footprints with these keys.
 
         This one is mostly called on the check's own thread, which waits for
-        it, so it must only pass the references on to the view's thread.
+        it, so it must only pass the keys on to the view's thread.
         """
         ...

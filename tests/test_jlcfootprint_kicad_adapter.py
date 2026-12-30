@@ -295,6 +295,15 @@ def test_a_zero_padded_pad_number_goes_from_its_function_too(backend):
     ]
 
 
+def test_a_part_carries_the_key_of_its_footprint(backend):
+    """Copies that share a reference are told apart by it."""
+    fake = backend.fake
+    copies = [
+        footprint(fake, "Q1", sot23(fake), uuid=uuid) for uuid in ("one", "other")
+    ]
+    assert [board_part(copy).key for copy in copies] == ["one", "other"]
+
+
 def test_the_verdict_key_includes_the_pin_functions(backend):
     """Swapped K/A functions give different keys; no function gives the pad hash itself."""
     fake = backend.fake

@@ -16,8 +16,12 @@ __all__ = ["app"]
 
 
 def on_board(app: SimpleNamespace, part: BoardPart, **options: Any) -> Any:
-    """Return a footprint record that reads as this part, on the top side and not turned."""
+    """Return a footprint record that reads as this part, on the top side and not turned.
+
+    Its key is the part's, unless a ``uuid`` is given.
+    """
     assert not {"orientation_deg", "side"} & set(options), "the pads would not follow"
+    options.setdefault("uuid", part.key)
     x, y = options.get("position_nm", (0, 0))
     pads = [
         app.fake.pad(

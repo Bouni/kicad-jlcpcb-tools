@@ -42,6 +42,7 @@ def test_part_facts_read_the_default_state(parts: SimpleNamespace) -> None:
     facts = parts.board_parts.part_facts(record)
 
     assert facts == {
+        "key": record.key,
         "reference": "U1",
         "value": "LM358",
         "footprint": "SOIC-8",

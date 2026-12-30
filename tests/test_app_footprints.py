@@ -1,6 +1,7 @@
 """The session's JLC footprint check: when it runs, and what the view and Generate get of it."""
 
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -48,14 +49,27 @@ def test_the_rows_follow_the_answers(checking: SimpleNamespace) -> None:
     assert (checking.folder / "jlcfootprint-cache.db").is_file()
 
 
-def test_a_reference_shows_its_first_footprint(checking: SimpleNamespace) -> None:
-    """The row of a repeated reference is its first footprint's in every column."""
-    session = checking.session(
-        checking.part(sot23("Q1")), checking.part(led("Q1"), uuid="other")
+def test_footprints_that_share_a_reference_have_a_turn_each(
+    checking: SimpleNamespace,
+) -> None:
+    """The CPL places each copy by its own pads, so the list tells them apart too."""
+    parts = (checking.part(led("D1"), uuid=key) for key in ("one", "other"))
+    one, other = parts
+    cathode, anode = other.pads
+    other = replace(
+        other,
+        pads=(
+            replace(cathode, pin_function="A"),
+            replace(anode, pin_function="K"),
+        ),
     )
+    session = checking.session(one, other)
     _refresh(session)
     checking.answer()
-    assert session.footprints.text("Q1") == "180°"
+    assert session.notices.checked == [("one", "other")]
+    text = session.footprints.text
+    # JLC's pad 1 is the anode, which the first copy's sign warns of.
+    assert (text("one"), text("other"), text("D1")) == ("0° !", "180°", None)
 
 
 def test_a_footprint_the_list_leaves_out_is_not_checked(

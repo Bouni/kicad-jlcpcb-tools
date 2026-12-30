@@ -50,8 +50,7 @@ class Footprints:
         self.check: Optional[FootprintCheck] = None
         self.problem = ""  # why the check can't run, "" while nothing stops it
         self._files: tuple[str, str] = ("", "")
-        # The part each reference finds: its first footprint, as the list shows it.
-        self._rows: dict[str, BoardPart] = {}
+        self._listed: dict[str, BoardPart] = {}  # the list's parts, by their keys
         self._placed: list[BoardPart] = []
 
     @property
@@ -87,11 +86,11 @@ class Footprints:
                 logger.debug("jlcfootprint: what stopped the check", exc_info=error)
         return True
 
-    def text(self, reference: str) -> Optional[str]:
-        """Return the turn of a listed part for its row, None where its rule decides."""
+    def text(self, key: str) -> Optional[str]:
+        """Return the turn of a listed footprint for its row, None where its rule decides."""
         if self.problem:
             return "Unresolved"
-        part = self._rows.get(reference)
+        part = self._listed.get(key)
         if self.check is None or part is None:
             return None
         return self.check.checked(part).text
@@ -125,9 +124,7 @@ class Footprints:
             if is_listed(component.reference)
         ]
         parts = {component.key: board_part(component) for component in listed}
-        self._rows = {}
-        for part in parts.values():
-            self._rows.setdefault(part.reference, part)
+        self._listed = parts
         self._placed = [
             parts[component.key] for component in listed if is_placed(component)
         ]
@@ -160,7 +157,7 @@ class Footprints:
         RuntimeError when the check can't run.
         """
         self._require(self.session.read_board(), retry=True)
-        self.session.notifier.footprints_checked(tuple(self._rows))
+        self.session.notifier.footprints_checked(tuple(self._listed))
 
     def waiting(self) -> Waiting:
         """Return which parts the CPL places still wait for JLC's footprint.

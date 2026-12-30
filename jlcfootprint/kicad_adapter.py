@@ -39,6 +39,8 @@ class BoardPart:
     value: str = ""
     # The courtyard's box in the footprint frame (mm, un-mirrored on the bottom).
     courtyard: Optional[tuple[float, float, float, float]] = None
+    # The footprint's key on the board, which tells copies of one reference apart.
+    key: str = ""
 
     @cached_property
     def footprint_hash(self) -> str:
@@ -169,4 +171,5 @@ def board_part(component: ComponentRecord) -> BoardPart:
         pads=tuple(footprint_pads(component)),
         value=_value(component),
         courtyard=footprint_courtyard(component),
+        key=component.key,
     )

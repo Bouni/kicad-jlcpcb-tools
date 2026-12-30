@@ -169,7 +169,10 @@ def test_selector_assignment_keeps_exact_stock_in_catalog_and_native_mapping(
         window.partlist_data_model = modules.datamodel.PartListDataModel(
             1.0, simplify_stock=simplified
         )
-        window.partlist_data_model.AddEntry(board_row("R1", "27", "C100"))
+        part = window.store.get_part("R1")
+        window.partlist_data_model.ReplaceAll(
+            [(board_row("R1", "27", "C100"), part, False)]
+        )
         selector = layout_ui._open_selector(monkeypatch, {}, parent=window)
         selector.update_for({"R1": "C100"})
         item = _populate_selector(selector)

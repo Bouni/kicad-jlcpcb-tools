@@ -58,7 +58,6 @@ from .bom_estimation.assembly_mode import (
 )
 from .bom_estimation.help_text import show_bom_estimator_help
 from .board_parts import (
-    find_component,
     find_components,
     part_facts,
     repeated_field_names,
@@ -1026,23 +1025,23 @@ class JLCPCBTools(wx.Frame):
         else:
             self.logger.warning(notice.text)
 
-    def footprints_checked(self, references: tuple[str, ...]) -> None:
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
         """Show the footprint check's verdicts, which arrive on its own thread."""
-        wx.CallAfter(self._show_checked_footprints, references)
+        wx.CallAfter(self._show_checked_footprints, keys)
 
-    def _show_checked_footprints(self, references: Iterable[str]) -> None:
+    def _show_checked_footprints(self, keys: Iterable[str]) -> None:
         """Show what the CPL does with parts whose JLC footprint has arrived."""
         # The window can have closed since, or lost its board and with it the check.
         if not self or self._closing or not self.session.footprints.running:
             return
         text = self._correction_text(self.library.read_correction_data().corrections)
-        for reference in dict.fromkeys(references):
-            # The board as last read: asking KiCad for it here could find another
-            # one open, which locks the window, with nothing done by the user.
-            component = find_component(self.session.board, reference)
-            if component is not None:
+        # The board as last read: asking KiCad for it here could find another
+        # one open, which locks the window, with nothing done by the user.
+        wanted = set(keys)
+        for component in self.session.board.components:
+            if component.key in wanted:
                 self.partlist_data_model.set_correction(
-                    reference, text(part_facts(component))
+                    component.key, text(part_facts(component))
                 )
 
     def _log_messages(self, messages: Iterable[Message]) -> None:
@@ -2196,7 +2195,7 @@ class JLCPCBTools(wx.Frame):
                 self._set_project_storage_error(error)
                 return []
             self.partlist_data_model.set_lcsc(
-                update.reference,
+                update.key,
                 update.lcsc,
                 update.part_type,
                 update.stock,
@@ -2497,12 +2496,13 @@ class JLCPCBTools(wx.Frame):
         references = list(references)
         if not references:
             return
-        correction_text = self._correction_texts(self.session.held_board())
+        board = self.session.held_board()
+        correction_text = self._correction_texts(board)
         for reference in references:
-            part = self.store.get_part(reference)
-            if not part:
-                continue
-            self.partlist_data_model.set_correction(reference, correction_text(part))
+            for component in board.by_reference(reference):
+                self.partlist_data_model.set_correction(
+                    component.key, correction_text(part_facts(component))
+                )
 
     def _correction_texts(
         self, board: BoardSnapshot
@@ -2527,7 +2527,7 @@ class JLCPCBTools(wx.Frame):
         footprints = self.session.footprints
 
         def text(part: dict[str, Any]) -> str:
-            turn = footprints.text(part["reference"])
+            turn = footprints.text(part["key"])
             if turn is not None:
                 return turn
             if corrections is None:

@@ -22,7 +22,7 @@ class Notices(list):
     """The view's notifier: every notice the session sends, in order.
 
     ``steps`` lists the progress it reports, without the times, and
-    ``checked`` the parts each answer to the footprint check settled.
+    ``checked`` the keys of the footprints each answer to the check settled.
     """
 
     def __init__(self) -> None:
@@ -38,9 +38,9 @@ class Notices(list):
         """Record a step that starts or ends."""
         self.steps.append(re.sub(r" done \(\d+\.\ds\)$", " done", text))
 
-    def footprints_checked(self, references: tuple[str, ...]) -> None:
-        """Record parts whose verdict is in."""
-        self.checked.append(references)
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
+        """Record footprints whose verdict is in."""
+        self.checked.append(keys)
 
     @property
     def texts(self) -> list[str]:
