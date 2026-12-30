@@ -7,10 +7,13 @@ import pytest
 
 from jlcfootprint.easyeda_parse import (
     parse_component_response,
+    parse_footprint_pads,
     parse_pro_pads,
     parse_puuid_response,
     pro_shape_lines,
 )
+from jlcfootprint.geometry import easyeda_pads_to_mm
+from jlcfootprint.resolver import resolve
 
 from .test_jlcfootprint_easyeda_parse import UNHASHABLE_CODE_REFUSALS, WITHOUT_SUCCESS
 
@@ -80,6 +83,51 @@ def test_a_polygon_pad_with_any_command_but_l_is_unreadable(command):
     record[10] = ["POLY", [0, 0, "L", 10, 0, 10, 10, 0, 10]]
     (pad,), skipped = parse_pro_pads([json.dumps(record)])
     assert (skipped, pad["w"], pad["h"]) == (0, 1.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("number", "hole", "plated", "is_pad"),
+    [
+        ("", 60, False, False),
+        ("", 60, True, True),
+        ("", 0, False, True),
+        ("7", 60, False, True),
+    ],
+    ids=["locating hole", "plated tab", "surface tab", "numbered pin"],
+)
+def test_a_locating_hole_is_no_pad_in_either_format(number, hole, plated, is_pad):
+    """KiCad's is an NPTH hole, left out too, so JLC's must not be asked to land on copper."""
+    drill = ["SLOT", 2 * hole, hole] if hole else None
+    shape = ["OVAL", 60, 120]
+    pro = ["PAD", "e24", 0, "", 12, number, 200, -540, 20, drill, shape, [], 0, 0]
+    pro += [90, int(plated), 0, None, None, None, None, 0]
+    radius = hole / 20
+    classic = f"PAD~OVAL~20~54~6~12~11~~{number}~{radius}~~20~gge24~12~~{'NY'[plated]}"
+    for pads, skipped in (
+        parse_pro_pads([json.dumps(pro)]),
+        parse_footprint_pads([classic], 0.0, 0.0),
+    ):
+        assert ([pad["number"] for pad in pads], skipped) == ([number] * is_pad, 0)
+
+
+def test_a_part_with_locating_holes_fits_a_footprint_whose_holes_are_npth():
+    """An encoder's three pegs go through bare holes, which neither side's pads hold."""
+    drawn = [
+        (number, x, y, 1)
+        for number, x, y in (("A", -100, -728), ("B", 100, -728), ("C", 118, 728))
+    ]
+    holes = [("", 200, -542, 0), ("", -544, -199, 0), ("", -198, 544, 0)]
+    lines = [
+        json.dumps(
+            ["PAD", f"e{i}", 0, "", 12, number, x, y, 0, ["ROUND", 51, 51]]
+            + [["ELLIPSE", 79, 79], [], 0, 0, 0, plated, 0, None, None, None, None, 0]
+        )
+        for i, (number, x, y, plated) in enumerate(drawn + holes)
+    ]
+    kicad = easyeda_pads_to_mm(parse_pro_pads(lines[:3])[0])
+    jlc = easyeda_pads_to_mm(parse_pro_pads(lines)[0])
+    verdict = resolve(kicad, "Encoder", "ok", "SW-TH_EC35AH240403", jlc, [])
+    assert (verdict.status, verdict.rotation) == ("green", 0)
 
 
 def test_pro_pads_skip_unreadable_records_and_other_shapes():

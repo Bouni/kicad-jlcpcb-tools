@@ -8,6 +8,7 @@ from jlcfootprint.drawing import drawing_marks
 from jlcfootprint.fit import pair_by_name
 from jlcfootprint.geometry import Pad, easyeda_pads_to_mm, rotate
 from jlcfootprint.naming import parse_package_name
+from jlcfootprint.records import SymbolPin
 from jlcfootprint.resolver import resolve
 from tests.jlcfootprint_support import recorded
 from tools.jlcfootprint.kicad_library import (
@@ -271,3 +272,79 @@ def test_custom_shaped_kicad_pad_is_not_judged_for_fit():
     )
     assert (verdict.status, verdict.rotation) == ("green", 180)
     assert "custom-shaped" in verdict.note_text
+
+
+JST_PH = "JST_PH_S2B-PH-SM4-TB_1x02-1MP_P2.00mm_Horizontal"
+
+
+def _connector(tabs, numbers, functions, kicad_tabs="MP"):
+    """Resolve KiCad's two-way JST PH against its own drawing, JLC's tabs and pins so numbered.
+
+    Its two mounting tabs lie 5.75 mm from the pins, on one side of them.
+    """
+    drawn = library_pads("Connector_JST", JST_PH)
+    names = {"MP": kicad_tabs}
+    kicad = [pad._replace(number=names.get(pad.number, pad.number)) for pad in drawn]
+    names = {"MP": tabs, **dict(zip("12", numbers))}
+    jlc = [pad._replace(number=names[pad.number]) for pad in drawn]
+    return resolve(
+        with_functions(kicad, functions),
+        f"Connector_JST:{JST_PH}",
+        "ok",
+        "CONN-SMD_2P-P2.00_S2B-PH-SM4-TB-LF-SN",
+        jlc,
+        [SymbolPin("1", "VIN"), SymbolPin("2", "GND")],
+    )
+
+
+GND_FIRST = {"1": "GND", "2": "VIN"}
+
+
+@pytest.mark.parametrize("tabs", ["MP", "3", ""], ids=["MP", "3", "unnamed"])
+def test_a_connectors_functions_decide_only_when_its_tabs_land(tabs):
+    """Turned to JLC's numbers the pins land and the tabs miss, however JLC names them."""
+    by_function = _connector(tabs, "21", GND_FIRST)
+    assert (by_function.status, by_function.rotation) == ("green", 0)
+    assert by_function.origin == pytest.approx((0.0, 0.0))
+    blind = _connector(tabs, "21", {})
+    assert (blind.status, blind.rotation) == ("red", None)
+    reason = "order reversed" if tabs == "MP" else "the package itself aligns at 0°"
+    assert reason in blind.note_text
+
+
+@pytest.mark.parametrize("tabs", ["MP", "3", ""], ids=["MP", "3", "unnamed"])
+@pytest.mark.parametrize("kicad_tabs", ["MP", ""], ids=["MP", "unnamed"])
+@pytest.mark.parametrize("numbers", ["12", "21"])
+def test_a_connector_is_never_turned_off_its_tabs(tabs, kicad_tabs, numbers):
+    """The two footprints are one drawing, so the only turn to give is none."""
+    for functions in ({}, GND_FIRST, {"1": "VIN", "2": "GND"}):
+        verdict = _connector(tabs, numbers, functions, kicad_tabs)
+        assert verdict.rotation in (0, None)
+        if numbers == "12":
+            assert verdict.rotation == 0
+
+
+def test_functions_land_tabs_on_copper_kicad_gives_no_number():
+    """KiCad's second tab has no number either, and it is as much copper as the first."""
+    *rest, tab = library_pads("Connector_JST", JST_PH)
+    kicad = with_functions([*rest, tab._replace(number="")], GND_FIRST)
+    names = {"1": "2", "2": "1", "MP": ""}
+    jlc = [pad._replace(number=names[pad.number]) for pad in (*rest, tab)]
+    pins = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+    verdict = resolve(kicad, f"Connector_JST:{JST_PH}", "ok", "CONN", jlc, pins)
+    assert (verdict.status, verdict.rotation) == ("green", 0)
+
+
+def test_tabs_kicad_lacks_are_named_in_the_note():
+    """A tab without a number is called unnamed where the note lists the pads that miss."""
+    drawn = library_pads("Connector_JST", JST_PH)
+    verdict = resolve(
+        drawn[:2],
+        f"Connector_JST:{JST_PH}",
+        "ok",
+        "CONN-SMD_2P-P2.00_S2B-PH-SM4-TB-LF-SN",
+        [pad._replace(number=pad.number.replace("MP", "")) for pad in drawn],
+        [],
+    )
+    assert (verdict.status, verdict.rotation) == ("red", None)
+    assert "JLC pads unnamed, unnamed land on no copper" in verdict.notes

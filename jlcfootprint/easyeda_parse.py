@@ -120,6 +120,17 @@ def parse_symbol_pins(shapes: list[Any]) -> tuple[list[SymbolPin], int]:
     return pins, unreadable + unnumbered
 
 
+def _is_bare_hole(number: str, hole: object, plated: object) -> bool:
+    """Return True for a hole that is no pad: a locating peg's, without a number or plating.
+
+    KiCad draws one as an NPTH hole, which its readers leave out too.  A number
+    makes it a pin's: some connectors have all of their pins drawn unplated.
+    ``plated`` is ``N`` in the classic format and 0 in Pro, whose surface-mounted
+    pads can say 0 as well, so it only counts for a hole.
+    """
+    return not number and bool(hole) and plated in ("N", 0)
+
+
 def parse_footprint_pads(
     shapes: list[Any], origin_x: float, origin_y: float
 ) -> tuple[list[dict], int]:
@@ -155,9 +166,12 @@ def parse_footprint_pads(
                 hole = float(parts[9])
             except ValueError:
                 hole = 0.0
+        number = normal_number(parts[8].strip())
+        if _is_bare_hole(number, hole, parts[15] if len(parts) > 15 else None):
+            continue
         pads.append(
             {
-                "number": normal_number(parts[8].strip()),
+                "number": number,
                 "x": x - origin_x,
                 "y": y - origin_y,
                 "w": w,
@@ -436,7 +450,7 @@ def parse_pro_pads(lines: list[str]) -> tuple[list[dict], int]:
     The result is in classic canvas units with Y down, the form
     :func:`jlcfootprint.geometry.easyeda_pads_to_mm` converts; the hole is kept as
     a radius like the classic ``PAD~`` field, and the pad number has its leading
-    zeros stripped like a classic one's.
+    zeros stripped like a classic one's.  A bare hole is left out, as it is there.
     """
     pads: list[dict] = []
     skipped = 0
@@ -461,6 +475,8 @@ def parse_pro_pads(lines: list[str]) -> tuple[list[dict], int]:
                 height = float(shape[2]) / PRO_MILS_PER_CANVAS_UNIT
         except (ValueError, TypeError, IndexError, KeyError):
             skipped += 1
+            continue
+        if _is_bare_hole(number, hole, parts[15] if len(parts) > 15 else None):
             continue
         hole_radius = 0.0
         if isinstance(hole, list) and len(hole) > 1:

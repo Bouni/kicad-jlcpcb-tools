@@ -60,7 +60,8 @@ def named_pads(pads: list[Pad]) -> list[Pad]:
     lettered pads (A1, B12) pair too, and a pad with no name has nothing to pair
     by: an NPTH hole, paste-only copper, or an unnumbered soldered pad such as a
     thermal or shield tab.  Leaving a pad out here keeps it out of the pairing
-    only; :func:`pad_box_centre` still counts an unnumbered soldered pad.
+    only: the fit still asks where an unnumbered soldered pad lands, and
+    :func:`pad_box_centre` still counts it.
     """
     return [pad for pad in pads if pad.number]
 

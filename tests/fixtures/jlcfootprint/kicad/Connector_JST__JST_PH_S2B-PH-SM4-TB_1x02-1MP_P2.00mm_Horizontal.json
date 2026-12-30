@@ -1,0 +1,53 @@
+{
+ "library": "Connector_JST",
+ "name": "JST_PH_S2B-PH-SM4-TB_1x02-1MP_P2.00mm_Horizontal",
+ "version": "20260206",
+ "pads": [
+  {
+   "number": "1",
+   "x": -1.0,
+   "y": -2.85,
+   "width": 1.0,
+   "height": 3.5,
+   "rotation": 0.0,
+   "pin_function": "",
+   "shape": "roundrect"
+  },
+  {
+   "number": "2",
+   "x": 1.0,
+   "y": -2.85,
+   "width": 1.0,
+   "height": 3.5,
+   "rotation": 0.0,
+   "pin_function": "",
+   "shape": "roundrect"
+  },
+  {
+   "number": "MP",
+   "x": -3.35,
+   "y": 2.9,
+   "width": 1.5,
+   "height": 3.4,
+   "rotation": 0.0,
+   "pin_function": "",
+   "shape": "roundrect"
+  },
+  {
+   "number": "MP",
+   "x": 3.35,
+   "y": 2.9,
+   "width": 1.5,
+   "height": 3.4,
+   "rotation": 0.0,
+   "pin_function": "",
+   "shape": "roundrect"
+  }
+ ],
+ "courtyard": [
+  -4.6,
+  -5.1,
+  4.6,
+  5.1
+ ]
+}
