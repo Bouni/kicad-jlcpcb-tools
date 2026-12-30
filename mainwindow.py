@@ -9,9 +9,8 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime as dt
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import IO, TYPE_CHECKING, Any, Optional, Union
 import logging
 import os
@@ -101,7 +100,6 @@ from .events import (
     LogboxAppendEvent,
 )
 from .fabrication import Fabrication
-from .fabrication_archive import ArchiveEntry
 from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
@@ -125,7 +123,6 @@ from .impedance.integration import (
     NeedsNewerKiCad,
 )
 from .impedance.model import ValidationError as ImpedanceValidationError
-from .impedance.service import export_reports as export_impedance_reports
 from .inclusion_checkboxes import InclusionCheckboxes
 from .kicad_backend import (
     BOARD_REPLACED_REASON,
@@ -165,13 +162,11 @@ FOOTPRINT_COLUMN_KEYS = {
 }
 
 SCHEMATIC_PRE_WRITE_BACKUP_ZIP = "schematics-before-plugin-attributes.zip"
-_OMIT_IMPEDANCE_REPORTS = object()
 # The version this module was loaded from. A PCM update in a running KiCad
 # leaves it loaded, and plugin.py refuses to open it with newer code (#956).
 LOADED_VERSION = plugin_version()
 
 if TYPE_CHECKING:
-    from .kicad_backend import BoardOutput
     from .library import CorrectionSnapshot
     from .schematicexport import ExportOutcome
 
@@ -216,34 +211,6 @@ def _interactive_cursor() -> Iterator[None]:
     finally:
         if busy:
             wx.BeginBusyCursor()
-
-
-def _read_impedance_for_generation(
-    controls: Any, read: Callable[[], Any], logger: Any
-) -> tuple[bool, Any]:
-    """Recover unreadable storage or record explicit omission for this invocation."""
-    while True:
-        try:
-            return True, read()
-        except ImpedanceStorageError as error:
-            with _interactive_cursor():
-                action = controls.storage_error_action(error, allow_omit=True)
-            if action == "omit":
-                controls.verify_omission()
-                logger.warning(
-                    "User explicitly chose generation without impedance workbook and "
-                    "HTML report this time; saved settings were preserved."
-                )
-                return True, _OMIT_IMPEDANCE_REPORTS
-            if action != "retry":
-                logger.warning(
-                    "Generation cancelled: impedance settings unavailable (%s)", error
-                )
-                return False, None
-            try:
-                controls.retry_storage()
-            except ImpedanceStorageError:
-                continue
 
 
 class _LegacyMigrationAuditError(OSError):
@@ -3256,38 +3223,56 @@ class JLCPCBTools(wx.Frame):
             # Configure opens outside Generate; Pulse() would otherwise keep bouncing.
             self.reset_gauge()
 
-    def _impedance_plan_for_generation(
-        self, steps: Steps, impedance_controls: Any, layer_count: Optional[int]
-    ) -> tuple[bool, Any]:
-        """Check review after copper preparation; open Configure when approval is needed.
+    def _impedance_step(self, run: Generation, step: Callable[[], object]) -> bool:
+        """Take a step of the run that starts with impedance's saved settings.
 
-        Returns ``(True, plan)`` when generation may continue (``plan`` is ``None`` when
-        controlled impedance is disabled). Returns ``(False, None)`` when the user
-        cancelled or left review incomplete; that path must not log an ERROR traceback.
+        While they can't be read, the user can try again, or leave the reports
+        out this time. Return False when the user stops the run instead.
         """
+        while True:
+            try:
+                step()
+            except ImpedanceStorageError as error:
+                with _interactive_cursor():
+                    action = self._impedance.storage_error_action(
+                        error, allow_omit=True
+                    )
+                if action == "omit":
+                    run.omit_impedance()
+                elif action == "retry":
+                    with suppress(ImpedanceStorageError):
+                        self._impedance.retry_storage()
+                else:
+                    self.logger.warning(
+                        "Generation cancelled: impedance settings unavailable (%s)",
+                        error,
+                    )
+                    return False
+            else:
+                return True
+
+    def _review_impedance(self, run: Generation, layer_count: Optional[int]) -> bool:
+        """Check impedance's review; open Configure when it needs the user's approval.
+
+        Return False when the user cancelled or left the review incomplete, which
+        is no error to trace.
+        """
+        check = partial(run.check_impedance, layer_count)
         try:
-            return _read_impedance_for_generation(
-                impedance_controls,
-                lambda: steps.run(
-                    "Checking controlled-impedance configuration",
-                    impedance_controls.preflight,
-                    layer_count,
-                ),
-                self.logger,
-            )
+            return self._impedance_step(run, check)
         except NeedsNewerKiCad as error:
             self.logger.warning("Fabrication generation stopped: %s", error)
             self.progress("Stopped: controlled impedance needs KiCad 10")
-            return False, None
+            return False
         except ImpedanceValidationError as error:
             self.logger.info(
                 "Controlled-impedance review is required before generation: %s",
                 error,
             )
             self.progress("Controlled-impedance review required; opening configuration")
-            prepared_source = impedance_controls.prepared_source_revision()
+            prepared_source = self._impedance.prepared_source_revision()
             with _interactive_cursor():
-                configured = impedance_controls.on_configure(
+                configured = self._impedance.on_configure(
                     None, prepared_source=prepared_source
                 )
             if configured is False:
@@ -3296,17 +3281,9 @@ class JLCPCBTools(wx.Frame):
                     "configuration was cancelled or could not finish. Generate again."
                 )
                 self.progress("Stopped: controlled-impedance configuration incomplete")
-                return False, None
+                return False
             try:
-                return _read_impedance_for_generation(
-                    impedance_controls,
-                    lambda: steps.run(
-                        "Checking controlled-impedance configuration",
-                        impedance_controls.preflight,
-                        layer_count,
-                    ),
-                    self.logger,
-                )
+                return self._impedance_step(run, check)
             except ImpedanceValidationError as still_incomplete:
                 self.logger.warning(
                     "Fabrication generation stopped: controlled-impedance review "
@@ -3314,7 +3291,7 @@ class JLCPCBTools(wx.Frame):
                     still_incomplete,
                 )
                 self.progress("Stopped: controlled-impedance review incomplete")
-                return False, None
+                return False
 
     def generate_fabrication_data(self, *_: object) -> None:
         """Generate the fabrication files, and show what stopped it if anything did."""
@@ -3327,6 +3304,7 @@ class JLCPCBTools(wx.Frame):
         run = self.session.open_generation(
             self.fabrication,
             controller.session if controller else None,
+            impedance=getattr(self, "_impedance", None),
             count_placeholders=self.count_order_number_placeholders,
             run_drc=self.drc_review_findings,
         )
@@ -3393,43 +3371,10 @@ class JLCPCBTools(wx.Frame):
         layer_selection = self.layer_selection.GetSelection()
         number = re.search(r"\d+", self.layer_selection.GetString(layer_selection))
         layer_count = int(number.group(0)) if number else None
-        impedance_controls = getattr(self, "_impedance", None)
-        impedance_plan = None
-        reports = None
-        report_view = None
-
-        def verify_impedance(enabled_step: str, disabled_step: str) -> bool:
-            """Keep normal concurrency guards unless omission was explicitly chosen."""
-            nonlocal impedance_plan
-            if impedance_controls is None:
-                return True
-            if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                impedance_controls.verify_omission()
-                return True
-            enabled = impedance_plan is not None
-            ready, result = _read_impedance_for_generation(
-                impedance_controls,
-                lambda: step(
-                    enabled_step if enabled else disabled_step,
-                    impedance_controls.verify_current
-                    if enabled
-                    else impedance_controls.verify_disabled,
-                    *((impedance_plan, layer_count) if enabled else ()),
-                ),
-                self.logger,
-            )
-            if result is _OMIT_IMPEDANCE_REPORTS:
-                impedance_plan = result
-            return ready
-
         run.check()
         # Match Configure: prepare copper before the review digest is checked.
-        if impedance_controls is not None:
-            ready, impedance_plan = self._impedance_plan_for_generation(
-                run.steps, impedance_controls, layer_count
-            )
-            if not ready:
-                return False
+        if not self._review_impedance(run, layer_count):
+            return False
 
         findings = run.check_drc()
         # Named without a progress line, so a pane that fails to open is
@@ -3443,110 +3388,15 @@ class JLCPCBTools(wx.Frame):
         go_on = hook.succeeded or self._continue_after_hook(hook)
         if not go_on:
             return False
-        run.resume(ignore_failed_hook=go_on)
-        if not verify_impedance(
-            "Validating controlled-impedance review after board preparation",
-            "Checking controlled impedance remains disabled after board preparation",
-        ):
+        resume = partial(run.resume, ignore_failed_hook=go_on)
+        if not self._impedance_step(run, resume):
             return False
-
         run.plot(layer_count)
-        if impedance_plan is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-            report_output: BoardOutput = self.backend
-            if controller:
-                report_view = step(
-                    "Preparing controlled-impedance output board",
-                    self.fabrication.get_report_view,
-                )
-                report_output = report_view
-                step(
-                    "Validating controlled-impedance output variant",
-                    impedance_controls.verify_output,
-                    impedance_plan,
-                    report_view,
-                    layer_count,
-                )
-            with TemporaryDirectory(prefix="jlcpcb-impedance-export-") as scratch:
-                capture_options = getattr(
-                    impedance_controls, "export_capture_options", None
-                )
-
-                def render_impedance_reports() -> Any:
-                    """Pass reuse options inside the existing timed callable contract."""
-                    return export_impedance_reports(
-                        impedance_plan,
-                        report_output,
-                        self.backend.settings_dir(),
-                        Path(scratch),
-                        **(
-                            capture_options(impedance_plan, report_view)
-                            if callable(capture_options)
-                            else {}
-                        ),
-                    )
-
-                reports = step(
-                    "Generating controlled-impedance workbook and HTML report",
-                    render_impedance_reports,
-                )
-                if not verify_impedance(
-                    "Validating controlled-impedance review after report rendering",
-                    "Checking controlled impedance remains disabled after report rendering",
-                ):
-                    return False
-                if impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-                    step(
-                        "Validating controlled-impedance captures before archive",
-                        impedance_controls.verify_report_captures,
-                        impedance_plan,
-                        reports,
-                        report_view,
-                    )
-                run.archive(
-                    ()
-                    if impedance_plan is _OMIT_IMPEDANCE_REPORTS
-                    else (
-                        ArchiveEntry(reports.workbook, reports.workbook.name),
-                        ArchiveEntry(reports.html_report, reports.html_report.name),
-                    )
-                )
-        else:
-            if not verify_impedance(
-                "Validating controlled-impedance review before Gerber archive",
-                "Checking controlled impedance remains disabled before Gerber archive",
-            ):
-                return False
-            run.archive()
-
+        if not self._impedance_step(run, run.archive):
+            return False
         run.write_parts()
-
-        if controller:
-            if reports is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-                if not verify_impedance(
-                    "Validating controlled-impedance review before publication",
-                    "Checking controlled impedance remains disabled before publication",
-                ):
-                    return False
-                if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                    # The final choice must also change the already-staged ZIP.
-                    step(
-                        "Rebuilding Gerber archive without impedance reports",
-                        self.fabrication.zip_gerber_excellon,
-                    )
-                else:
-                    step(
-                        "Validating controlled-impedance captures before publication",
-                        impedance_controls.verify_report_captures,
-                        impedance_plan,
-                        reports,
-                        report_view,
-                    )
-            if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                step(
-                    "Validating PCB identity after report omission",
-                    impedance_controls.verify_omission,
-                )
-        run.publish()
+        if not self._impedance_step(run, run.publish):
+            return False
         hook = run.run_post_hook()
         if not hook.succeeded:
             wx.MessageBox(

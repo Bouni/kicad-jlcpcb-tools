@@ -53,7 +53,6 @@ else:  # impedance loaded on its own, as the tests and tools do
 
 if TYPE_CHECKING:
     from ..app.session import PluginSession
-    from ..fabrication import Fabrication
     from ..kicad_backend import BoardBackend, BoardInfo, BoardView, Capabilities
     from .board_snapshot import SnapshotSource
     from .spacing_review import SpacingReviewEntry
@@ -861,8 +860,6 @@ class ImpedanceExport:
     ) -> None:
         self.session = session
         self._selected_output_variant = output_variant
-        self._reports_rendered = False
-        self._report_view: Optional[BoardView] = None
         self.backend: BoardBackend = session.backend
         self.board_path = self.backend.info().file_name
         self._needs_kicad = _needs_newer_kicad(self.backend.capabilities)
@@ -1056,7 +1053,6 @@ class ImpedanceExport:
     def close(self) -> None:
         """Reject queued work and release immutable state after accepted close."""
         self._closed = True
-        self._forget_reports()
         self._live_source_reader.close()
         self._output_source_reader.close()
 
@@ -1130,7 +1126,6 @@ class ImpedanceExport:
 
     def preflight(self, layer_count: Optional[int]) -> Optional[ExportPlan]:
         """Validate enabled settings before any fabrication side effects."""
-        self._forget_reports()
         config = self.reload()
         self._export_revision = self.revision
         if not config.enabled:
@@ -1151,46 +1146,26 @@ class ImpedanceExport:
                 "Controlled-impedance settings changed during generation. Generate again."
             )
 
-    def export_reports(
-        self,
-        plan: ExportPlan,
-        fabrication: "Fabrication",
-        layer_count: Optional[int],
-        scratch: Path,
-        *,
-        render: Optional[Callable[..., ExportArtifacts]] = None,
+    def verify_omission(self) -> None:
+        """Retain native and known registry identity checks after explicit omission."""
+        # Only reading feature storage was waived for this generation. A
+        # changed/native-unavailable board still raises before this point.
+        with suppress(ImpedanceStorageError):
+            self.check_board()
+
+    def render_reports(
+        self, plan: ExportPlan, view: Optional["BoardView"], directory: Path
     ) -> ExportArtifacts:
-        """Render both reports from the same board that supplied the Gerbers."""
+        """Render both reports from the board, or the view, the Gerbers came from."""
         from .service import export_reports
 
-        self._forget_reports()
-        view = None
-        if self._selected_output_variant() is None:
-            self._guard_live_board(self._live_source_reader.lifetime_guard())
-        else:
-            view = fabrication.get_report_view()
-            self.verify_output(plan, view, layer_count)
-        reports = (render or export_reports)(
+        return export_reports(
             plan,
             self.backend if view is None else view,
             self.backend.settings_dir(),
-            scratch,
+            directory,
             **self.export_capture_options(plan, view),
         )
-        self._report_view = view
-        self._reports_rendered = True
-        return reports
-
-    def verify_export(self, plan: ExportPlan, reports: ExportArtifacts) -> None:
-        """Recheck rendered output and appearance while fabrication owns the board."""
-        if not self._reports_rendered:
-            raise ValidationError("No controlled-impedance reports were rendered.")
-        self.verify_report_captures(plan, reports, self._report_view)
-
-    def _forget_reports(self) -> None:
-        """Let go of the view the last reports came from."""
-        self._reports_rendered = False
-        self._report_view = None
 
 
 class ImpedanceControls(ImpedanceExport):
@@ -1604,10 +1579,3 @@ class ImpedanceControls(ImpedanceExport):
         database.reset_config(board_id, token, Config().to_dict())
         self.reload()
         return True
-
-    def verify_omission(self) -> None:
-        """Retain native and known registry identity checks after explicit omission."""
-        # Only reading feature storage was waived for this generation. A
-        # changed/native-unavailable board still raises before this point.
-        with suppress(ImpedanceStorageError):
-            self.check_board()

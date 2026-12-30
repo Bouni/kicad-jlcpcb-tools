@@ -14,7 +14,7 @@ from zipfile import ZipFile
 import pytest
 
 from .fabrication_test_support import modules
-from .impedance_backend_support import open_controls
+from .impedance_backend_support import open_controls, render_with
 from .test_impedance_controls import harness
 from .test_impedance_generation_recovery import _choices
 from .test_impedance_output_variant import _approve, _variant_controls
@@ -115,7 +115,8 @@ def _generation(
         runtime, "ImpedanceValidationError", harness.model.ValidationError
     )
     # Both isolated modules must use the same actual archive entry type.
-    monkeypatch.setattr(runtime, "ArchiveEntry", modules.fabrication.ArchiveEntry)
+    generation = importlib.import_module(runtime.Generation.__module__)
+    monkeypatch.setattr(generation, "ArchiveEntry", modules.fabrication.ArchiveEntry)
 
     def plot(_layers: Any) -> None:
         Path(exporter.gerberdir, "current.gbr").write_bytes(b"current copper")
@@ -155,7 +156,7 @@ def _generation(
             result.unavailable = True
         return reports
 
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
+    render_with(monkeypatch, harness.integration, export)
 
     @contextmanager
     def counter(*, expected_count: int) -> Iterator[int]:

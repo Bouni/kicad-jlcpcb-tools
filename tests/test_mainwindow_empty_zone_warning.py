@@ -135,7 +135,8 @@ def _make_window(
     for name in (
         "_run_generation",
         "_continue_after_hook",
-        "_impedance_plan_for_generation",
+        "_impedance_step",
+        "_review_impedance",
     ):
         setattr(window, name, MethodType(getattr(mainwindow.JLCPCBTools, name), window))
     window.layer_selection.GetSelection.return_value = 0

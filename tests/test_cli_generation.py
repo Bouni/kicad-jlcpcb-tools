@@ -16,6 +16,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from tests.test_app_generation_impedance import NAMES, _Impedance
 from tests.test_legacy_part_migration import legacy_row, seed
 from tests.test_stock_download_lifecycle import seed_catalog
 from tests.wx_harness import load_siblings, module, wx_stubs
@@ -240,6 +241,36 @@ def test_footprint_check_setting_leaves_the_correction_rules(
     assert note in caplog.text
     assert db.read_bytes() == saved and list(db.parent.iterdir()) == [db]
     assert sorted(project.board.parent.iterdir()) == sorted([project.board, db.parent])
+
+
+@pytest.mark.parametrize("check_only", [False, True])
+def test_a_saved_impedance_review_is_part_of_the_run(
+    project: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, check_only: bool
+) -> None:
+    """The ZIP gets its reports, and it is checked last before anything is published."""
+    project.backend.order_number_placeholders = 1
+    impedance = _Impedance()
+    impedance.close = lambda: None
+    monkeypatch.setattr(
+        project.generation.ImpedanceExport, "for_project", lambda *_args: impedance
+    )
+    options = ("--check-only",) if check_only else ()
+    assert project.generate("--require-impedance", *options) == 0
+    checks = ["verify_current", "verify_report_captures"]
+    assert impedance.names == [
+        "preflight",
+        "verify_current",
+        "render_reports",
+        *checks,  # before the ZIP
+        *checks,  # before publication
+    ]
+    zipped = [
+        name
+        for path in project.output.glob("*.zip")
+        for name in ZipFile(path).namelist()
+        if name in NAMES
+    ]
+    assert zipped == ([] if check_only else NAMES)
 
 
 def test_cli_store_reads_and_holds_the_same_saved_board(

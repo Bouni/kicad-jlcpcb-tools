@@ -97,28 +97,28 @@ def test_relocated_review_generates_both_reports_without_ui_or_writes(
     api.board_path = str(Path(api.board_path).rename(moved / "board.kicad_pcb"))
     api.database_path.parent.rename(moved / "jlcpcb")
     db = moved / "jlcpcb" / "project.db"
-    fabrication = SimpleNamespace()
-    output, plotted = api.backend, api.board
-    if variant is not None:
-        output = plotted = api.backend.board_view(variant)
-        fabrication.get_report_view = lambda: output
+    view = None if variant is None else api.backend.board_view(variant)
+    output = api.backend if view is None else view
+    plotted = api.board if view is None else view
     with closing(
         api.integration.ImpedanceExport.for_project(api.session, db, variant)
     ) as export:
         plan = export.preflight(2)
         assert plan is not None
-        reports = export.export_reports(plan, fabrication, 2, tmp_path)
+        if view is not None:
+            export.verify_output(plan, view, 2)
+        reports = export.render_reports(plan, view, tmp_path)
         export.verify_current(plan, 2)
-        export.verify_export(plan, reports)
+        export.verify_report_captures(plan, reports, view)
         assert api.renderers[-1].output is output
         assert _media(reports.workbook) == _html_images(reports.html_report) == [PNG]
         api.palette = "changed"
         with pytest.raises(api.model.ValidationError, match="appearance changed"):
-            export.verify_export(plan, reports)
+            export.verify_report_captures(plan, reports, view)
         api.palette = "original-palette"
         plotted.context = "changed since capture"
         with pytest.raises(api.model.ValidationError, match="report output changed"):
-            export.verify_export(plan, reports)
+            export.verify_report_captures(plan, reports, view)
     assert len(api.toolbar_controls) == 3 and len(api.dialogs) == 1
     assert all(renderer.closed for renderer in api.renderers)
     assert db.read_bytes() == before
@@ -137,13 +137,11 @@ def test_export_rejects_different_output_variant_and_changed_pixels(
     ):
         export.preflight(2)
     api.pixels = _png(800, 420, color=b"xyz")
-    fabrication = SimpleNamespace(
-        get_report_view=lambda: api.backend.board_view("Lite")
-    )
+    view = api.backend.board_view("Lite")
     with closing(open_export(api.session, api.database_path, "Lite")) as export:
         plan = export.preflight(2)
         with pytest.raises(api.model.ValidationError, match="image changed"):
-            export.export_reports(plan, fabrication, 2, tmp_path)
+            export.render_reports(plan, view, tmp_path)
     assert not list(tmp_path.glob("Required_impedance_control.*"))
 
 

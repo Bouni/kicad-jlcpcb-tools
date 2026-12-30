@@ -1047,6 +1047,7 @@ def plugin_modules(root: Path) -> SimpleNamespace:
                 "snapshots": "impedance.board_snapshot",
                 "render": "impedance.render",
                 "integration": "impedance.integration",
+                "service": "impedance.service",
                 "library": "library",
                 "store": "store",
             }.items()
@@ -2453,8 +2454,8 @@ def _generate_workflow(
                 failed_before_cache = capture_state(frame)
                 if failure == "report":
                     injection = patch.object(
-                        modules.main,
-                        "export_impedance_reports",
+                        modules.service,
+                        "export_reports",
                         side_effect=OSError("Deterministic report failure"),
                     )
                 else:

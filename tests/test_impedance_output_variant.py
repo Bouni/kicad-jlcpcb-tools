@@ -15,7 +15,7 @@ import pytest
 
 from kicad_backend.swig.context_records import read_context_records
 
-from .impedance_backend_support import open_controls, serve_snapshots
+from .impedance_backend_support import open_controls, render_with, serve_snapshots
 from .test_impedance_controls import (
     PNG,
     MemoryDatabase,
@@ -299,8 +299,10 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     window._impedance = controls
     window._variant_controller = harness.parent._variant_controller
     controls.parent = window
-    archive = importlib.import_module(runtime.ArchiveEntry.__module__)
+    generation = importlib.import_module(runtime.Generation.__module__)
+    archive = importlib.import_module(generation.ArchiveEntry.__module__)
     service = importlib.import_module(harness.integration.prepare.__module__)
+    export_reports = service.export_reports
     staged = tmp_path / "staged"
     public = tmp_path / "public"
     staged.mkdir()
@@ -348,7 +350,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
         # These scenarios inject changes at the cold renderer boundary. Warm
         # review/export reuse has separate coverage and must not bypass this one.
         options["capture_cache"] = type(options["capture_cache"])()
-        reports = service.export_reports(
+        reports = export_reports(
             plan, output, settings_dir, scratch, Renderer, **options
         )
         report = reports.html_report.read_text(encoding="utf-8")
@@ -379,7 +381,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
         yield counter[0] + 1
         counter[0] += 1
 
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
+    render_with(monkeypatch, harness.integration, export)
     monkeypatch.setattr(
         runtime, "ImpedanceValidationError", harness.model.ValidationError
     )

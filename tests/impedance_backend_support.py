@@ -89,6 +89,18 @@ def open_controls(integration: Any, window: Any, toolbar: Any, backend: Any) -> 
     )
 
 
+def render_with(
+    monkeypatch: pytest.MonkeyPatch, integration: ModuleType, export: Callable[..., Any]
+) -> None:
+    """Have ``export`` write the reports of the reviews of this integration module.
+
+    It gets what ``impedance.service.export_reports`` gets: the plan, the board or
+    the view to show, KiCad's settings folder, the reports' folder, and options.
+    """
+    service = importlib.import_module(f"{integration.__package__}.service")
+    monkeypatch.setattr(service, "export_reports", export)
+
+
 def serve_snapshots(
     monkeypatch: pytest.MonkeyPatch,
     integration: ModuleType,

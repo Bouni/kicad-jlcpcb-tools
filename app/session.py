@@ -29,7 +29,7 @@ from .preferences import Preferences
 if TYPE_CHECKING:
     from ..fabrication import Fabrication
     from ..generation_review import Finding
-    from .generation import Generation
+    from .generation import Generation, ImpedanceReview
     from .variants import VariantCache, VariantSession
 
 
@@ -232,6 +232,7 @@ class PluginSession:
         fabrication: "Fabrication",
         variants: Optional["VariantSession"] = None,  # noqa: UP045
         *,
+        impedance: Optional["ImpedanceReview"] = None,  # noqa: UP045
         count_placeholders: Callable[[], int],
         run_drc: Callable[[], "list[Finding]"],
     ) -> "Generation":
@@ -242,6 +243,7 @@ class PluginSession:
             self,
             fabrication,
             variants,
+            impedance=impedance,
             count_placeholders=count_placeholders,
             run_drc=run_drc,
         )

@@ -13,7 +13,7 @@ import pytest
 
 from copper_zones import EmptyCopperZone
 
-from .impedance_backend_support import open_controls, serve_snapshots
+from .impedance_backend_support import open_controls, render_with, serve_snapshots
 from .modal_test_support import review_pane
 from .test_impedance_controls import Store, _configuration, _controls, _record, harness
 from .test_impedance_output_variant import _approve, _variant_controls
@@ -43,6 +43,16 @@ def _compose(
     monkeypatch.setattr(runtime, "NeedsNewerKiCad", state.integration.NeedsNewerKiCad)
     serve_snapshots(monkeypatch, state.integration, lambda _: state.current_snapshot)
     return controls, window
+
+
+def _run(window: Any) -> Any:
+    """Open a run of Generate with the window's impedance, and start nothing."""
+    return window.session.open_generation(
+        window.fabrication,
+        impedance=window._impedance,
+        count_placeholders=lambda: 0,
+        run_drc=list,
+    )
 
 
 def _choices(
@@ -104,7 +114,7 @@ def test_storage_failure_requires_a_fresh_explicit_generation_choice(
         controls.attach_store(harness.store)
     dialogs = _choices(harness, monkeypatch, [selection, selection])
     exports = MagicMock()
-    monkeypatch.setattr(runtime, "export_impedance_reports", exports)
+    render_with(monkeypatch, harness.integration, exports)
     for _attempt in range(2):
         runtime.JLCPCBTools.generate_fabrication_data(window)
     assert len(dialogs) == 2
@@ -454,11 +464,7 @@ def test_generate_configure_reuses_prepared_copper_and_one_empty_zone_decision(
         assert options["appearance_context"]() == harness.palette
         return _reports(scratch)
 
-    monkeypatch.setattr(
-        runtime,
-        "export_impedance_reports",
-        report_stub,
-    )
+    render_with(monkeypatch, harness.integration, report_stub)
     runtime.JLCPCBTools.generate_fabrication_data(window)
     window.fabrication.fill_zone_regions.assert_called_once_with()
     empty_dialog.assert_not_called()
@@ -481,9 +487,7 @@ def test_configure_from_generation_restores_initial_busy_state(
     error = runtime.ImpedanceValidationError("Review needed")
     window._impedance.preflight.side_effect = [error, None]
     runtime.wx.IsBusy.return_value = busy
-    window._impedance_plan_for_generation(
-        runtime.Steps(window), window._impedance, None
-    )
+    assert window._review_impedance(_run(window), None)
     assert runtime.wx.EndBusyCursor.call_count == int(busy)
     assert runtime.wx.BeginBusyCursor.call_count == int(busy)
 
@@ -642,7 +646,7 @@ def test_enabled_verification_storage_failure_cannot_silently_drop_reports(
                 archive.write(entry.source, entry.archive_name)
 
     exports = MagicMock(side_effect=export)
-    monkeypatch.setattr(runtime, "export_impedance_reports", exports)
+    render_with(monkeypatch, harness.integration, exports)
     window.fabrication.zip_gerber_excellon.side_effect = archive_files
     window.run_generate_hook.side_effect = hook
     runtime.JLCPCBTools.generate_fabrication_data(window)
@@ -781,8 +785,7 @@ def test_generate_on_older_kicad_stops_without_opening_review(
         pytest.fail("A review KiCad 9 can't open needs no prepared source")
 
     monkeypatch.setattr(controls, "prepared_source_revision", unexpected)
-    steps = runtime.Steps(window)
-    assert window._impedance_plan_for_generation(steps, controls, 2) == (False, None)
+    assert not window._review_impedance(_run(window), 2)
     (message, error), _ = window.logger.warning.call_args
     assert message == "Fabrication generation stopped: %s"
     assert str(error) == (

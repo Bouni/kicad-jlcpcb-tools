@@ -11,6 +11,15 @@ While JLC's footprints place the parts (``uses_footprints``), a third comes
 before these: ``gather_footprints`` asks for those not at hand, and the user
 can wait for them or have ``begin`` go on without.
 
+While controlled impedance is on, the ZIP gets the order form and the report of
+its reviewed traces. ``check_impedance`` checks the review. ``resume`` and
+``archive`` check it again before the files are made and zipped, and ``publish``
+before a variant's files replace the last ones. An ImpedanceStorageError from one
+of the four says that impedance's settings could not be read. The view can take
+that step again, after ``omit_impedance`` if the user would rather do without the
+reports. ``plot``, which renders them, can't be taken again: there the error
+stops the run.
+
 An error that stops a run is raised, for the view to show with the name of
 the step it stopped in, ``Steps.current``.
 """
@@ -20,10 +29,13 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 import logging
+from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 import time
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, Protocol, TypeVar
 
+from ..fabrication_archive import ArchiveEntry, remove_directory
 from ..generate_hooks import HookRunResult, run_configured_hook
 from ..generation_review import (
     Finding,
@@ -42,9 +54,8 @@ if TYPE_CHECKING:
     from ..copper_zones import EmptyCopperZone
     from ..correction_data import AnyCorrection
     from ..fabrication import Fabrication, OutputAssemblySnapshot
-    from ..fabrication_archive import ArchiveEntry
     from ..jlcfootprint.controller import CheckedPart, Waiting
-    from ..kicad_backend import BoardSnapshot
+    from ..kicad_backend import BoardSnapshot, BoardView
     from .notify import Notifier
     from .session import PluginSession
     from .variants import VariantSession
@@ -78,6 +89,66 @@ class Steps:
         return result
 
 
+class ImpedanceReports(Protocol):
+    """The files impedance adds to the ZIP."""
+
+    @property
+    def workbook(self) -> Path:
+        """The order form for JLCPCB."""
+        ...
+
+    @property
+    def html_report(self) -> Path:
+        """The report of the reviewed traces."""
+        ...
+
+
+class ImpedanceReview(Protocol):
+    """The saved controlled-impedance review of a board, and its reports.
+
+    A plan is what the review covers, which only impedance looks into, as it does
+    into the appearance its reports were rendered with. ``preflight`` and the two
+    ``verify`` methods after it read the saved settings afresh. Every method raises
+    for a board, settings or images the review isn't for, and all but
+    ``verify_omission`` raise impedance's storage error when the project's database
+    can't be read.
+    """
+
+    def preflight(self, layer_count: Optional[int]) -> Optional[Any]:
+        """Check the review, and return what it covers; None while impedance is off."""
+        ...
+
+    def verify_current(self, plan: Any, layer_count: Optional[int]) -> None:
+        """Check that the review is still ``plan``."""
+        ...
+
+    def verify_disabled(self) -> None:
+        """Check that impedance is still off, as ``preflight`` found it."""
+        ...
+
+    def verify_omission(self) -> None:
+        """Check only the board, for a run that leaves the reports out."""
+        ...
+
+    def verify_output(
+        self, plan: Any, view: BoardView, layer_count: Optional[int]
+    ) -> None:
+        """Check that the view of a variant is what was reviewed."""
+        ...
+
+    def render_reports(
+        self, plan: Any, view: Optional[BoardView], directory: Path
+    ) -> ImpedanceReports:
+        """Write the order form and the report of the view, or of the open board."""
+        ...
+
+    def verify_report_captures(
+        self, plan: Any, reports: Any, view: Optional[BoardView]
+    ) -> None:
+        """Check that the images in what it rendered still show the board."""
+        ...
+
+
 def fill_zones(
     steps: Steps, fabrication: Fabrication, settings: Mapping[str, Any]
 ) -> list[EmptyCopperZone]:
@@ -93,10 +164,11 @@ class Generation:
     """One run of Generate, for the board or for its output variant.
 
     ``variants`` is the variant matrix's session, None on a board without
-    variants. ``count_placeholders`` and ``run_drc`` are the two checks that
-    still read KiCad's own board, so the view makes them: the first counts
-    the order-number placeholders on the silkscreen, the second returns what
-    the design rule check found.
+    variants. ``impedance`` is the board's controlled-impedance review; a run
+    without it makes no reports. ``count_placeholders`` and ``run_drc`` are the
+    two checks that still read KiCad's own board, so the view makes them: the
+    first counts the order-number placeholders on the silkscreen, the second
+    returns what the design rule check found.
     """
 
     def __init__(
@@ -105,6 +177,7 @@ class Generation:
         fabrication: Fabrication,
         variants: Optional[VariantSession],
         *,
+        impedance: Optional[ImpedanceReview] = None,
         count_placeholders: Callable[[], int],
         run_drc: Callable[[], list[Finding]],
     ) -> None:
@@ -115,6 +188,7 @@ class Generation:
         self._session = session
         self._fabrication = fabrication
         self._variants = variants
+        self._impedance = impedance
         self._count_placeholders = count_placeholders
         self._run_drc = run_drc
         self._begun = False
@@ -123,6 +197,16 @@ class Generation:
         self._pre_hook: HookRunResult
         self._placeholders: Optional[int] = None
         self._generation_count = 0
+        # What impedance's review covers, and for how many copper layers; None
+        # while impedance is off or left out.
+        self._plan: Optional[Any] = None
+        self._layer_count: Optional[int] = None
+        self._omitted = False
+        # Its reports, the view of a variant they show, and the ZIP with them.
+        self._reports: Optional[ImpedanceReports] = None
+        self._report_view: Optional[BoardView] = None
+        self._report_files: Optional[TemporaryDirectory[str]] = None
+        self._reports_archived = False
 
     def gather_footprints(self) -> None:
         """Check the board's parts against JLC's footprints, asking for those not at hand.
@@ -249,6 +333,97 @@ class Generation:
         self.findings += self.steps.run("Running pre-export DRC check", self._run_drc)
         return self.findings
 
+    # Controlled impedance
+
+    def check_impedance(self, layer_count: Optional[int]) -> bool:
+        """Check the review of the board as it is now; return if there is one.
+
+        Without one impedance is off, and has to stay off during the run.
+        ``layer_count`` is as for ``plot``. The zones must be filled by now, as
+        they are for the review.
+        """
+        if self._impedance is None or self._omitted:
+            return False
+        self._layer_count = layer_count
+        self._plan = self.steps.run(
+            "Checking controlled-impedance configuration",
+            self._impedance.preflight,
+            layer_count,
+        )
+        return self._plan is not None
+
+    def omit_impedance(self) -> None:
+        """Leave impedance's reports out of this run, as the user chose.
+
+        This is for settings that can't be read. They are kept as they are, and
+        the run goes on checking that the board is still the one they are for.
+        """
+        if self._impedance is None:
+            return
+        self._impedance.verify_omission()
+        self._omitted = True
+        self._plan = self._reports = None
+        logger.warning(
+            "User explicitly chose generation without impedance workbook and "
+            "HTML report this time; saved settings were preserved."
+        )
+
+    def _verify_impedance(self, when: str, captures_when: str = "") -> None:
+        """Check the review again, or that impedance is still off or left out.
+
+        ``when`` tells the view at what point of the run, ``captures_when`` that
+        of the reports' images, once there are any.
+        """
+        if self._impedance is None:
+            return
+        if self._omitted:
+            self._impedance.verify_omission()
+        elif self._plan is None:
+            self.steps.run(
+                f"Checking controlled impedance remains disabled {when}",
+                self._impedance.verify_disabled,
+            )
+        else:
+            self.steps.run(
+                f"Validating controlled-impedance review {when}",
+                self._impedance.verify_current,
+                self._plan,
+                self._layer_count,
+            )
+            if self._reports is not None:
+                self.steps.run(
+                    f"Validating controlled-impedance captures {captures_when}",
+                    self._impedance.verify_report_captures,
+                    self._plan,
+                    self._reports,
+                    self._report_view,
+                )
+
+    def _render_reports(self) -> None:
+        """Render the reports of the board, or of the view, just plotted."""
+        if self._impedance is None or self._plan is None:
+            return
+        if self._variants is not None:
+            self._report_view = self.steps.run(
+                "Preparing controlled-impedance output board",
+                self._fabrication.get_report_view,
+            )
+            self.steps.run(
+                "Validating controlled-impedance output variant",
+                self._impedance.verify_output,
+                self._plan,
+                self._report_view,
+                self._layer_count,
+            )
+        self._report_files = TemporaryDirectory(prefix="jlcpcb-impedance-export-")
+        self._reports = self.steps.run(
+            "Generating controlled-impedance workbook and HTML report",
+            self._impedance.render_reports,
+            self._plan,
+            self._report_view,
+            Path(self._report_files.name),
+        )
+
     # Output
 
     def run_pre_hook(self, *, generate_anyway: bool = False) -> HookRunResult:
@@ -278,9 +453,10 @@ class Generation:
         if not self._pre_hook.succeeded and not ignore_failed_hook:
             raise RuntimeError("The pre-generate hook failed")
         self._fabrication.validate_generation()
+        self._verify_impedance("after board preparation")
 
     def plot(self, layer_count: Optional[int]) -> None:
-        """Plot the Gerber files and write the drill files.
+        """Plot the Gerber files, write the drill files, and render the reports.
 
         ``layer_count`` is the number of copper layers to order, None for
         the board's own.
@@ -291,14 +467,28 @@ class Generation:
         self.steps.run(
             "Generating Excellon drill/map files", self._fabrication.generate_excellon
         )
+        self._render_reports()
 
-    def archive(self, extra_entries: Sequence[ArchiveEntry] = ()) -> None:
-        """Zip the plotted files, with any ``extra_entries``, for upload."""
+    def archive(self) -> None:
+        """Zip the plotted files, with impedance's reports, for upload."""
+        self._verify_impedance(
+            "before Gerber archive"
+            if self._reports is None
+            else "after report rendering",
+            "before archive",
+        )
+        reports: Sequence[ArchiveEntry] = ()
+        if self._reports is not None:
+            reports = [
+                ArchiveEntry(path, path.name)
+                for path in (self._reports.workbook, self._reports.html_report)
+            ]
         self.steps.run(
             "Creating Gerber archive (.zip)",
             self._fabrication.zip_gerber_excellon,
-            extra_entries,
+            reports,
         )
+        self._reports_archived = bool(reports)
 
     def write_parts(self) -> None:
         """Write the CPL and the BOM from what ``begin`` captured."""
@@ -314,7 +504,8 @@ class Generation:
         if self._variants is None:
             self.steps.run("Updating the generation count", self._count_generation)
         else:
-            self.steps.run("Publishing fabrication files", self.publish_staged)
+            self._check_publication()
+            self.steps.run("Publishing fabrication files", self._publish_files, True)
 
     def _count_generation(self) -> None:
         """Count a generation whose files are already in their final place."""
@@ -322,8 +513,34 @@ class Generation:
         self._fabrication.validate_generation()
         self._generation_count = store.increment_generation_count()
 
+    def _check_publication(self) -> None:
+        """Check impedance for the last time, before the last run's files go."""
+        if self._impedance is None or not self._omitted:
+            self._verify_impedance("before publication", "before publication")
+            return
+        if self._reports_archived:
+            self.steps.run(
+                "Rebuilding Gerber archive without impedance reports",
+                self._fabrication.zip_gerber_excellon,
+            )
+            self._reports_archived = False
+        self.steps.run(
+            "Validating PCB identity after report omission",
+            self._impedance.verify_omission,
+        )
+
+    def validate_publication(self) -> None:
+        """Check a staged bundle as ``publish_staged`` does, for a dry run."""
+        self._check_publication()
+        self._fabrication.validate_publication()
+
     def publish_staged(self, *, record_generation: bool = True) -> None:
         """Publish a staged bundle and optionally commit the counter with it."""
+        self._check_publication()
+        self._publish_files(record_generation)
+
+    def _publish_files(self, record_generation: bool) -> None:
+        """Put the staged files in their final place, with the count."""
         if not record_generation:
             self._fabrication.publish_generation()
             return
@@ -377,13 +594,15 @@ class Generation:
         A variant's files that were not published are removed. A run that
         never began has nothing to let go of, and leaves another one alone.
         """
-        if not self._begun:
-            return
-        self._session.generating = self._begun = False
-        if self._variants is None:
-            self._fabrication.end_ordinary_generation()
-            return
-        try:
+        with ExitStack() as cleanup:
+            # Goes last, so that nothing it raises keeps the session locked.
+            if self._report_files is not None:
+                cleanup.callback(remove_directory, self._report_files)
+            if not self._begun:
+                return
+            self._session.generating = self._begun = False
+            if self._variants is None:
+                self._fabrication.end_ordinary_generation()
+                return
+            cleanup.callback(self._variants.end_generation)
             self._fabrication.abort_generation()
-        finally:
-            self._variants.end_generation()

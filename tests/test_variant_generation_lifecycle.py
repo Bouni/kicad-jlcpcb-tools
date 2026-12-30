@@ -19,7 +19,12 @@ from copper_zones import EmptyCopperZone
 
 from .fabrication_test_support import modules as fabrication_modules
 from .generation_window_support import record_steps
-from .impedance_backend_support import WindowBackend, open_controls, serve_snapshots
+from .impedance_backend_support import (
+    WindowBackend,
+    open_controls,
+    render_with,
+    serve_snapshots,
+)
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import (
     _make_window,
@@ -582,9 +587,10 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         json.dumps((shown.context_digest, "A"), ensure_ascii=True).encode("ascii")
     ).hexdigest()
     approved_snapshot = replace(shown, context_digest=output_context)
-    service = importlib.import_module(
-        generation.module.export_impedance_reports.__module__
+    integration = importlib.import_module(
+        generation.module.ImpedanceControls.__module__
     )
+    service = importlib.import_module(f"{integration.__package__}.service")
     approved_config = replace(
         plan.config,
         reviewed_digest=service.analyze(plan.config, approved_snapshot).digest,
@@ -593,9 +599,6 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     assert plan is not None
     from .test_impedance_controls import Widget
 
-    integration = importlib.import_module(
-        generation.module.ImpedanceControls.__module__
-    )
     for widget in ("CheckBox", "Button", "StaticText"):
         monkeypatch.setattr(integration.wx, widget, Widget, raising=False)
     monkeypatch.setattr(
@@ -612,7 +615,9 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     controls.verify_disabled = MagicMock()
     generation.window._impedance = controls
     monkeypatch.setattr(
-        generation.module, "ArchiveEntry", generation.archive.ArchiveEntry
+        importlib.import_module(generation.module.Generation.__module__),
+        "ArchiveEntry",
+        generation.archive.ArchiveEntry,
     )
     monkeypatch.setattr(
         generation.exporter,
@@ -660,7 +665,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         assert options["appearance_context"]() == appearance
         return reports
 
-    monkeypatch.setattr(generation.module, "export_impedance_reports", export)
+    render_with(monkeypatch, integration, export)
     generation.run()
 
     assert all(not path.exists() for path in scratch_paths)
