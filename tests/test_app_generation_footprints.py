@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 import csv
 from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
 from typing import Any
 
@@ -52,6 +53,34 @@ def _cpl(generating: SimpleNamespace) -> dict[str, str]:
     path = Path(generating.fabrication.get_artifact_paths()["cpl_csv"])
     with path.open(newline="") as stream:
         return {row["Designator"]: row["Rotation"] for row in csv.DictReader(stream)}
+
+
+def _answer_after(
+    generating: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, reads: int
+) -> None:
+    """Have the answers arrive after this many verdicts are read, unless the check is kept whole."""
+    check = generating.checks[-1]
+    read = check.checked
+    seen = []
+
+    def arrive() -> None:
+        """Do what the fetch thread does, if the lock lets it in now."""
+        if check.lock.acquire(blocking=False):
+            try:
+                generating.answer()
+            finally:
+                check.lock.release()
+
+    def checked(part: Any) -> Any:
+        state = read(part)
+        seen.append(part)
+        if len(seen) == reads:
+            thread = Thread(target=arrive)
+            thread.start()
+            thread.join()
+        return state
+
+    monkeypatch.setattr(check, "checked", checked)
 
 
 def _finish(run: Any, *, generate_anyway: bool) -> None:
@@ -146,22 +175,36 @@ def test_a_project_lost_during_the_wait_ends_the_run_with_a_reason(
 def test_a_footprint_that_arrives_while_the_cpl_is_made_never_passes_unjudged(
     generating: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What is missing is read before the verdicts, so the run stops rather than goes on."""
+    """What is missing is read with the verdicts, so the run stops rather than goes on."""
     session = generating.board(generating.part(sot23("Q1")))
     run = generating.open(session)
     run.gather_footprints()
-    check = session.footprints.check
-    read = check.checked
-
-    def checked(part: Any) -> Any:
-        """Read a part, and have its answer arrive right after."""
-        state = read(part)
-        generating.answer()
-        return state
-
-    monkeypatch.setattr(check, "checked", checked)
+    _answer_after(generating, monkeypatch, reads=1)
     with pytest.raises(RuntimeError, match="footprints of Q1 have not arrived"):
         run.begin(())
+    run.end()
+
+
+@pytest.mark.parametrize("reads", [1, 2, 3])
+def test_a_footprint_that_arrives_after_a_skip_turns_every_copy_or_none(
+    generating: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, reads: int
+) -> None:
+    """The CPL and the review are of one moment, wherever between the reads the answer lands."""
+    session = generating.board(
+        generating.part(sot23("Q1")),
+        generating.part(sot23("Q1"), uuid="copy", position_nm=(9_000_000, 0)),
+    )
+    run = generating.open(session)
+    run.gather_footprints()
+    _answer_after(generating, monkeypatch, reads)
+    run.begin((generating.rule("C2132", 90, (0, 0)),), skip_footprints=True)
+    assert [row[5] for row in run._output.cpl_rows] == [90, 90]
+    run.check()
+    (finding,) = run.check_drc()
+    assert finding.title == (
+        "Q1: JLC's footprint has not arrived; your correction rule for the part "
+        "number turned it 90°"
+    )
     run.end()
 
 

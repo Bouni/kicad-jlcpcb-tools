@@ -177,14 +177,11 @@ class Footprints:
     def judge(self, board: BoardSnapshot) -> tuple[dict[str, CheckedPart], Waiting]:
         """Return the verdict on each listed footprint of a board, by its key.
 
-        With them comes which parts the CPL places were still waiting just
-        before: an answer that arrives in between can then hold a run up, but
-        never let a part through without its verdict. Raise RuntimeError when
-        the check can't run.
+        With them comes which of the parts the CPL places were still waiting at
+        that moment. Raise RuntimeError when the check can't run.
         """
         parts = self._require(board)
-        waiting = self.waiting()
-        return {key: self.check.checked(part) for key, part in parts.items()}, waiting
+        return self.check.judged(parts, self._placed)
 
     def _require(
         self, board: BoardSnapshot, *, retry: bool = False

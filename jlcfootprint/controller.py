@@ -20,7 +20,7 @@ through one callback.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 import logging
 import sqlite3
@@ -234,6 +234,18 @@ class FootprintCheck:
         return Waiting(
             references, estimate_seconds(lookups, len(requests) - lookups) + backoff
         )
+
+    def judged(
+        self, parts: Mapping[str, BoardPart], placed: Iterable[BoardPart]
+    ) -> tuple[dict[str, CheckedPart], Waiting]:
+        """Return these parts with their verdicts, and which of the placed ones wait.
+
+        Both are of one moment: an answer that arrives meanwhile is in neither, so
+        two copies of a part never get different verdicts.
+        """
+        with self.lock:
+            waiting = self.waits(placed)
+            return {key: self.checked(part) for key, part in parts.items()}, waiting
 
     def _pending(self, target: Target) -> StoredVerdict:
         """Return the state of a target still to be judged, with the user's override on it."""
