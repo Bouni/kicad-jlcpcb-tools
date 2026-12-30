@@ -49,6 +49,70 @@ def test_the_rows_follow_the_answers(checking: SimpleNamespace) -> None:
     assert (checking.folder / "jlcfootprint-cache.db").is_file()
 
 
+def _sign(
+    checking: SimpleNamespace, session: Any, key: str, corrections: Any = ()
+) -> tuple[str, str]:
+    """Return the glyph and the hover text of a listed part under these rules."""
+    components = session.read_board().components
+    component = next(each for each in components if each.key == key)
+    part = checking.app.load("board_parts").part_facts(component)
+    sign = session.footprints.sign(part, corrections)
+    return sign.glyph, sign.help
+
+
+def test_the_rows_say_what_the_check_made_of_a_part(
+    checking: SimpleNamespace,
+) -> None:
+    """The sign follows the answers, and compares the turn with the user's rules."""
+    session = checking.session(
+        checking.part(sot23("Q1")), checking.part(sot23("Q2", lcsc=""))
+    )
+    session.settings["jlcfootprint"]["enabled"] = False
+    _refresh(session)
+    assert _sign(checking, session, "Q1") == ("", "")
+    session.settings["jlcfootprint"]["enabled"] = True
+    _refresh(session)
+    assert _sign(checking, session, "Q1") == (
+        "◷",
+        "JLC's footprint has not arrived.\n"
+        "It keeps KiCad's angle, as no correction rule matches it.",
+    )
+    assert _sign(checking, session, "Q2") == ("", "")
+
+    checking.answer()
+    names = "JLC's footprint: SOT-23-3_L2.9-W1.6-P1.90-LS2.8-BR\nYours: SOT-23"
+    turned = "Turned 180° to match JLC's footprint."
+    assert _sign(checking, session, "Q1") == ("✓", f"{turned}\n{names}")
+    assert _sign(checking, session, "Q1", None) == ("✓", f"{turned}\n{names}")
+    rule = checking.app.load("correction_data").LcscCorrection("C2132", 90, (0, 0))
+    assert _sign(checking, session, "Q1", (rule,)) == (
+        "!",
+        f"{turned}\nYour correction rule for the part number says 90°. "
+        f"It is not applied.\n{names}",
+    )
+    session.footprints.set_override("Q1", 90)
+    assert _sign(checking, session, "Q1") == (
+        "✓",
+        f"Turned 90° as you set it.\nJLC's footprint gives 180°.\n{names}",
+    )
+
+
+def test_a_check_that_cannot_run_says_so_on_every_part_it_would_cover(
+    checking: SimpleNamespace,
+) -> None:
+    """The way out is in the hover text, as the log may be long gone."""
+    session = checking.session(
+        checking.part(sot23("Q1")), checking.part(sot23("Q2", lcsc=""))
+    )
+    (checking.folder / "jlcfootprint-cache.db").mkdir()
+    _refresh(session)
+    glyph, text = _sign(checking, session, "Q1")
+    assert glyph == "‖"
+    assert text.startswith("The JLC footprint check can't run: ")
+    assert str(checking.folder / "jlcfootprint-cache.db") in text
+    assert _sign(checking, session, "Q2") == ("", "")
+
+
 def test_footprints_that_share_a_reference_have_a_turn_each(
     checking: SimpleNamespace,
 ) -> None:
@@ -70,6 +134,8 @@ def test_footprints_that_share_a_reference_have_a_turn_each(
     text = session.footprints.text
     # JLC's pad 1 is the anode, which the first copy's sign warns of.
     assert (text("one"), text("other"), text("D1")) == ("0° !", "180°", None)
+    glyphs = [_sign(checking, session, key)[0] for key in ("one", "other")]
+    assert glyphs == ["!", "✓"]
 
 
 def test_a_footprint_the_list_leaves_out_is_not_checked(

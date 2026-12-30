@@ -694,6 +694,7 @@ def test_a_part_does_not_go_by_a_footprint_that_is_no_longer_its_own(session):
         FAILED,
         None,
     )
+    assert session.check.checked(d1).package == ""
 
 
 def test_a_second_fetch_that_is_cut_short_costs_nothing_that_was_known(tmp_path):

@@ -140,7 +140,9 @@ def open_window(
             selections[:] = references
             selection_handler(MagicMock())
 
-        def replace_rows(entries: Sequence[tuple[list[Any], Any, bool]] = ()) -> None:
+        def replace_rows(
+            entries: Sequence[tuple[list[Any], Any, bool]] = (), _signs: Any = None
+        ) -> None:
             had_selection = bool(selections)
             rows.clear()
             rows.update({row[0]: row for row, _part, _pending in entries})

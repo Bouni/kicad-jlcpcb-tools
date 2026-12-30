@@ -18,16 +18,18 @@ more. The view hears through the notifier which rows to show again.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import logging
 import os
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..board_parts import is_listed, is_placed
+from ..correction_data import AnyCorrection, match_correction
 from ..jlcfootprint.cache import FILENAME, Cache, clear_file
 from ..jlcfootprint.controller import CheckedPart, FootprintCheck, Waiting, reason
 from ..jlcfootprint.kicad_adapter import BoardPart, board_part
-from ..jlcfootprint.report import some_of
+from ..jlcfootprint.presentation import BLANK, NO_DATA, Sign, sign_of
+from ..jlcfootprint.report import CplPlacement, Rule, some_of
 from ..jlcfootprint.verdicts import VerdictStore
 from ..jlcfootprint.worker import Buckets, describe_seconds, estimate_seconds
 from .assignments import Outcome
@@ -107,6 +109,47 @@ class Footprints:
         if self.check is None or part is None:
             return None
         return self.check.checked(part).text
+
+    def sign(
+        self,
+        part: Mapping[str, Any],
+        corrections: Optional[Sequence[AnyCorrection]],
+    ) -> Sign:
+        """Return the sign of a listed part for its row, and the text that explains it.
+
+        ``part`` is the row, as ``part_facts`` gives it. ``corrections`` are the
+        rules the CPL is made with, None while they can't be read.
+        """
+        if self.problem and part["lcsc"]:
+            return NO_DATA._replace(help=self._cannot_run())
+        found = self._listed.get(part["key"])
+        if self.check is None or found is None:
+            return BLANK
+        checked = self.check.checked(found)
+        return sign_of(
+            self._placement(checked, part, corrections or ()),
+            checked.package,
+            corrections is not None,
+        )
+
+    def _placement(
+        self,
+        checked: CheckedPart,
+        part: Mapping[str, Any],
+        corrections: Sequence[AnyCorrection],
+    ) -> CplPlacement:
+        """Return how the CPL places a listed part under these rules."""
+        exact = self.session.settings.get("jlcfootprint", {}).get("exact_origin", False)
+        match = match_correction(
+            corrections,
+            part["reference"],
+            part["value"],
+            part["footprint"],
+            part["lcsc"],
+        )
+        return CplPlacement.of(
+            checked, bool(exact) and checked.origin is not None, Rule.of(match)
+        )
 
     def stop(self) -> None:
         """End the check, if it runs; the view hears no more of it."""

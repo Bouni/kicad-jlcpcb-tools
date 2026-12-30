@@ -38,9 +38,27 @@ class Rule(NamedTuple):
     offset: tuple[float, float] = (0.0, 0.0)
     source: str = "fpt"
 
+    @classmethod
+    def of(cls, match: Any) -> Optional[Rule]:
+        """Return what the ``CorrectionMatch`` of a part does to it, None for no match."""
+        if match is None:
+            return None
+        rule = match.correction
+        return cls(rule.rotation, rule.offset, match.source)
+
+    @property
+    def matched_by(self) -> str:
+        """Say what the rule was matched by."""
+        return _MATCHED_BY[self.source]
+
+    @property
+    def shift(self) -> str:
+        """Say how far the rule moves the part, to follow what it does otherwise."""
+        return ", moved {:g}/{:g} mm".format(*self.offset) if any(self.offset) else ""
+
     @property
     def text(self) -> str:
-        """Say what the rule does to the part."""
+        """Say what the rule did to the part."""
         done = []
         if self.turn:
             done.append(f"turned it {self.turn}°")
@@ -161,9 +179,7 @@ class CplPlacement:
         """Say what happens to a part the check gives no turn."""
         if self.rule is None:
             return "it keeps KiCad's angle, as no correction rule matches it"
-        return (
-            f"your correction rule for {_MATCHED_BY[self.rule.source]} {self.rule.text}"
-        )
+        return f"your correction rule for {self.rule.matched_by} {self.rule.text}"
 
 
 def turn_matters(checked: CheckedPart) -> bool:

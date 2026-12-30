@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+from typing import Optional
 
 import wx  # pylint: disable=import-error
 import wx.dataview  # pylint: disable=import-error
@@ -69,10 +70,44 @@ def warning_colour() -> wx.Colour:
     A light amber reads on a dark window background and a dark one on a
     light background.
     """
-    background = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
-    if background.GetLuminance() < 0.5:
+    if _on_dark():
         return wx.Colour(255, 211, 102)
     return wx.Colour(128, 52, 0)
+
+
+def _on_dark() -> bool:
+    """Return whether text is shown on a dark window background."""
+    background = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
+    return background.GetLuminance() < 0.5
+
+
+# The colours of the footprint check's signs, on a dark and on a light background.
+_SIGN_COLOURS = {
+    "bad": ((255, 128, 128), (176, 0, 0)),
+    "muted": ((176, 176, 176), (102, 102, 102)),
+    "good": ((96, 200, 120), (0, 112, 48)),
+    "chosen": ((124, 176, 255), (0, 82, 204)),
+}
+
+
+def sign_colour(tone: str) -> Optional[wx.Colour]:  # noqa: UP045
+    """Return the colour of a footprint check's sign, None for one without."""
+    if tone == "warning":
+        return warning_colour()
+    if tone not in _SIGN_COLOURS:
+        return None
+    dark, light = _SIGN_COLOURS[tone]
+    return wx.Colour(*(dark if _on_dark() else light))
+
+
+def apply_sign_style(tone: str, attr: wx.dataview.DataViewItemAttr) -> bool:
+    """Colour the sign the footprint check gives a part; return whether it has a colour."""
+    colour = sign_colour(tone)
+    if colour is None:
+        return False
+    attr.SetColour(colour)
+    attr.SetBold(True)
+    return True
 
 
 def loadBitmapScaled(filename, scale=1.0, static=False):

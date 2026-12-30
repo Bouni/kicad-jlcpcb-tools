@@ -406,6 +406,7 @@ def attach_session(window: Any, backend: Any = None) -> Any:
     )
     # The list's one column whose title follows a setting.
     window.correction_column = MagicMock()
+    window.jlc_column = MagicMock()
     return window
 
 

@@ -551,7 +551,7 @@ def test_opening_preferences_pass_over_a_part_whose_earlier_field_is_filled(
 
 def _listed_rows(window: Any) -> list[list[Any]]:
     """Return the rows the list rebuild handed the model, in order."""
-    (entries,), _kwargs = window.partlist_data_model.ReplaceAll.call_args
+    (entries, _signs), _kwargs = window.partlist_data_model.ReplaceAll.call_args
     return [row for row, _part, _pending in entries]
 
 

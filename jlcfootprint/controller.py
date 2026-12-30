@@ -68,6 +68,7 @@ class CheckedPart:
 
     part: BoardPart
     verdict: Optional[StoredVerdict] = None
+    package: str = ""  # the name of JLC's footprint, "" while it is not known
 
     @property
     def rotation(self) -> Optional[int]:
@@ -130,6 +131,8 @@ class FootprintCheck:
         # Every target seen in this session: its verdict, or that it waits for its
         # data (PENDING) or could not get it (FAILED), the override kept with each.
         self.states: dict[Target, StoredVerdict] = {}
+        # The name of each part number's JLC footprint, once it has been judged.
+        self.packages: dict[str, str] = {}
         # The requests each part number still waits for: (LOOKUP, its number) or
         # (FOOTPRINT or SYMBOL, uuid).
         self.waiting: dict[str, set[tuple[str, str]]] = {}
@@ -213,7 +216,8 @@ class FootprintCheck:
         target = Target.of(part)
         with self.lock:
             state = self.states.get(target)
-        return CheckedPart(part, state or StoredVerdict(*target[:3]))
+            package = self.packages.get(part.lcsc, "")
+        return CheckedPart(part, state or StoredVerdict(*target[:3]), package)
 
     def waits(self, parts: Iterable[BoardPart]) -> Waiting:
         """Return which of these parts wait for their data, and how long all of it takes.
@@ -359,6 +363,7 @@ class FootprintCheck:
     def _judge(self, lcsc: str) -> None:
         """Judge every target on the board with this part number that has no verdict yet."""
         record = self.cache.part(lcsc).record
+        self.packages[lcsc] = record.package_name
         for target, part in _targets(self.parts).items():
             if target.lcsc != lcsc or self.states[target].status not in (
                 PENDING,
@@ -415,6 +420,8 @@ class FootprintCheck:
             logger.warning(
                 "JLC footprint check: no data for %s: %s", ", ".join(lost), error
             )
+        for lcsc in lost:
+            self.packages.pop(lcsc, None)
         for target, state in list(self.states.items()):
             if target.lcsc in lost and state.status == PENDING:
                 self.states[target] = replace(state, status=FAILED, notes=error)

@@ -25,6 +25,7 @@ Everything here is plain Python 3.9, so it runs inside KiCad's own interpreter. 
 | `verdicts.py` | The per-project verdict store in `project.db` and the key a verdict is stored under |
 | `controller.py` | The check of one open board: what to fetch, what to judge, and the verdict on each part |
 | `report.py` | How the CPL placed each part, grouped for the user to read |
+| `presentation.py` | The sign of a part in the parts list's JLC column, and the text that explains it |
 
 ## Frames and units
 
@@ -288,8 +289,9 @@ $KPY $T/check_live_adapter.py $B/pin_functions_and_marks/pin_functions_and_marks
 - **Answers.** The check reports settled references through `Notifier.footprints_checked`, on its own thread, and the view passes them on to its own. All of the list's parts are reported when a check that ran can't go on, and when a new one takes its place, since that changes what every row says.
 - **Overrides.** `set_override(key, rotation, note)` keeps the turn the user wants for a part and for every part that shares its verdict. Like every session operation it returns an `Outcome` with the lines for the log.
 - **Looking again.** `refetch(keys)` and `refetch_board()` fetch JLC's footprints again, for some parts or for the whole board. `recheck()` ends the check and starts another, which judges the board from the cache and asks only for what is missing, and for what was being fetched again. `clear_cache()` empties the cache of every project in between, and deletes its file if that is damaged. All of them read the board first, start a new check when the last one gave up on EasyEDA, and keep the overrides. `board_estimate` says how much fetching the whole board asks for.
+- **The signs.** `sign(part, corrections)` gives the cell of a part in the list's JLC column, a `presentation.Sign`: the glyph, the colour it stands for, its place in the column's order and the hover text. The user's own turn is a blue ✓ and a derived one a green ✓, or an amber ! where the fit has a remark or the correction rule for that very part number says something else: one of the two is wrong then, where a rule for a footprint or a value covers parts that JLC draws differently. A part without a turn has a red ✗ for a footprint that does not fit or whose drawings contradict each other, a grey ? where the check can't tell, a grey ‖ where the data could not be had, and a grey ◷ while it is on its way. The hover text says what places the part and why, and names both footprints.
 - **Generate.** `Generation.gather_footprints` reads the board, asks again for what failed, and starts a new check when the last one gave up on EasyEDA. `waiting_for_footprints` says which of the parts to place have not arrived. `begin` then makes the CPL from the verdicts on the board it captures; it refuses to while one is missing, unless the user chose to go on without it.
-- **The window.** Rebuilding the parts list refreshes the check, and so does a changed part number; the list's Correction column is then called Rotation and shows `Footprints.text`, or the part's correction rule where that is None. `mainwindow.JLCPCBTools.footprints_checked` hands the references to the window's thread, which writes their cells. A window that closes or loses its board stops the check.
+- **The window.** Rebuilding the parts list refreshes the check, and so does a changed part number; the list's Correction column is then called Rotation and shows `Footprints.text`, or the part's correction rule where that is None. `mainwindow.JLCPCBTools.footprints_checked` hands the footprints' keys to the window's thread, which writes the cells of their rows. The JLC column is there only while the check is on. A window that closes or loses its board stops the check.
 - **The wait.** `footprint_wait.wait_for_footprints` shows a dialog with the progress until no part to place waits any more. That is also the case once the check has given up on EasyEDA. The user can end the wait early: with Skip the window goes on to `begin`, and the correction rules place the missing parts; with Cancel it ends the run.
 - **Settings.** `jlcfootprint.enabled` turns the check on, `jlcfootprint.exact_origin` places the parts at JLC's package origin. Both are off by default.
 - **Boards with variants and command-line runs** are not checked. The correction rules place their parts, and a finding says so when the setting is on.
@@ -298,5 +300,5 @@ $KPY $T/check_live_adapter.py $B/pin_functions_and_marks/pin_functions_and_marks
 
 The package arrives in parts. Still to come:
 
-- **The UI**: a JLC column with a hover, a detail dialog with a pad overlay, overrides and actions.
+- **The UI**: a detail dialog with a pad overlay, and a menu for the overrides and the actions.
 - **Variant boards**: the check on boards with KiCad design variants.
