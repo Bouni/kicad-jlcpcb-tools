@@ -822,14 +822,17 @@ The feature is isolated in `impedance/`:
 - `kicad_backend/swig/net_classes.py` reads native class membership, constraints,
   and pair identity into records without changing assignments. `net_metadata.py`
   checks that they cover every routed net and digests the classes, so an approval
-  notices a changed class. `board_copy.py` also scopes temporary native
-  board lifetimes without promoting borrowed SWIG wrappers to Python ownership.
+  notices a changed class. `kicad_backend/swig/context_records.py` writes a text
+  record of each item around the copper, which `render_context.py` limits to the
+  layers a capture shows, so an approval notices a board that looks different.
+  `kicad_backend/swig/detached.py` scopes temporary native board lifetimes
+  without promoting borrowed SWIG wrappers to Python ownership.
   `kicad_backend/swig/board_view.py` makes the copy that shows an output variant,
   for the review and for fabrication's plots, while the PCB editor goes on
-  showing its own. `text_context.py` preserves resolved live text on independent
-  copies, and `palette.py` shares theme lookup and color decoding while keeping
-  capture opacity/dimming validation independent of stackup copper-color
-  validation.
+  showing its own. `kicad_backend/swig/text_context.py` preserves resolved live
+  text on independent copies, and `palette.py` shares theme lookup and color
+  decoding while keeping capture opacity/dimming validation independent of stackup
+  copper-color validation.
 - `service.py` owns the immutable `CapturedImage` and `ReportRow` contracts and
   orchestrates the paired export, reusing the exact rows and images for both
   reports. `workbook.py` populates the known template with bundled openpyxl.

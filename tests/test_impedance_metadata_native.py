@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from impedance.board_copy import empty_board
 from impedance.matching import analyze
 from impedance.model import Config, LayerSettings, Section, Specification
 from impedance.pcbnew_adapter import snapshot_board
 from impedance.render import SectionRenderer
+from kicad_backend.swig.detached import empty_board
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 

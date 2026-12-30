@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from impedance.board_copy import NativeBoardOwner, empty_board
 from impedance.pcbnew_adapter import snapshot_board
 from impedance.source_evidence import SourceSnapshotReader, acquire_source_evidence
+from kicad_backend.swig.detached import NativeBoardOwner, empty_board
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 

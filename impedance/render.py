@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 from xml.etree import ElementTree as ET
 
 from . import capture_geometry
-from .board_copy import BoardCopyError, copy_for_render
-from .board_items import settings_dir
+from .board_copy import copy_for_render
+from .board_items import BoardCopyError, settings_dir
 from .capture_geometry import capture_viewport
 from .model import Bounds, Section, Trace
 from .palette import PaletteError, ThemeContext, read_theme_context

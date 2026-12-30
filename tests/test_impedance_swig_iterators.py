@@ -6,12 +6,12 @@ from typing import Any
 from impedance.board_copy import copy_for_render
 from impedance.pcbnew_adapter import snapshot_board
 from impedance.source_evidence import acquire_source_evidence
-from impedance.text_context import resolve_text_context
 from kicad_backend.swig.board_items import (
     collection_items,
     container_items,
     has_collection,
 )
+from kicad_backend.swig.text_context import resolve_text_context
 from tests.test_impedance_board_copy import Board, module
 from tests.test_impedance_text_context import Footprint, NativeText
 

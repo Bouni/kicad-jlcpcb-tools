@@ -3,12 +3,15 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from impedance.board_copy import BoardCopyError, copy_for_render, empty_board
+from impedance.board_copy import copy_for_render
+from kicad_backend.swig import detached
+from kicad_backend.swig.detached import BoardCopyError, empty_board
 
 from .native_kicad_support import native_bindings
 
@@ -355,10 +358,36 @@ def test_malformed_shadow_documents_fail_closed(header: str) -> None:
     assert api.state.destroyed == api.state.snapshots
 
 
-def test_missing_raw_parser_is_actionable() -> None:
+@pytest.mark.parametrize(
+    "parser",
+    [{}, {"PCB_IO_KICAD_SEXPR": SimpleNamespace}],
+    ids=["no-parser", "no-load"],
+)
+def test_missing_raw_parser_is_actionable(parser: dict[str, Any]) -> None:
     """Reject unsupported versions without falling back to stateful helpers."""
-    with pytest.raises(BoardCopyError, match="snapshot"):
-        empty_board(SimpleNamespace())
+    with pytest.raises(BoardCopyError, match="cannot safely snapshot a board"):
+        empty_board(SimpleNamespace(**parser))
+
+
+def test_failed_temporary_cleanup_releases_the_loaded_board(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No caller gets the board then, so nobody else could free it."""
+    api = module(Board())
+
+    class Directory(TemporaryDirectory):
+        """Fail as a folder does while another program holds a file in it."""
+
+        def __exit__(self, *error: Any) -> None:
+            """Clean up, then report a failure."""
+            super().__exit__(*error)
+            raise PermissionError("snapshot folder is in use")
+
+    monkeypatch.setattr(detached, "TemporaryDirectory", Directory)
+    with pytest.raises(BoardCopyError, match="snapshot folder is in use"):
+        empty_board(api)
+    assert api.state.loads == 1
+    assert api.state.destroyed == api.state.snapshots
 
 
 def test_missing_native_destructor_fails_before_allocating() -> None:

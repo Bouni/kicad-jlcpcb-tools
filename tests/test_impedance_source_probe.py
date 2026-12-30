@@ -101,11 +101,10 @@ def test_component_profile_observes_extra_reads_and_restores_callbacks(
     def features() -> str:
         return adapter._copper_polygons()
 
-    adapter = SimpleNamespace(
-        _copper_polygons=polygons, _board_settings_records=lambda: "settings"
-    )
+    adapter = SimpleNamespace(_copper_polygons=polygons)
     source = SimpleNamespace(
         _feature_evidence=features,
+        settings_records=lambda: "settings",
         text_context_records=lambda: "text",
         project_context_records=lambda: "project",
         read_net_classes=lambda: "class records",
@@ -120,7 +119,7 @@ def test_component_profile_observes_extra_reads_and_restores_callbacks(
         assert source._feature_evidence is not original
         for owner, name in (
             (source, "_feature_evidence"),
-            (adapter, "_board_settings_records"),
+            (source, "settings_records"),
             (source, "text_context_records"),
             (source, "project_context_records"),
             (source, "read_net_classes"),

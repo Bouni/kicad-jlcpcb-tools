@@ -10,6 +10,7 @@ from typing import Union
 import pytest
 
 from impedance import board_copy
+from kicad_backend.swig import detached
 
 _LEGACY_TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|[()]|[^\s()"]+')
 
@@ -20,15 +21,13 @@ def _legacy_tokens(document: str, expected_root: str = "") -> list[str]:
     position = 0
     for match in _LEGACY_TOKENS.finditer(document):
         if document[position : match.start()].strip():
-            raise board_copy.BoardCopyError("KiCad returned malformed snapshot text.")
+            raise detached.BoardCopyError("KiCad returned malformed snapshot text.")
         tokens.append(match.group())
         position = match.end()
     if document[position:].strip() or len(tokens) < 3 or tokens[0] != "(":
-        raise board_copy.BoardCopyError("KiCad returned an incomplete snapshot record.")
+        raise detached.BoardCopyError("KiCad returned an incomplete snapshot record.")
     if expected_root and tokens[1] != expected_root:
-        raise board_copy.BoardCopyError(
-            "KiCad returned an invalid board snapshot root."
-        )
+        raise detached.BoardCopyError("KiCad returned an invalid board snapshot root.")
     depth = 0
     for index, token in enumerate(tokens):
         if token == "(":
@@ -36,9 +35,9 @@ def _legacy_tokens(document: str, expected_root: str = "") -> list[str]:
         elif token == ")":
             depth -= 1
         if depth <= 0 and index != len(tokens) - 1:
-            raise board_copy.BoardCopyError("KiCad returned multiple snapshot roots.")
+            raise detached.BoardCopyError("KiCad returned multiple snapshot roots.")
     if depth or tokens[-1] != ")":
-        raise board_copy.BoardCopyError("KiCad returned an incomplete snapshot record.")
+        raise detached.BoardCopyError("KiCad returned an incomplete snapshot record.")
     return tokens
 
 
@@ -46,7 +45,7 @@ def _outcome(callback: Callable[..., object], *args: object) -> tuple[str, objec
     """Keep successful tokens and exact actionable rejection messages observable."""
     try:
         return "accepted", callback(*args)
-    except board_copy.BoardCopyError as error:
+    except detached.BoardCopyError as error:
         return "rejected", str(error)
 
 
@@ -89,13 +88,13 @@ def _footprint() -> str:
 def test_large_native_record_does_not_copy_a_character_substring_per_token() -> None:
     """Validation work must avoid hundreds of discarded whitespace substrings."""
     document = _MeasuredText(_footprint())
-    assert board_copy._record_tokens(document) == _legacy_tokens(str(document))
+    assert detached.record_tokens(document) == _legacy_tokens(str(document))
     assert document.slices <= 2
 
 
 def test_native_named_net_check_does_not_copy_a_token_pair_at_every_position() -> None:
     """Checking named-net syntax needs indexed reads, without temporary lists."""
-    tokens = _MeasuredTokens(board_copy._record_tokens(_footprint()))
+    tokens = _MeasuredTokens(detached.record_tokens(_footprint()))
     board_copy._check_named_nets(tokens)
     assert tokens.slices == 0
 
@@ -137,7 +136,7 @@ def test_quoted_atoms_malformed_records_and_roots_match_saved_parser(
     document: str, root: str
 ) -> None:
     """Quoted delimiters and malformed/trailing quote distinctions remain exact."""
-    assert _outcome(board_copy._record_tokens, document, root) == _outcome(
+    assert _outcome(detached.record_tokens, document, root) == _outcome(
         _legacy_tokens, document, root
     )
 
@@ -151,7 +150,7 @@ def test_deterministic_adversarial_native_records_match_saved_parser() -> None:
             randomizer.choice(alphabet) for _ in range(randomizer.randrange(81))
         )
         for root in ("", "kicad_pcb", "footprint"):
-            assert _outcome(board_copy._record_tokens, document, root) == _outcome(
+            assert _outcome(detached.record_tokens, document, root) == _outcome(
                 _legacy_tokens, document, root
             ), (document, root)
 
@@ -162,11 +161,11 @@ def test_deterministic_adversarial_native_records_match_saved_parser() -> None:
 )
 def test_named_net_format_keeps_quoted_names_and_text_unchanged(document: str) -> None:
     """Quoted text is a single atom even when it resembles legacy syntax."""
-    board_copy._check_named_nets(board_copy._record_tokens(document))
+    board_copy._check_named_nets(detached.record_tokens(document))
 
 
 @pytest.mark.parametrize("document", ["(net 27)", "(segment (net 27))", "(net (code))"])
 def test_numeric_or_nonquoted_net_values_remain_rejected(document: str) -> None:
     """The faster syntax check cannot mix per-item numeric and named mappings."""
-    with pytest.raises(board_copy.BoardCopyError, match="named-net format"):
-        board_copy._check_named_nets(board_copy._record_tokens(document))
+    with pytest.raises(detached.BoardCopyError, match="named-net format"):
+        board_copy._check_named_nets(detached.record_tokens(document))
