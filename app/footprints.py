@@ -10,6 +10,9 @@ Generate asks in three calls: ``gather`` asks again for what is missing,
 ``waiting`` says what has not arrived, and ``judge`` says so of the board the
 CPL is made from, with the verdicts on it. A board with variants is never
 checked: nothing calls these for it.
+
+``set_override`` keeps the turn the user wants for a part. The view hears of
+the parts it turned through the notifier as well.
 """
 
 from __future__ import annotations
@@ -22,8 +25,11 @@ from ..board_parts import is_listed, is_placed
 from ..jlcfootprint.cache import FILENAME, Cache
 from ..jlcfootprint.controller import CheckedPart, FootprintCheck, Waiting, reason
 from ..jlcfootprint.kicad_adapter import BoardPart, board_part
+from ..jlcfootprint.report import some_of
 from ..jlcfootprint.verdicts import VerdictStore
 from ..jlcfootprint.worker import Buckets
+from .assignments import Outcome
+from .notify import Message
 
 if TYPE_CHECKING:
     from ..kicad_backend import BoardSnapshot
@@ -151,6 +157,40 @@ class Footprints:
         self.check.refresh(parts.values(), retry=retry)
         self.problem = ""
         return parts
+
+    # What the user decides
+
+    def set_override(
+        self, key: str, rotation: Optional[int], note: str = ""
+    ) -> Outcome:
+        """Turn a listed part as the user says, whatever its footprint; None undoes it.
+
+        It holds for every part with the number on the same pads, and is kept in
+        the project.
+        """
+        part = self._listed.get(key)
+        try:
+            self.session.check_board()
+            if self.check is None or part is None or not part.lcsc:
+                raise RuntimeError("the footprint check does not cover it")
+            self.check.set_override(part, rotation, note)
+        except Exception as error:
+            name = "the part" if part is None else part.reference
+            self.session.report(
+                error, f"Unable to set the rotation of {name}: {reason(error)}"
+            )
+            return Outcome(False)
+        turned = self.check.sharing(part)
+        self.session.notifier.footprints_checked(tuple(each.key for each in turned))
+        names = tuple(dict.fromkeys(each.reference for each in turned))
+        done = (
+            "the rotation you set is removed"
+            if rotation is None
+            else f"turned {rotation}° from now on, as you set it"
+        )
+        return Outcome(
+            messages=(Message.info(f"{part.lcsc} on {some_of(names)}: {done}."),)
+        )
 
     # Generate
 

@@ -7,7 +7,7 @@ works on them as one group.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 from typing import Any, NamedTuple, Optional
@@ -198,6 +198,13 @@ def grouped(
         # A panel repeats every reference once per board.
         names[reference] = None
     return {placement: tuple(names) for placement, names in groups.values()}
+
+
+def some_of(references: Sequence[str]) -> str:
+    """Return the references as text, the first six of a long list and how many follow."""
+    if len(references) <= 6:
+        return ", ".join(references)
+    return f"{', '.join(references[:6])} and {len(references) - 6} more"
 
 
 def summary_lines(groups: Mapping[CplPlacement, tuple[str, ...]]) -> list[str]:

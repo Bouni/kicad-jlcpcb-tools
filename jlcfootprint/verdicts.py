@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS footprint_verdict (
 """
 
 # What the check says of a part it has no verdict for yet: its data has not
-# arrived, or could not be had, with the reason in ``notes``.  Neither is stored.
+# arrived, or could not be had, with the reason in ``notes``.  The only row stored
+# without a verdict is PENDING: it keeps the override of such a part.
 PENDING = "pending"
 FAILED = "failed"
 
@@ -288,14 +289,35 @@ class VerdictStore:
         return stored
 
     def set_override(
-        self, lcsc: str, footprint_hash: str, rotation: Optional[int], note: str = ""
+        self,
+        lcsc: str,
+        footprint_hash: str,
+        rotation: Optional[int],
+        note: str = "",
+        *,
+        footprint_name: str = "",
     ) -> None:
-        """Set (or clear, with None) the user's rotation on an existing verdict row."""
+        """Set the user's rotation for a part on a footprint, or clear it with None.
+
+        A part without a verdict gets a row that has only the override and waits
+        for the rest, so the user need not wait for EasyEDA to settle a part.
+        """
+        key = (lcsc, footprint_hash)
         with closing(self.connect()) as con, con:
+            if rotation is None:
+                con.execute(
+                    "UPDATE footprint_verdict SET override_rotation = NULL,"
+                    " override_note = NULL WHERE lcsc = ? AND footprint_hash = ?",
+                    key,
+                )
+                return
             con.execute(
-                "UPDATE footprint_verdict SET override_rotation = ?, override_note = ?"
-                " WHERE lcsc = ? AND footprint_hash = ?",
-                (rotation, note or None, lcsc, footprint_hash),
+                "INSERT INTO footprint_verdict (lcsc, footprint_hash, footprint_name,"
+                " status, override_rotation, override_note) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(lcsc, footprint_hash) DO UPDATE SET"
+                " override_rotation = excluded.override_rotation,"
+                " override_note = excluded.override_note",
+                (*key, footprint_name, PENDING, rotation, note or None),
             )
 
     def delete(self, lcsc: str, footprint_hash: str) -> None:

@@ -132,6 +132,21 @@ def test_override_survives_resolving(store):
     assert store.get("C1", "h") is None
 
 
+def test_an_override_needs_no_verdict(store):
+    """The row of a part without one holds the override alone, and keeps it when the verdict comes."""
+    store.set_override("C1", "h", None)
+    assert store.get("C1", "h") is None
+    store.set_override("C1", "h", 90, "seen", footprint_name="fp")
+    assert store.get("C1", "h") == StoredVerdict(
+        "C1", "h", "fp", override_rotation=90, override_note="seen"
+    )
+    assert store.save("C1", "h", "fp", "p", _verdict(), now=1).emitted_rotation == 90
+    store.set_override("C1", "h", 270)
+    changed = store.get("C1", "h")
+    assert (changed.override_rotation, changed.override_note) == (270, None)
+    assert (changed.status, changed.rotation) == ("green", 180)
+
+
 def test_an_unchanged_verdict_leaves_the_row_alone(store):
     """Judging a board again writes only what changed; the row keeps its time and its override."""
     first = store.save("C1", "h", "fp", "p", _verdict(), now=1)

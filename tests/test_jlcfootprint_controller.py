@@ -184,14 +184,48 @@ def test_a_failed_lookup_leaves_the_part_without_a_verdict_until_a_retry(
     assert [verdict(session, part).status for part in parts] == ["green", "yellow"]
 
 
+def test_an_override_turns_every_part_that_shares_the_verdict(session):
+    """It holds at once, and is gone at once; the same part on other pads keeps its own turn."""
+    q1, q2 = sot23("Q1"), sot23("Q2", is_bottom=True)
+    renamed = replace(sot23("Q3"), footprint_name="Mine:SOT-23")
+    other = replace(sot23("Q4"), pads=sot23("Q4").pads[::-1][:2])
+    parts = [q1, q2, renamed, other]
+    session.check.refresh(parts)
+    session.check.worker.run_pending()
+    before = [session.check.checked(part) for part in parts]
+
+    session.check.set_override(q2, 90, "seen")
+    assert session.check.sharing(q1) == (q1, q2, renamed)
+    after = [session.check.checked(part) for part in parts]
+    assert [each.text for each in after[:3]] == ["90° set"] * 3
+    assert after[0].verdict.override_note == "seen"
+    assert after[3] == before[3]
+
+    session.check.set_override(q1, None)
+    assert [session.check.checked(part) for part in parts] == before
+
+
+def test_an_override_the_store_refuses_is_not_shown(session, monkeypatch):
+    """The part keeps the turn that will still be there in the next session."""
+    q1 = sot23("Q1")
+    session.check.refresh([q1])
+    session.check.worker.run_pending()
+
+    def refuse(*_args, **_options):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(session.check.verdicts, "set_override", refuse)
+    with pytest.raises(sqlite3.OperationalError):
+        session.check.set_override(q1, 90)
+    assert session.check.checked(q1).text == "180°"
+
+
 def test_an_override_holds_with_or_without_a_verdict(tmp_path):
     """The turn the user set goes out while the part's data is missing, and after it arrives."""
     q1 = sot23("Q1")
     first = footprint_check(tmp_path)
     first.check.refresh([q1])
-    first.check.worker.run_pending()
-    first.check.verdicts.set_override("C2132", q1.footprint_hash, 90, "seen")
-    first.check.cache.forget("C2132")
+    first.check.set_override(q1, 90, "seen")
     second = footprint_check(tmp_path)
     second.client.fail_lookups = True
     second.check.refresh([q1])
