@@ -360,9 +360,9 @@ class BoardBackend(BoardOutput, Protocol):
         Default is a view of its own as well, since the editor may be showing
         another variant.
 
-        ``guard`` is the caller's, as for ``info``: it is called before every
-        read of the open board and after the last. A view it refuses is not
-        made.
+        ``guard`` is the caller's, as for ``info``: it is called before the
+        open board is read, between the steps of that, and after the last. A
+        view it refuses is not made.
 
         Raise BoardChanged when no board is open, Unsupported on a KiCad
         without design variants or for a board whose custom rules give a pad

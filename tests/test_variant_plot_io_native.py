@@ -381,6 +381,36 @@ def test_native_variant_plot_follows_the_projects_mask_and_paste_rules(
         assert after == opened
 
 
+def test_native_variant_plot_names_the_net_class_of_a_pad(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """The project assigns it, and a text on the silkscreen can say which it is."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew = runtime.pcbnew
+    net = pcbnew.NETINFO_ITEM(runtime.board, "MAINS_L")
+    runtime.board.Add(net)
+    _add_part(pcbnew, runtime.board, "J5", 50, net, pcbnew.PAD.SMDMask())
+    text = pcbnew.PCB_TEXT(runtime.board)
+    text.SetText("${J5:NET_CLASS(1)}")
+    text.SetLayer(pcbnew.F_SilkS)
+    text.SetPosition(_native_position(pcbnew, 50, 45))
+    runtime.board.Add(text)
+    board = _open_with_rules(pcbnew, runtime.board, tmp_path / "ruled")
+    assert str(_pad_of(board, "J5").GetNetClassName()).startswith("HV")
+    opened = _plotted(pcbnew, board, tmp_path / "open", "F_SilkS")
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    for variant in ("", "A"):
+        view = backend.board_view(variant)
+        try:
+            directory = tmp_path / f"variant{variant}"
+            assert _plotted(pcbnew, view.board, directory, "F_SilkS") == opened
+        finally:
+            view.close()
+    assert _plotted(pcbnew, board, tmp_path / "after", "F_SilkS") == opened
+
+
 def test_native_rules_for_one_side_of_a_through_pad_are_refused(
     request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:

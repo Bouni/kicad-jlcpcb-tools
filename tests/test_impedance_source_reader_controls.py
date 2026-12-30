@@ -391,6 +391,7 @@ class _FreeableBoard:
             "GetProject",
             "GetCurrentVariant",
             "GetVariantNamesForUI",
+            "GetNetsByName",
             "Tracks",
             "Drawings",
             "Footprints",
@@ -410,6 +411,9 @@ class _FreeableBoard:
 
     def GetProject(self) -> Any:
         return SimpleNamespace()
+
+    def GetNetsByName(self) -> dict[str, Any]:
+        return {}
 
     def GetCurrentVariant(self) -> str:
         return self.name

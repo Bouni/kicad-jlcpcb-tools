@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from contextlib import nullcontext
 from copy import copy as shallow_copy, deepcopy
+from dataclasses import dataclass
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,6 +206,26 @@ class _Part:
         return [item for item in self.items if not isinstance(item, _Pad)]
 
 
+@dataclass
+class _Net:
+    """A net, which is in the Default class until its project says otherwise."""
+
+    name: str
+    net_class: str = "Default"
+
+    def GetNetname(self) -> str:
+        """Return the net's name; the net of what is on no net has none."""
+        return self.name
+
+    def GetNetClassSlow(self) -> str:
+        """Return the net's class."""
+        return self.net_class
+
+    def SetNetClass(self, value: str) -> None:
+        """Put the net in a class."""
+        self.net_class = value
+
+
 @pytest.fixture
 def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Open a board on variant B, whose content is the text variables it has."""
@@ -225,6 +246,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             self.tracks: list[Any] = []
             self.drawings: list[Any] = []
             self.footprints: list[Any] = []
+            self.nets = {name: _Net(name) for name in ("", "MAINS_L")}
 
         @staticmethod
         def __swig_destroy__(pointer: int) -> None:
@@ -266,6 +288,12 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def GetDesignSettings(self) -> Any:
             return self.settings
 
+        def GetNetsByName(self) -> dict[str, _Net]:
+            return self.nets
+
+        def FindNet(self, name: str) -> Optional[_Net]:
+            return self.nets.get(name)
+
         def Tracks(self) -> list[Any]:
             return self.tracks
 
@@ -277,6 +305,9 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     source = Board()
     source.this = 0
+    # KiCad saves only the nets that something is on.
+    for name in ("MAINS_L", "UNUSED"):
+        source.nets[name] = _Net(name, "HV")
     Path(source.filename).write_bytes(b"original PCB bytes")
     monkeypatch.setattr(
         board_view,
@@ -324,6 +355,7 @@ def test_a_view_leaves_the_open_board_alone_and_is_released_once(
     assert clone.GetFileName() == native.source.GetFileName()
     assert clone.GetProject() is native.project
     assert clone.GetProperties() == native.project.variables
+    assert clone.nets == {"": _Net(""), "MAINS_L": _Net("MAINS_L", "HV")}
     assert not clone.thisown
     assert native.source.__dict__ == source_before
     assert native.project.__dict__ == project_before
@@ -738,7 +770,7 @@ class _Native:
     """An object of the open board whose every read is announced, then answered.
 
     What a read returns can point into the board too, so that is another one.
-    A tuple stands for a copy of the board's data, which can be used freely.
+    A tuple or a dict stands for data that is used without asking in between.
     """
 
     def __init__(self, read: Any, on_read: Callable[[str], None]) -> None:
@@ -754,7 +786,7 @@ class _Native:
         return self.__getattr__("this")
 
     def _answered(self, value: Any) -> Any:
-        if value is None or isinstance(value, (bool, int, str, tuple)):
+        if value is None or isinstance(value, (bool, int, str, tuple, dict)):
             return value
         return _Native(value, self._on_read)
 
@@ -793,6 +825,7 @@ def _open_board() -> Any:
         # The board's own set, as KiCad's is, so using it reads the board.
         GetEnabledLayers=lambda: SimpleNamespace(used=str, Seq=lambda: tuple(layers)),
         GetLayerName=layers.get,
+        GetNetsByName=dict,
         Tracks=lambda: [_Item("t1"), _Via("v1", _B_MASK), _Item("t2", opening=False)],
         Drawings=lambda: [_Shape("s1"), _Text("x2")],
         Footprints=lambda: [part],

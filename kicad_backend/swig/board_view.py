@@ -358,13 +358,27 @@ def _give_margins(
             _check_margins(item, margins[key][0], pcbnew)
 
 
+def _give_net_classes(clone: Any, source: Any) -> None:
+    """Put the nets of a copy in the net classes they have on its source.
+
+    A copy does not get the project's classes, so a text that names the class of
+    a pad's net would say Default. Each class is a shared pointer, which the copy
+    can keep once the source is gone.
+    """
+    for net in source.GetNetsByName().values():
+        name, net_class = str(net.GetNetname()), net.GetNetClassSlow()
+        copied = clone.FindNet(name) if name else None
+        if copied is not None:
+            copied.SetNetClass(net_class)
+
+
 def _copy_board(
     source: Any, content: str, pcbnew: Any, variant: str, guard: Callable[[], None]
 ) -> Any:
     """Parse a board's content into a copy of it switched to ``variant``.
 
-    ``guard`` runs before every read of the source, and before the copy is
-    given its project.
+    ``guard`` runs before each step that reads the source, and before the copy
+    is given its project.
     """
     clone = _parse_board(content, "copy of the board", pcbnew)
     try:
@@ -378,6 +392,8 @@ def _copy_board(
             raise BackendError("KiCad could not work out what the copy's copper joins")
         guard()
         clone.SetFileName(source.GetFileName())
+        guard()
+        _give_net_classes(clone, source)
         guard()
         project = source.GetProject()
         guard()
@@ -398,7 +414,8 @@ class SwigBoardView:
     board. So plotting, reading its copper and the two checks refuse once the
     editor has another board or none, and so does making the view.
 
-    ``guard`` runs before every read of the open board and after the last.
+    ``guard`` runs before the open board is read, between the steps of that,
+    and after the last.
     """
 
     def __init__(
