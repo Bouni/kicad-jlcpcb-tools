@@ -1,5 +1,6 @@
 """Check the copies that show a design variant, in disposable KiCad processes."""
 
+from contextlib import closing
 import gc
 import json
 import os
@@ -409,6 +410,97 @@ def test_native_variant_plot_names_the_net_class_of_a_pad(
         finally:
             view.close()
     assert _plotted(pcbnew, board, tmp_path / "after", "F_SilkS") == opened
+
+
+def _add_dimensions(pcbnew: ModuleType, board: Any) -> list[Any]:
+    """Draw some in the board's units, one in a part, and some with a variable."""
+    part = pcbnew.FOOTPRINT(board)
+    board.Add(part)
+    dimensions = []
+    for y, parent, units, text in (
+        (30, board, pcbnew.DIM_UNITS_MODE_AUTOMATIC, ""),
+        (40, board, pcbnew.DIM_UNITS_MODE_AUTOMATIC, "${EXPORT_TEST}"),
+        (50, board, pcbnew.DIM_UNITS_MODE_MM, "${EXPORT_TEST}"),
+        (60, part, pcbnew.DIM_UNITS_MODE_AUTOMATIC, ""),
+    ):
+        dimension = pcbnew.PCB_DIM_ALIGNED(parent)
+        dimension.SetLayer(pcbnew.F_SilkS)
+        dimension.SetStart(_native_position(pcbnew, 50, y))
+        dimension.SetEnd(_native_position(pcbnew, 100.8, y))
+        dimension.SetHeight(pcbnew.FromMM(3))
+        parent.Add(dimension)
+        dimension.SetUnitsMode(units)
+        if text:
+            dimension.SetOverrideTextEnabled(True)
+            dimension.SetOverrideText(text)
+            dimension.SetTextPositionMode(pcbnew.DIM_TEXT_POSITION_INLINE)
+        dimensions.append(dimension)
+    return dimensions
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_native_variant_plot_draws_dimensions_as_the_open_board_does(
+    request: pytest.FixtureRequest, tmp_path: Path, edited: bool
+) -> None:
+    """KiCad works out their units, and the gap for their text, on each change."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    dimensions = _add_dimensions(pcbnew, board)
+    if edited:
+        board.SetUserUnits(pcbnew.EDA_UNITS_INCH)
+        for dimension in dimensions:
+            dimension.UpdateUnits()
+        assert str(dimensions[0].GetText()) == "2.0000 in"
+    else:  # As the editor has a file it just opened.
+        filename = str(tmp_path / "opened.kicad_pcb")
+        pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, filename, board)
+        project = Path(board.GetFileName()).with_suffix(".kicad_pro")
+        Path(filename).with_suffix(".kicad_pro").write_bytes(project.read_bytes())
+        board = pcbnew.LoadBoard(filename)
+        board.SetUserUnits(pcbnew.EDA_UNITS_INCH)
+
+    def silkscreen(shown: Any, name: str) -> list[str]:
+        """Plot it, in no order: KiCad's writer sorts what a copy is read from."""
+        plots = _plotted(pcbnew, shown, tmp_path / name, "F_SilkS")
+        return sorted(plots["F_SilkS"].splitlines())
+
+    opened = silkscreen(board, "open")
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    view = backend.board_view("A")
+    try:
+        assert silkscreen(view.board, "copy") == opened
+    finally:
+        view.close()
+    assert silkscreen(board, "after") == opened
+
+
+def test_native_view_draws_a_dimension_that_names_its_own_variant(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """The gap in its line is for that name, whichever variant the editor shows."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    variant = "A long name"
+    board.AddVariant(variant)
+    dimensions = _add_dimensions(pcbnew, board)
+    dimensions[1].SetOverrideText("${VARIANT}")
+    plots = []
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    for current in ("", variant):
+        board.SetCurrentVariant(current)
+        for dimension in dimensions:
+            dimension.Update()
+        with closing(backend.board_view(variant)) as view:
+            name = f"from-{current or 'default'}"
+            plots.append(_plotted(pcbnew, view.board, tmp_path / name, "F_SilkS"))
+    opened = _plotted(pcbnew, board, tmp_path / "open", "F_SilkS")
+    assert [sorted(plot["F_SilkS"].splitlines()) for plot in plots] == [
+        sorted(opened["F_SilkS"].splitlines())
+    ] * 2
 
 
 def test_native_rules_for_one_side_of_a_through_pad_are_refused(

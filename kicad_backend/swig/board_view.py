@@ -27,6 +27,10 @@ _QUOTED = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 _Margins = dict[int, tuple[int, int]]
 # Makes one read of a board: takes what to call for it, and the arguments.
 _Read = Callable[..., Any]
+# How a dimension is drawn: the units of its text, the text, its lines' outlines.
+_Drawn = tuple[int, str, str]
+# How far an outline KiCad works out may be off a round end of a line.
+_DRAWN_ERROR_NM = 5_000
 
 
 def _digest(content: str) -> str:
@@ -372,6 +376,61 @@ def _give_net_classes(clone: Any, source: Any) -> None:
             copied.SetNetClass(net_class)
 
 
+def _dimensions(
+    board: Any, pcbnew: Any
+) -> Iterator[tuple[tuple[Any, ...], Any, _Drawn]]:
+    """Yield a key to each dimension, the dimension, and how it is drawn now.
+
+    A copy's dimension has the key of the one it was copied from.
+    """
+
+    def found(container: Any) -> Iterator[tuple[tuple[Any, ...], Any, _Drawn]]:
+        for item in _uncast_items(container, _read_copy):
+            if not str(item.GetClass()).startswith("PCB_DIM_"):
+                continue
+            dimension = item.Cast()
+            key = (_uuid(dimension, _read_copy), *_xy(dimension.GetStart(), _read_copy))
+            lines = pcbnew.SHAPE_POLY_SET()
+            dimension.TransformShapeToPolygon(
+                lines, dimension.GetLayer(), 0, _DRAWN_ERROR_NM, pcbnew.ERROR_INSIDE
+            )
+            units, text = dimension.GetUnits(), dimension.GetShownText(True)
+            yield key, dimension, (int(units), str(text), str(lines.Format(False)))
+
+    yield from found(board.Drawings())
+    for part in _uncast_items(board.Footprints(), _read_copy):
+        yield from found(part.GraphicalItems())
+
+
+def _drawn_dimensions(
+    board: Any, content: str, pcbnew: Any
+) -> dict[tuple[Any, ...], _Drawn]:
+    """Read how the dimensions of the open board are drawn, by their keys."""
+    if "(dimension" not in content:  # Few boards have any, and looking takes time.
+        return {}
+    return {key: drawn for key, _item, drawn in _dimensions(board, pcbnew)}
+
+
+def _draw_dimensions(
+    clone: Any, drawn: dict[tuple[Any, ...], _Drawn], pcbnew: Any
+) -> None:
+    """Draw a copy's dimensions as those they were copied from.
+
+    KiCad works out a dimension's text and lines as it reads or changes it.
+    Those in the units of their board are in millimetres on a copy, and its
+    lines can leave the wrong gap for a text with variables, whose values it got
+    later or that differ in its variant. So KiCad must still have the project.
+    """
+    if not drawn:
+        return
+    for key, dimension, as_read in _dimensions(clone, pcbnew):
+        if key not in drawn:
+            raise BackendError("KiCad's copy of the board does not match it")
+        if as_read != drawn[key]:
+            dimension.SetUnits(drawn[key][0])
+            dimension.Update()
+
+
 def _copy_board(
     source: Any, content: str, pcbnew: Any, variant: str, guard: Callable[[], None]
 ) -> Any:
@@ -436,10 +495,13 @@ class SwigBoardView:
                 content = _board_content(source, pcbnew, check)
                 self._source_digest = _digest(content)
                 margins = _board_margins(source, pcbnew, check)
+                check()
+                drawn = _drawn_dimensions(source, content, pcbnew)
                 clone = _copy_board(source, content, pcbnew, variant, check)
                 self._source(check)
                 self._shown_variables = _text_variables(clone)
                 _give_margins(clone, margins, pcbnew)
+                _draw_dimensions(clone, drawn, pcbnew)
         except BaseException:
             if clone is not None:
                 _release(clone)

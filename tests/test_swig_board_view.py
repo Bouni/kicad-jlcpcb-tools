@@ -115,6 +115,33 @@ class _Text(_Item):
     HasSolderMask = None
 
 
+class _Dimension(_Item):
+    """A dimension in inches, drawn with its text; a parsed copy is in millimetres."""
+
+    kind = "PCB_DIM_ALIGNED"
+    units, text, lines, updates = 0, "2.0000 in", "lines for its text", 0
+
+    def parsed(self, board: Any) -> Any:
+        copied = super().parsed(board)
+        copied.units, copied.lines = 1, "lines for its variable"
+        return copied
+
+    def GetUnits(self) -> int:
+        return self.units
+
+    def GetShownText(self, _allow_extra: bool) -> str:
+        return self.text
+
+    def SetUnits(self, value: int) -> None:
+        self.units = value
+
+    def Update(self) -> None:
+        self.lines, self.updates = _Dimension.lines, self.updates + 1
+
+    def TransformShapeToPolygon(self, outlines: Any, *_args: Any) -> None:
+        outlines.Format = lambda _as_code: self.lines
+
+
 class _Pad(_Item):
     """A pad on some layers; ``back`` is its size there if not the same as in front.
 
@@ -334,6 +361,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     pcbnew.PCB_IO_KICAD_SEXPR = IO
     pcbnew.PAD, pcbnew.PCB_VIA, pcbnew.PCB_TRACK = _Pad, _Via, _Track
     pcbnew.F_Cu, pcbnew.F_Mask, pcbnew.F_Paste = _F_CU, _F_MASK, _F_PASTE
+    pcbnew.SHAPE_POLY_SET, pcbnew.ERROR_INSIDE = SimpleNamespace, 0
     pcbnew.B_Cu, pcbnew.B_Mask, pcbnew.B_Paste = _B_CU, _B_MASK, _B_PASTE
     pcbnew.PAD_SHAPE_CUSTOM = _CUSTOM
     pcbnew.STRING_LINE_READER = lambda content, _source: content
@@ -947,11 +975,75 @@ def test_a_board_closed_while_a_view_is_made_is_not_read_again(
         copy._jlcpcb_release.assert_called_once_with()
 
 
+def test_a_copys_dimensions_are_drawn_as_the_boards(native: SimpleNamespace) -> None:
+    """KiCad works out those that differ again, in the units they had."""
+    metric, tight = _Dimension("d2"), _Dimension("d3")
+    metric.units, metric.lines = 1, "lines for its variable"
+    tight.lines = "lines for its variable"
+    native.source.drawings = [_Dimension("d1"), metric, tight]
+    native.source.footprints = [_Part("f1", 1, _Pad("p1", ()), _Dimension("d4"))]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
+
+    copy = native.backend.board_view("A").board
+
+    part = copy.footprints[0]
+    dimensions = [*copy.drawings, *part.GraphicalItems()]
+    drawn = {
+        item.m_Uuid.AsString(): (item.units, item.updates)
+        for item in dimensions
+        if item.kind == _Dimension.kind
+    }
+    assert drawn == {"d1": (0, 1), "d2": (1, 0), "d3": (0, 1), "d4": (0, 1)}
+
+
+def test_a_copys_dimension_is_drawn_again_for_the_views_variant(
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its text can name the variant, though its lines are as on the board."""
+    dimension = _Dimension("d1")
+    dimension.units, dimension.lines = 1, "lines for its variable"
+    monkeypatch.setattr(_Dimension, "text", "A mm")
+    dimension.text = "B mm"  # Another variant is open.
+    native.source.drawings = [dimension]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
+    parse = _Dimension.parsed
+
+    def parsed(source: _Dimension, board: Any) -> Any:
+        copied = parse(source, board)
+        copied.text = "A mm"
+        return copied
+
+    monkeypatch.setattr(_Dimension, "parsed", parsed)
+    (copied,) = native.backend.board_view("A").board.drawings
+    assert (copied.units, copied.updates) == (1, 1)
+
+
+def test_a_dimension_that_moved_in_the_copy_is_refused(
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody could tell how it is drawn on the board."""
+    native.source.drawings = [_Dimension("d1")]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
+    parse = _Dimension.parsed
+
+    def parsed(source: _Dimension, board: Any) -> Any:
+        copied = parse(source, board)
+        copied.GetStart = lambda: SimpleNamespace(x=1, y=2)
+        return copied
+
+    monkeypatch.setattr(_Dimension, "parsed", parsed)
+    with pytest.raises(BackendError, match="does not match it"):
+        native.backend.board_view("A")
+    assert native.destroyed == [native.clones[0].this]
+
+
 @pytest.mark.parametrize("replaced", [False, True], ids=["closed", "replaced"])
 def test_a_board_gone_while_it_is_copied_gives_no_view(
     native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, replaced: bool
 ) -> None:
     """KiCad frees the project the copy has just borrowed, so it is not read."""
+    native.source.drawings = [_Dimension("d1")]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
     board = type(native.source)
     attach = board.SetProject
     after = board() if replaced else None
@@ -963,6 +1055,7 @@ def test_a_board_gone_while_it_is_copied_gives_no_view(
     freed = MagicMock(side_effect=AssertionError("Read the freed project"))
     monkeypatch.setattr(board, "SetProject", closing)
     monkeypatch.setattr(board, "SynchronizeProperties", freed)
+    monkeypatch.setattr(_Dimension, "Update", freed)
 
     with pytest.raises(BoardChanged):
         native.backend.board_view("A")
