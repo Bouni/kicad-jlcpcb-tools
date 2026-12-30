@@ -35,7 +35,11 @@ def test_the_submenu_acts_on_the_selected_part(window_ui: Any, enabled: bool) ->
                     continue
                 labels.append(item.GetItemLabelText())
                 submenu = item.GetSubMenu()
-                for entry in list(submenu.GetMenuItems())[:3]:
+                details, *entries = list(submenu.GetMenuItems())
+                # Nothing is fetched here, so no check runs that has any.
+                assert details.GetItemLabelText() == "Details…"
+                assert not details.IsEnabled()
+                for entry in entries[:3]:
                     if not entry.IsSeparator():
                         assert entry.IsEnabled()
                         event = wx.CommandEvent(wx.wxEVT_MENU, entry.GetId())

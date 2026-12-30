@@ -70,12 +70,12 @@ def warning_colour() -> wx.Colour:
     A light amber reads on a dark window background and a dark one on a
     light background.
     """
-    if _on_dark():
+    if on_dark():
         return wx.Colour(255, 211, 102)
     return wx.Colour(128, 52, 0)
 
 
-def _on_dark() -> bool:
+def on_dark() -> bool:
     """Return whether text is shown on a dark window background."""
     background = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
     return background.GetLuminance() < 0.5
@@ -97,7 +97,7 @@ def sign_colour(tone: str) -> Optional[wx.Colour]:  # noqa: UP045
     if tone not in _SIGN_COLOURS:
         return None
     dark, light = _SIGN_COLOURS[tone]
-    return wx.Colour(*(dark if _on_dark() else light))
+    return wx.Colour(*(dark if on_dark() else light))
 
 
 def apply_sign_style(tone: str, attr: wx.dataview.DataViewItemAttr) -> bool:

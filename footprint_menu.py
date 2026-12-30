@@ -21,13 +21,14 @@ def append_footprint_menu(
     parent: Any,
     footprints: Footprints,
     selected: Sequence[str],
+    show_details: Callable[[str], None],
     log: Callable[[Iterable[Message]], None],
 ) -> None:
     """Append the actions of the footprint check to a right-click menu.
 
-    ``selected`` holds the keys of the selected parts that have an LCSC number.
-    ``parent`` is the window the questions open over, and ``log`` takes what an
-    action has to say.
+    ``selected`` holds the keys of the selected parts that have an LCSC number,
+    and ``show_details`` opens the details of one. ``parent`` is the window the
+    questions open over, and ``log`` takes what an action has to say.
     """
     submenu = wx.Menu()
 
@@ -46,6 +47,9 @@ def append_footprint_menu(
         item.Enable(enabled)
         submenu.Bind(wx.EVT_MENU, run, item)
 
+    details = submenu.Append(wx.ID_ANY, "Details…")
+    details.Enable(len(selected) == 1 and footprints.running)
+    submenu.Bind(wx.EVT_MENU, lambda _event: show_details(selected[0]), details)
     add("Re-fetch data", lambda: footprints.refetch(selected), enabled=bool(selected))
     submenu.AppendSeparator()
     add("Re-check board", footprints.recheck)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,13 +10,21 @@ import pytest
 
 from jlcfootprint import presentation as signs
 
+from .jlcfootprint_detail_support import look_closer
+from .jlcfootprint_fetch_support import sot23
+from .jlcfootprint_support import recorded
 from .native_window_support import _SelectableFootprint, window_ui
 from .native_wx_support import pump, wait_until
 
 __all__ = ["window_ui"]
 pytestmark = pytest.mark.native_wx
 
-SHOWN = {"R1": signs.GOOD, "R2": signs.WRONG, "R3": signs.BLANK, "R4": signs.WAITING}
+SHOWN = {
+    "R1": signs.GOOD,
+    "R2": signs.WRONG._replace(help="Does not fit."),
+    "R3": signs.BLANK,
+    "R4": signs.WAITING,
+}
 
 
 def _four_parts(ui: Any) -> None:
@@ -97,5 +106,51 @@ def test_sorting_brings_the_parts_that_need_a_look_to_the_top(window_ui: Any) ->
         assert glyphs == ["✓", "✗", "", "✓"]
         assert colours[2] is None
         assert len(set(colours)) == 4
+
+    window_ui.run(check)
+
+
+@pytest.mark.parametrize("clicked", ["jlc_column", "correction_column"])
+def test_a_double_click_on_a_sign_or_a_rotation_opens_the_details(
+    window_ui: Any, tmp_path: Path, clicked: str
+) -> None:
+    """The dialog follows the check while it is open, and goes when it is closed."""
+    _four_parts(window_ui)
+
+    def check(ui: Any) -> None:
+        wx, dialog = ui.wx, ui.dialog
+        control, model = dialog.footprint_list, dialog.partlist_data_model
+        _turn_on(dialog)
+        footprints = dialog.session.footprints
+        footprints.check = SimpleNamespace(stop=lambda: None)
+        item = model.ObjectToItem(model.data[1])
+        assert model.get_reference(item) == "R2"
+        turns = {model.get_key(item): [None, 90]}
+        footprints.detail = lambda key, _corrections: look_closer(
+            tmp_path, sot23("R2"), recorded("C2132"), turn=turns[key].pop(0)
+        )
+        seen = []
+
+        def while_open() -> None:
+            details = dialog._footprint_details
+            try:
+                seen.append((details.GetTitle(), details.summary.GetLabel()[:13]))
+                dialog._show_checked_footprints(list(turns))
+                seen.append(details.summary.GetLabel()[:12].rstrip())
+            finally:
+                details.EndModal(wx.ID_CANCEL)
+
+        wx.CallAfter(while_open)
+        control.ProcessEvent(
+            wx.dataview.DataViewEvent(
+                wx.dataview.wxEVT_DATAVIEW_ITEM_ACTIVATED,
+                control,
+                getattr(dialog, clicked),
+                item,
+            )
+        )
+        assert seen == [("R2 · C2132", "✓ Turned 180°"), "✓ Turned 90°"]
+        assert dialog._footprint_details is None
+        assert len(dialog.settings["jlcfootprint"]["details_size"]) == 2
 
     window_ui.run(check)

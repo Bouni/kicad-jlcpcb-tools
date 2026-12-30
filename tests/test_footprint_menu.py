@@ -54,6 +54,7 @@ class _Footprints:
     """The session's side: each action names itself in the line it has for the log."""
 
     board_estimate = "7 part numbers, about 16 s"
+    running = True
 
     def __init__(self) -> None:
         self.refetched: list[list[str]] = []
@@ -92,16 +93,20 @@ def opened() -> Iterator[Callable[..., SimpleNamespace]]:
     package = "footprint_menu_tests"
     module = load(package, "footprint_menu", {**package_stubs(package), **stubs})
 
-    def open_menu(*selected: str, answer: str = YES) -> SimpleNamespace:
+    def open_menu(
+        *selected: str, answer: str = YES, running: bool = True
+    ) -> SimpleNamespace:
         state.answer = answer
-        menu, footprints, logged = _Menu(), _Footprints(), []
+        menu, footprints, logged, shown = _Menu(), _Footprints(), [], []
+        footprints.running = running
         module.append_footprint_menu(
-            menu, "window", footprints, list(selected), logged.extend
+            menu, "window", footprints, list(selected), shown.append, logged.extend
         )
         return SimpleNamespace(
             submenu=menu.submenus["JLC footprint"],
             footprints=footprints,
             logged=logged,
+            shown=shown,
             asked=asked,
         )
 
@@ -111,16 +116,27 @@ def opened() -> Iterator[Callable[..., SimpleNamespace]]:
 def test_the_entries_and_what_a_selection_changes(
     opened: Callable[..., SimpleNamespace],
 ) -> None:
-    """Only the entry about the selected parts needs one with a part number."""
-    for selected in ((), ("R1",)):
+    """Those about the selected parts need one with a part number, details just one."""
+    for selected in ((), ("R1",), ("R1", "R5")):
         items = opened(*selected).submenu.items
         assert [item and (item.label, item.enabled) for item in items] == [
+            ("Details…", len(selected) == 1),
             ("Re-fetch data", bool(selected)),
             None,
             ("Re-check board", True),
             ("Refresh board data…", True),
             ("Clear cache…", True),
         ]
+
+
+def test_the_details_of_a_part_need_a_check_that_runs(
+    opened: Callable[..., SimpleNamespace],
+) -> None:
+    """One that can't run says so in the hover text of its sign."""
+    ui = opened("R1")
+    ui.submenu.choose("Details…")
+    assert ui.shown == ["R1"]
+    assert not opened("R1", running=False).submenu.items[0].enabled
 
 
 def test_the_selected_parts_are_fetched_again_without_a_question(

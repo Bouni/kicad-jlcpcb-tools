@@ -298,6 +298,22 @@ def test_a_run_that_ends_the_check_shows_in_every_row(checked: CheckedList) -> N
     assert checked.signs == {"Q1": "‖", "Q2": "‖"}
 
 
+def test_a_size_that_cannot_be_saved_is_logged(
+    checked: CheckedList, mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The details were shown, and the list goes on."""
+    monkeypatch.setattr(_Details, "opened", [], raising=False)
+    monkeypatch.setattr(
+        _Details, "while_open", staticmethod(lambda: None), raising=False
+    )
+    monkeypatch.setattr(mainwindow, "FootprintDetailsDialog", _Details)
+    checked.set_enabled(True)
+    checked.window.save_settings.side_effect = PermissionError
+    checked.window.logger = MagicMock()
+    checked.window.show_footprint_details("Q1")
+    checked.window.logger.exception.assert_called_once()
+
+
 def test_a_part_that_got_no_verdict_shows_its_rule(checked: CheckedList) -> None:
     """The cell goes from waiting to the rule, with the rules as they are by then."""
     window = checked.window
@@ -345,8 +361,9 @@ def test_the_right_click_menu_fetches_the_selected_parts_again(
     checked.set_enabled(True)
     checked.answer()
     window.OnRightDown(MagicMock())
-    _menu, parent, footprints, selected, log = append.call_args.args
+    _menu, parent, footprints, selected, show, log = append.call_args.args
     assert (parent, footprints) == (window, window.session.footprints)
+    assert show == window.show_footprint_details
     assert selected == ["Q1"]
     log(footprints.refetch(selected).messages)
     checked.hand_over()
@@ -354,6 +371,69 @@ def test_the_right_click_menu_fetches_the_selected_parts_again(
     checked.answer()
     checked.hand_over()
     assert checked.cells["Q1"] == "180°"
+
+
+class _Details:
+    """A details dialog that is open while ``while_open`` runs."""
+
+    opened: list[Any] = []
+    while_open: Callable[[], None]
+
+    def __init__(self, parent: Any, *arguments: Any) -> None:
+        self.parent = parent
+        _footprints, self.read, self.detail, self.log, self.settings = arguments
+        self.seen = [self.detail.placement.turn]
+        self.opened.append(self)
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self.destroyed = True
+
+    def refresh(self) -> None:
+        self.seen.append(self.read().placement.turn)
+
+    def ShowModal(self) -> None:
+        type(self).while_open()
+
+    def remember_size(self) -> None:
+        self.settings["jlcfootprint"]["details_size"] = [1000, 600]
+
+
+def test_the_details_follow_the_check_while_they_are_open(
+    checked: CheckedList, mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer or the user's own turn shows at once, there and in the list."""
+    window = checked.window
+
+    def while_open() -> None:
+        checked.answer()
+        checked.hand_over()
+        window.session.footprints.set_override("Q1", 90)
+        checked.hand_over()
+        assert checked.cells["Q1"] == "90° set"
+
+    opened: list[Any] = []
+    monkeypatch.setattr(_Details, "opened", opened)
+    monkeypatch.setattr(_Details, "while_open", staticmethod(while_open), raising=False)
+    monkeypatch.setattr(mainwindow, "FootprintDetailsDialog", _Details)
+    checked.set_enabled(True)
+    window.save_settings.reset_mock()
+    window.show_footprint_details("Q1")
+    (dialog,) = opened
+    assert dialog.parent is window
+    assert dialog.seen == [None, 180, 90]
+    assert dialog.destroyed
+    assert window.settings["jlcfootprint"]["details_size"] == [1000, 600]
+    window.save_settings.assert_called_once_with()
+
+    # Closed, it is left alone; and a part without a number has none.
+    window.session.footprints.set_override("Q1", None)
+    checked.hand_over()
+    window.show_footprint_details("Q2")
+    assert dialog.seen == [None, 180, 90]
+    assert opened == [dialog]
 
 
 def test_a_board_with_variants_does_not_follow_the_setting(

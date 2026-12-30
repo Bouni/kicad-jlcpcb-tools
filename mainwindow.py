@@ -102,6 +102,7 @@ from .events import (
 )
 from .fabrication import Fabrication
 from .fabrication_archive import ArchiveEntry
+from .footprint_details_dialog import FootprintDetailsDialog
 from .footprint_menu import append_footprint_menu
 from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
@@ -128,6 +129,7 @@ from .impedance.integration import (
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
 from .inclusion_checkboxes import InclusionCheckboxes
+from .jlcfootprint.detail import PartDetail
 from .jlcfootprint.presentation import Sign
 from .kicad_backend import (
     BOARD_REPLACED_REASON,
@@ -415,6 +417,7 @@ class JLCPCBTools(wx.Frame):
         # "Select Part" while one is open re-targets it instead of opening a
         # second window.
         self._part_selector = None
+        self._footprint_details: Optional[FootprintDetailsDialog] = None
         self._why_standard_dialog = None
         self.bom_estimator_decision = None
         self.assembly_lookup = AssemblyMetadataLookup(
@@ -1062,6 +1065,37 @@ class JLCPCBTools(wx.Frame):
                 self.partlist_data_model.set_correction(
                     component.key, *cells(part_facts(component))
                 )
+        if self._footprint_details is not None:
+            self._footprint_details.refresh()
+
+    def show_footprint_details(self, key: str) -> None:
+        """Show how a listed part lies on JLC's footprint, until the user closes it."""
+        footprints = self.session.footprints
+
+        def read() -> Optional[PartDetail]:
+            corrections = self.library.read_correction_data().corrections
+            return footprints.detail(key, corrections)
+
+        detail = read()
+        if detail is None:
+            self.logger.warning(
+                "There are no details of that part to show: rest the mouse on its "
+                "sign to read why."
+            )
+            return
+        with FootprintDetailsDialog(
+            self, footprints, read, detail, self._log_messages, self.settings
+        ) as dialog:
+            self._footprint_details = dialog
+            try:
+                dialog.ShowModal()
+            finally:
+                self._footprint_details = None
+            dialog.remember_size()
+        try:
+            self.save_settings()
+        except OSError:
+            self.logger.exception("Unable to save window layout")
 
     def _log_messages(self, messages: Iterable[Message]) -> None:
         """Log the lines an operation returned, at their own level."""
@@ -3147,14 +3181,45 @@ class JLCPCBTools(wx.Frame):
         self.settings.update(saved)
 
     def OnRowActivated(self, event: Any) -> None:
-        """Assign a part to a double-clicked row, unless its checkboxes were clicked."""
+        """Assign a part to a double-clicked row, unless a cell has its own answer.
+
+        The checkboxes take the click themselves. The footprint check's sign and
+        the rotation it gave open what is behind them; without the check no row
+        has a sign.
+        """
         columns = self.partlist_data_model.columns
-        if event.GetColumn() in (columns["BOM_COL"], columns["POS_COL"]):
+        column = self._activated_column(event)
+        if column in (columns["BOM_COL"], columns["POS_COL"]):
             # Windows makes the second click a click on the checkbox only when
             # nothing handles the double-click.
             event.Skip()
-            return
-        self.select_part()
+        elif column in (
+            columns["JLC_COL"],
+            columns["ROT_COL"],
+        ) and self.partlist_data_model.get_sign_help(event.GetItem()):
+            self.show_footprint_details(
+                self.partlist_data_model.get_key(event.GetItem())
+            )
+        else:
+            self.select_part()
+
+    def _activated_column(self, event: Any) -> Optional[int]:
+        """Return the model's column of a double-clicked cell, None for a key.
+
+        macOS only says at which place the column stands, and the user can move it.
+        """
+        column = event.GetDataViewColumn()
+        if column is None:
+            place = event.GetColumn()
+            column = next(
+                (
+                    each
+                    for each in self.footprint_list.GetColumns()
+                    if self.footprint_list.GetColumnPosition(each) == place
+                ),
+                None,
+            )
+        return None if column is None else column.GetModelColumn()
 
     def OnListKey(self, event: Any) -> None:
         """Assign a part on Enter; Space is the key that changes a checkbox.
@@ -4271,6 +4336,7 @@ class JLCPCBTools(wx.Frame):
                 self,
                 self.session.footprints,
                 self._selected_with_lcsc(),
+                self.show_footprint_details,
                 self._log_messages,
             )
 
