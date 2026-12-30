@@ -100,11 +100,23 @@ def test_pad_hash_ignores_pin_function_and_sign_of_zero_but_not_size_or_turn():
         [Pad("1", 0.0, 0.0, 2.0, 1.0, 90.0), Pad("2", 1.0, 0.0, 1.0, 1.0)]
     ) != pad_hash(base)
     assert pad_hash(
-        [Pad("1", 0.0004, 0.0, 2.0, 1.0), Pad("2", 1.0, 0.0, 1.0, 1.0)]
+        [Pad("1", 0.0002, 0.0, 2.0, 1.0), Pad("2", 1.0, 0.0, 1.0, 1.0)]
     ) == pad_hash(base)
     assert pad_hash(
         [Pad("1", 0.0006, 0.0, 2.0, 1.0), Pad("2", 1.0, 0.0, 1.0, 1.0)]
     ) != pad_hash(base)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("centre", [0.7875, 0.9375, 1.00025, 1.0003, 0.6604, 1.27254])
+def test_pad_hash_holds_when_a_pad_drifts_by_nanometres(centre, sign):
+    """KiCad moves a turned footprint's pads by nanometres; the footprint is still the same."""
+
+    def key(x):
+        return pad_hash([Pad("1", x, 0.0, 1.0, 1.0), Pad("2", 0.0, x, 1.0, 1.0)])
+
+    keys = {key(sign * (centre + drift * 1e-6)) for drift in range(-20, 21)}
+    assert keys == {key(sign * centre)}
 
 
 def test_pad_hash_marks_a_custom_pad_and_no_other_shape():
