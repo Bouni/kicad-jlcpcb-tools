@@ -140,7 +140,7 @@ table. Boards without named variants keep the ordinary parts table.
 - **Copy and paste selected components between variants:** Copy transfers Value, LCSC and BOM/POS/POP settings for every selected component; select the same components in another variant and Paste. Use **Copy cell value** for an individual value, or **Copy to variants…** to choose fields and destination variants.
 - **Drag variant headers to reorder them** and bring variants together for comparison.
 - **Compare price and stock availability** using compact indicators and hover details.
-- **Choose an Output variant** to generate its BOM, placement, and fabrication files.
+- **Choose an Output variant** to generate its BOM, placement, and fabrication files. This, and reviewing the variant's controlled impedance, stops with an error if the project's custom rules give a pad different solder mask or paste margins on its two sides, or give vias without tenting different mask margins.
 - **Review placement corrections for the Output variant** in the Correction column. Exact LCSC rules follow that variant's assigned part; pattern rules use Default's reference, Value, and placed footprint.
 
 Assignments and flags are stored in the KiCad board; save the PCB to preserve edits.
