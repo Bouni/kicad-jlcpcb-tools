@@ -338,13 +338,22 @@ class FakeLayerPlotter:
         self._closed = True
 
 
+def _filled(zones: Sequence[EmptyZone]) -> bool:
+    """Say whether every zone is filled, with none marked to be again."""
+    return all(zone.is_filled and not zone.needs_refill for zone in zones)
+
+
 def _shown_facts(
     copper: CopperFacts,
+    zones: Sequence[EmptyZone],
     context_layers: Mapping[str, frozenset[str]],
     unplotted_layers: frozenset[str],
     wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
 ) -> CopperFacts:
-    """Leave out the context and the outlines the caller does not want."""
+    """Leave out the context and the outlines the caller does not want.
+
+    How far each zone is filled is part of the context.
+    """
 
     def shown(track: CopperTrack) -> CopperTrack:
         """Ask about an arc before its outline is there to see, as KiCad's reader does."""
@@ -360,7 +369,8 @@ def _shown_facts(
             for record in copper.context_records
             if not (layers := context_layers.get(record))
             or not layers <= unplotted_layers
-        ),
+        )
+        + tuple(repr((zone.uuid, _filled([zone]))) for zone in zones),
     )
 
 
@@ -403,18 +413,22 @@ class FakeBoardView:
             self._check_open()
             copper = replace(self._copper, net_classes=self._backend.copper.net_classes)
             return _shown_facts(
-                copper, self._context_layers, unplotted_layers, wants_outline
+                copper,
+                self._zones,
+                self._context_layers,
+                unplotted_layers,
+                wants_outline,
             )
 
     def zones_filled(
         self,
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> bool:
-        """Say whether every zone had a fill, though KiCad copies no more of it."""
+        """Say whether every zone was filled, with none marked to be again."""
         with guarded(guard):
             self._check_source()
             self._check_open()
-            return all(zone.is_filled for zone in self._zones)
+            return _filled(self._zones)
 
     def layer_plotter(
         self,
@@ -495,9 +509,10 @@ class FakeBackend:
     ``text_variables`` are the project's, and ``aux_origin_nm`` is the
     board's drill and place file origin. ``board_layers`` are its layers.
 
-    ``zones`` holds the zones without copper. A refill gives each of them
-    copper but those ``unfillable`` names by UUID. ``gerber_jobs`` keeps each
-    job plotted from the board or a view of it. The files hold a line of text.
+    ``zones`` holds the copper zones, one with copper as an EmptyZone without
+    empty layers. A refill gives each of them copper but those ``unfillable``
+    names by UUID. ``gerber_jobs`` keeps each job plotted from the board or a
+    view of it. The files hold a line of text.
 
     ``copper`` holds the board's copper, each arc with its outline, and every
     context record. ``context_layers`` names the layers a record's thing lies
@@ -626,7 +641,11 @@ class FakeBackend:
         with guarded(guard):
             self.info()
             return _shown_facts(
-                self.copper, self.context_layers, unplotted_layers, wants_outline
+                self.copper,
+                self.zones,
+                self.context_layers,
+                unplotted_layers,
+                wants_outline,
             )
 
     def zones_filled(
@@ -636,7 +655,7 @@ class FakeBackend:
         """Say whether every zone is filled, with none marked to be again."""
         with guarded(guard):
             self.info()
-            return all(zone.is_filled and not zone.needs_refill for zone in self.zones)
+            return _filled(self.zones)
 
     def layer_plotter(
         self,
@@ -665,20 +684,24 @@ class FakeBackend:
         _write_drill(self.snapshot(), directory)
 
     def refill_zones(self) -> None:
-        """Give every zone copper but the unfillable ones, which it marks filled."""
+        """Fill every zone, though the unfillable ones get no copper."""
         with self.lock.watch():
             self.lock.check()
             self.lock.admit(self.info().board_token)
         self.zones = tuple(
-            replace(zone, is_filled=True, needs_refill=False)
+            replace(
+                zone,
+                empty_layers=zone.empty_layers if zone.uuid in self.unfillable else (),
+                is_filled=True,
+                needs_refill=False,
+            )
             for zone in self.zones
-            if zone.uuid in self.unfillable
         )
 
     def empty_zones(self) -> tuple[EmptyZone, ...]:
-        """Return the zones without copper."""
+        """Return the zones without copper on a layer."""
         self.info()
-        return self.zones
+        return tuple(zone for zone in self.zones if zone.empty_layers)
 
     def count_order_number_placeholders(self) -> int:
         """Return the number of silkscreen placeholders the test supplied."""

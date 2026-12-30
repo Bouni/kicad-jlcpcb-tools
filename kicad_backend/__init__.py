@@ -286,8 +286,8 @@ class BoardOutput(Protocol):
     ) -> bool:
         """Say whether every copper zone is filled, with none marked to be again.
 
-        KiCad does not copy the mark, so a view tells only whether its zones
-        have a fill. ``guard`` is the caller's: it is called before the board is
+        A view tells it of the copper it copied, whatever happened to the open
+        board since. ``guard`` is the caller's: it is called before the board is
         read, and after.
         """
         ...

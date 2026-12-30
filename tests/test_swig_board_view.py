@@ -211,17 +211,48 @@ class _Pad(_Item):
         self.share = share
 
 
-class _Part:
-    """A footprint with its pads and graphics."""
+class _Zone:
+    """A filled zone, which a parsed copy does not say is to be filled again."""
 
-    def __init__(self, uuid: str, x: int, *items: _Item) -> None:
+    def __init__(self, marked: bool = False, copper: bool = True) -> None:
+        self.marked, self.copper = marked, copper
+
+    def parsed(self, _board: Any) -> "_Zone":
+        return _Zone(copper=self.copper)
+
+    def IsOnCopperLayer(self) -> bool:
+        return True
+
+    def GetIsRuleArea(self) -> bool:
+        return not self.copper
+
+    def IsFilled(self) -> bool:
+        return True
+
+    def NeedRefill(self) -> bool:
+        return self.marked
+
+    def SetNeedRefill(self, value: bool) -> None:
+        self.marked = value
+
+
+class _Part:
+    """A footprint with its pads, graphics and zones."""
+
+    def __init__(
+        self, uuid: str, x: int, *items: _Item, zones: tuple[_Zone, ...] = ()
+    ) -> None:
         self.m_Uuid = SimpleNamespace(AsString=lambda: uuid)
-        self.x, self.items = x, items
+        self.x, self.items, self.zones = x, items, zones
 
     def parsed(self, board: Any) -> "_Part":
         copied = shallow_copy(self)
         copied.items = tuple(item.parsed(board) for item in self.items)
+        copied.zones = tuple(zone.parsed(board) for zone in self.zones)
         return copied
+
+    def Zones(self) -> tuple[_Zone, ...]:
+        return self.zones
 
     def GetPosition(self) -> SimpleNamespace:
         return SimpleNamespace(x=self.x, y=0)
@@ -253,6 +284,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             self.tracks: list[Any] = []
             self.drawings: list[Any] = []
             self.footprints: list[Any] = []
+            self.zones: list[Any] = []
             self.nets = {name: Net(name) for name in ("", "MAINS_L")}
 
         @staticmethod
@@ -310,6 +342,12 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def Footprints(self) -> list[Any]:
             return self.footprints
 
+        def GetFootprints(self) -> list[Any]:
+            return self.footprints
+
+        def Zones(self) -> list[Any]:
+            return self.zones
+
     source = Board()
     source.this = 0
     # KiCad saves only the nets that something is on.
@@ -328,7 +366,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             clone.properties = json.loads(document)
             clone.project = None
             clone.filename = ""
-            for name in ("tracks", "drawings", "footprints"):
+            for name in ("tracks", "drawings", "footprints", "zones"):
                 items = reversed(getattr(source, name))  # KiCad writes them sorted.
                 setattr(clone, name, [item.parsed(clone.settings) for item in items])
             clone.settings.m_SolderMaskExpansion = (
@@ -377,13 +415,17 @@ def test_a_view_leaves_the_open_board_alone_and_is_released_once(
 
 
 @pytest.mark.parametrize(
-    "failure", ["variant", "connectivity", "project", "properties"]
+    "failure", ["variant", "connectivity", "project", "properties", "marks"]
 )
 def test_a_view_that_cannot_be_made_releases_its_copy(
-    native: SimpleNamespace, failure: str
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """At once, although the failure's traceback still refers to the copy."""
     native.failure = failure
+    if failure == "marks":
+        native.source.zones = [_Zone(marked=True)]
+        fail = MagicMock(side_effect=RuntimeError("marks failed"))
+        monkeypatch.setattr(_Zone, "SetNeedRefill", fail)
     with pytest.raises(RuntimeError) as caught:
         native.backend.board_view("A")
     assert caught.value.__traceback__ is not None
@@ -391,6 +433,35 @@ def test_a_view_that_cannot_be_made_releases_its_copy(
     assert not native.clones[0]._jlcpcb_release.alive
     assert native.source.variant == "B"
     assert native.project.settings == "source"
+
+
+@pytest.mark.parametrize("in_part", [False, True], ids=["board", "part"])
+def test_a_copy_says_that_the_boards_copper_can_be_outdated(
+    native: SimpleNamespace, in_part: bool
+) -> None:
+    """KiCad gives a teardrop no UUID, so nothing tells which zone was marked."""
+    zones = [_Zone(), _Zone(marked=True), _Zone(copper=False)]
+    if in_part:
+        native.source.footprints = [_Part("f1", 1, zones=tuple(zones))]
+    else:
+        native.source.zones = zones
+
+    view = native.backend.board_view("A")
+
+    copy = view._copy()
+    copied = copy.footprints[0].zones if in_part else copy.zones
+    marks = sorted((zone.copper, zone.marked) for zone in copied)
+    assert marks == [(False, False), (True, True), (True, True)]
+    assert not view.zones_filled()
+    assert [zone.marked for zone in zones] == [False, True, False]
+
+
+def test_a_marked_keepout_marks_no_zone_of_a_copy(native: SimpleNamespace) -> None:
+    """KiCad never fills one, so its mark would stay."""
+    native.source.zones = [_Zone(), _Zone(marked=True, copper=False)]
+    view = native.backend.board_view("A")
+    assert [zone.marked for zone in view._copy().zones] == [False, False]
+    assert view.zones_filled()
 
 
 def _pads(board: Any) -> dict[int, Any]:
@@ -841,6 +912,7 @@ def _open_board() -> Any:
         Tracks=lambda: [_Item("t1"), _Via("v1", _B_MASK), _Item("t2", opening=False)],
         Drawings=lambda: [_Shape("s1"), _Text("x2")],
         Footprints=lambda: [part],
+        Zones=tuple,
     )
 
 
@@ -880,6 +952,8 @@ def _view_closing_in(
             getattr(owner, name).side_effect = lambda *_args, name=name: called(name)
 
     source = _Native(_open_board(), read)
+    # One step reads the footprints, then the zones, so only these are counted.
+    source.GetFootprints = tuple
 
     def get_board() -> _Native:
         read("GetBoard")
@@ -949,7 +1023,7 @@ _NATIVE_CALLS = _view_closing_in(0)[0]
 def test_a_board_closed_while_a_view_is_made_is_not_read_again(
     stop: int, fails: bool
 ) -> None:
-    """Nor is its project, whichever call it closes in; a copy made is released.
+    """Nor is its project, whichever step it closes in; a copy made is released.
 
     The caller hears its own guard, also when that call fails.
     """

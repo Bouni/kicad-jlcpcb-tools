@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 import pytest
 
-from kicad_backend.records import CopperFacts, VariantDefinition
+from kicad_backend.records import CopperFacts, EmptyZone, VariantDefinition
 
 from .test_impedance_controls import harness
 
@@ -82,6 +82,22 @@ def test_an_approval_is_for_what_the_captures_show(
     backend.copper = replace(backend.copper, context_records=records)
 
     assert (_read(controls, variant).context_digest != before) is shows
+
+
+@pytest.mark.parametrize("variant", [None, "", "Lite"])
+def test_an_approval_is_for_copper_that_is_up_to_date(
+    harness: SimpleNamespace, controls: Any, variant: Optional[str]
+) -> None:
+    """Else Generate would use its images again, though KiCad wants the zone filled."""
+    zone = EmptyZone("pour", "", "GND", (), (), is_filled=True, needs_refill=False)
+    harness.backend.zones = (zone,)
+    approved = _read(controls, variant)
+
+    harness.backend.zones = (replace(zone, needs_refill=True),)
+    assert _read(controls, variant) != approved
+
+    harness.backend.zones = (zone,)
+    assert _read(controls, variant) == approved
 
 
 @pytest.mark.parametrize("variant", [None, "Lite"])

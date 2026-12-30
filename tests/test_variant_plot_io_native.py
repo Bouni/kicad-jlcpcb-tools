@@ -546,6 +546,57 @@ def test_native_view_draws_a_dimension_that_names_its_own_variant(
     ] * 2
 
 
+@pytest.mark.parametrize("kind", ["zone", "teardrop", "keepout"])
+def test_native_view_tells_that_copper_can_be_outdated(
+    request: pytest.FixtureRequest, tmp_path: Path, kind: str
+) -> None:
+    """KiCad saves neither its mark on a zone nor the UUID of a teardrop."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    drawn = pcbnew.ZONE(board)
+    drawn.SetLayer(pcbnew.F_Cu)
+    drawn.Outline().NewOutline()
+    for x, y in ((50, 30), (60, 30), (60, 40), (50, 40)):
+        drawn.Outline().Append(_native_position(pcbnew, x, y))
+    drawn.SetIsRuleArea(kind == "keepout")
+    board.Add(drawn)
+    if kind == "teardrop":  # Python can only read one from a file.
+        path = tmp_path / "teardrop.kicad_pcb"
+        pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, str(path), board)
+        before, zone = path.read_text(encoding="utf-8").split("(zone", 1)
+        teardrop = "(attr (teardrop (type padvia)))"
+        zone = re.sub(r'\(uuid "[^"]+"\)', teardrop, zone, count=1)
+        path.write_text(f"{before}(zone{zone}", encoding="utf-8")
+        board = pcbnew.LoadBoard(str(path))
+    (edited,) = board.Zones()
+    assert edited.IsTeardropArea() is (kind == "teardrop")
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    backend.refill_zones()
+
+    def read(name: str) -> tuple[bool, tuple[str, ...], dict[str, str]]:
+        """Return what a view says of its zones, and what it plots of them."""
+        with closing(backend.board_view("A")) as view:
+            facts = view.copper_facts(frozenset(), lambda _arc, _lands: False)
+            plots = _plotted(pcbnew, view._copy(), tmp_path / name, "F_Cu")
+            context = tuple(sorted(facts.context_records))
+            return view.zones_filled(), context, plots
+
+    filled, context, plots = read("filled")
+    assert filled
+    edited.SetNeedRefill(True)
+    outdated = read("outdated")
+    assert outdated[2] == plots, "The mark changes no copper"
+    if kind == "keepout":  # KiCad fills none, so its mark would never go.
+        assert outdated == (True, context, plots)
+        return
+    assert not outdated[0]
+    assert outdated[1] != context, "An approval would hold, with its images"
+    backend.refill_zones()
+    assert read("refilled") == (True, context, plots)
+
+
 def test_native_rules_for_one_side_of_a_through_pad_are_refused(
     request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:

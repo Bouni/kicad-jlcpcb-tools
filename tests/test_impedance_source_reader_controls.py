@@ -397,6 +397,8 @@ class _FreeableBoard:
             "Tracks",
             "Drawings",
             "Footprints",
+            "GetFootprints",
+            "Zones",
         }
         if name in native_names and object.__getattribute__(self, "closed"):
             object.__getattribute__(self, "dead_reads").append(name)
@@ -428,7 +430,7 @@ class _FreeableBoard:
         self.while_reading()
         return []
 
-    Drawings = Footprints = Tracks
+    Drawings = Footprints = GetFootprints = Zones = Tracks
 
 
 def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:

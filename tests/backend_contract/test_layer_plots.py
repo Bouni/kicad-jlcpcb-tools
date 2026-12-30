@@ -121,20 +121,35 @@ def test_a_plotter_says_where_the_board_is(
     assert bottom > y1
 
 
+@pytest.mark.parametrize("size", [0.1, 5.0])
 def test_an_output_says_whether_its_zones_are_filled(
-    variant_board: MakeBoard, shown: Callable[[Board], Any]
+    variant_board: MakeBoard, shown: Callable[[Board], Any], size: float
 ) -> None:
     """One too small to hold copper counts as filled once KiCad has tried."""
     made = variant_board(_PARTS, _VARIANTS)
     assert shown(made).zones_filled(), "There are none to fill"
-    made.add_zone(ZoneSpec("Sliver", (20, 10), 0.1))
+    made.add_zone(ZoneSpec("Zone", (20, 10), size))
     assert not shown(made).zones_filled()
     made.backend.refill_zones()
     assert shown(made).zones_filled()
     made.mark_zones()
-    output = shown(made)
-    is_view = output is not made.backend
-    assert output.zones_filled() is is_view, "KiCad copies no mark into a view"
+    assert not shown(made).zones_filled(), "An edit can have outdated its copper"
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_a_view_goes_on_saying_whether_the_copper_it_copied_was_up_to_date(
+    variant_board: MakeBoard, marked: bool
+) -> None:
+    """Neither a later edit nor a later refill changes that copper."""
+    made = variant_board(_PARTS, _VARIANTS)
+    made.add_zone(ZoneSpec("Sliver", (20, 10), 0.1))
+    made.backend.refill_zones()
+    if marked:
+        made.mark_zones()
+    with closing(made.backend.board_view("Lite")) as view:
+        (made.backend.refill_zones if marked else made.mark_zones)()
+        assert view.zones_filled() is not marked
+        assert made.backend.zones_filled() is marked
 
 
 def test_a_layer_kicad_does_not_know_is_refused(

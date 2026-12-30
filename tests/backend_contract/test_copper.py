@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from .support import Board, Part, TrackSpec, Variants, ViaSpec, point_nm
+from .support import Board, Part, TrackSpec, Variants, ViaSpec, ZoneSpec, point_nm
 
 MakeBoard = Callable[..., Board]
 
@@ -266,6 +266,26 @@ def test_a_guard_can_stop_the_read_that_an_outline_was_asked_in(
 
     with pytest.raises(_NoLongerMine):
         output.copper_facts(_NO_LAYERS, lose_the_board, guard)
+
+
+@pytest.mark.parametrize("size", [0.1, 5.0])
+def test_the_context_says_whether_the_copper_is_up_to_date(
+    variant_board: MakeBoard, shown: Callable[[Board], Any], size: float
+) -> None:
+    """What was approved of it holds again once it is filled as it was."""
+
+    def context() -> tuple[str, ...]:
+        facts = shown(made).copper_facts(_NO_LAYERS, _no_outline)
+        return tuple(sorted(facts.context_records))
+
+    made = _routed(variant_board, _VARIANTS)
+    made.add_zone(ZoneSpec("Zone", (20, 10), size))
+    made.backend.refill_zones()
+    before = context()
+    made.mark_zones()
+    assert context() != before
+    made.backend.refill_zones()
+    assert context() == before
 
 
 def test_a_view_says_when_the_boards_copper_changed(

@@ -20,7 +20,7 @@ from .fab import export_drill, export_gerbers
 from .layer_plots import SwigLayerPlotter
 from .net_classes import read_net_classes
 from .read import board_identity, read_layers
-from .zones import zones_filled
+from .zones import mark_refill, refill_marked, zones_filled
 
 _PLOTTED_ITEMS = ("GetFootprints", "GetTracks", "GetDrawings", "Zones")
 # What KiCad adds around an item's copper in x and y, by mask or paste layer.
@@ -510,11 +510,16 @@ class SwigBoardView:
                 margins = _board_margins(source, pcbnew, check)
                 check()
                 drawn = _drawn_dimensions(source, content, pcbnew)
+                outdated = refill_marked(source)
                 clone = _copy_board(source, content, pcbnew, variant, check)
                 self._source(check)
                 self._shown_variables = _text_variables(clone)
                 _give_margins(clone, margins, pcbnew)
                 _draw_dimensions(clone, drawn, pcbnew)
+                # KiCad saves no such mark, and no UUID of a teardrop to tell which
+                # zone had one. Any of them makes the copper unfit for a review.
+                if outdated:
+                    mark_refill(clone)
         except BaseException:
             if clone is not None:
                 release(clone)
@@ -571,7 +576,7 @@ class SwigBoardView:
         self,
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> bool:
-        """Read whether the copy's zones have a fill, which is all a copy can tell."""
+        """Read whether the copper the view shows was up to date when it was copied."""
         with guarded(guard) as check:
             self._source(check)
             return zones_filled(self._copy())
