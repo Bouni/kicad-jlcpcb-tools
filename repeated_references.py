@@ -16,6 +16,7 @@ _COMPARED = {
     "footprint": ("footprint_lib_id",),
     "solder joints": ("pad_count", "has_tht"),
     "LCSC number": ("lcsc",),
+    "MPN": ("mpn",),
     "assembly settings": ("exclude_from_bom", "exclude_from_pos", "is_dnp"),
 }
 
@@ -27,13 +28,28 @@ _SHORT_PLACES = 4
 
 
 def _facts(part: dict[str, Any], name: str) -> tuple[Any, ...]:
-    """Return a row's facts that the refusal calls ``name``."""
+    """Return a row's facts that the refusal calls ``name``.
+
+    An LCSC number says which part a footprint is, so its MPN counts only
+    without one, and is () otherwise.
+    """
+    if name == "MPN" and part["lcsc"]:
+        return ()
     return tuple(part[key] for key in _COMPARED[name])
 
 
 def is_left_out(part: dict[str, Any]) -> bool:
     """Return whether a part's own flags keep it out of both the BOM and the CPL."""
     return part["is_dnp"] or (part["exclude_from_bom"] and part["exclude_from_pos"])
+
+
+def _number_text(part: dict[str, Any]) -> str:
+    """Return the number that says which part it is, as its line gives it."""
+    if part["lcsc"]:
+        return part["lcsc"]
+    if part["mpn"]:
+        return f"no LCSC number, MPN {part['mpn']}"
+    return "no LCSC number or MPN"
 
 
 def _joints_text(part: dict[str, Any]) -> str:
@@ -156,13 +172,15 @@ class ReferencesDiffer(ValueError):
 def _conflict(reference: str, copies: Sequence[dict[str, Any]]) -> ReferenceConflict:
     """Describe the footprints that share a reference and don't match."""
     differences = tuple(
-        name for name in _COMPARED if len({_facts(part, name) for part in copies}) > 1
+        name
+        for name in _COMPARED
+        if len({_facts(part, name) for part in copies} - {()}) > 1
     )
     columns: tuple[Callable[[dict[str, Any]], str], ...] = (
         lambda part: part["value"] or "no value",
         lambda part: part["footprint_lib_id"],
         *((_joints_text,) if "solder joints" in differences else ()),
-        lambda part: part["lcsc"] or "no LCSC number",
+        _number_text,
         _outputs_text,
     )
     kinds: dict[str, list[str]] = {}

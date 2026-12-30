@@ -23,6 +23,7 @@ from ..board_parts import (
     is_artwork,
     joint_facts,
     library_item_name,
+    manufacturer_number,
     unread_number,
     value_text,
 )
@@ -100,6 +101,7 @@ class ComponentVariantState:
     has_tht: bool
     is_artwork: bool  # a drawing, with nothing to order or place in this variant
     unread_number: str  # part number text that names no part
+    mpn: str
     source_revision: str
     footprint_field: str
 
@@ -118,6 +120,7 @@ class ComponentVariantState:
             "has_tht": self.has_tht,
             "is_artwork": self.is_artwork,
             "unread_number": self.unread_number,
+            "mpn": self.mpn,
             "side": "bottom" if self.side == "BOT" else "top",
             "position_nm": (
                 round(self.x_mm * 1_000_000),
@@ -280,6 +283,7 @@ def _state(
         *placement,
         is_artwork(component, state, assignment),
         unread_number(state, assignment),
+        manufacturer_number(state),
         _digest((component.variant_revision(name), placement)),
         overrides.get("Footprint", fields.get("Footprint", component.footprint_lib_id)),
     )

@@ -71,7 +71,8 @@ def test_the_refusal_lists_every_footprint_and_what_differs(
         "R1 is on 3 footprints, which differ in value and LCSC number:",
         "  - 10k, Lib:R_0603, C100, in the BOM and CPL: "
         "top (10.00, 20.00), top (30.12, 20.00)",
-        "  - 22k, Lib:R_0603, no LCSC number, in the BOM and CPL: bottom (50.00, 80.90)",
+        "  - 22k, Lib:R_0603, no LCSC number or MPN, in the BOM and CPL: "
+        "bottom (50.00, 80.90)",
         "",
         "Positions are in mm from the page origin. Give each footprint its own "
         "reference, or make the copies match. Footprints that aren't assembled can "
@@ -123,6 +124,65 @@ def test_each_difference_is_named_and_shown(
     lines = _lines(refused.value)
     assert f"R1 is on 2 footprints, which differ in {differs}:" in lines
     assert f"  - {listed}: top (0.00, 0.00)" in lines
+
+
+@pytest.mark.parametrize(
+    ("pads", "fields", "listed"),
+    [
+        (0, {"MPN": "HS-B"}, "no LCSC number, MPN HS-B"),
+        (2, {"MPN": "HS-B"}, "no LCSC number, MPN HS-B"),
+        (0, {"MPN": "HS-A", "MFR.Part": "HS-B"}, "no LCSC number, MPN HS-A, HS-B"),
+        (2, {"PART NUMBER": "HS-A"}, "no LCSC number or MPN"),
+    ],
+    ids=["heatsink", "padded", "two-mpns", "no-mpn"],
+)
+def test_an_mpn_tells_parts_without_an_lcsc_number_apart(
+    plugin: SimpleNamespace, pads: int, fields: dict[str, str], listed: str
+) -> None:
+    """Nothing else says which part to buy, so a BOM line can't stand for both."""
+    drawn = {"reference": "HS1", "pads": [plugin.pad() for _ in range(pads)]}
+    with pytest.raises(plugin.error) as refused:
+        plugin.check({**drawn, "fields": {"MPN": "HS-A"}}, {**drawn, "fields": fields})
+
+    lines = _lines(refused.value)
+    assert "HS1 is on 2 footprints, which differ in MPN:" in lines
+    assert (
+        "  - 10k, Lib:R_0603, no LCSC number, MPN HS-A, in the BOM and CPL: "
+        "top (0.00, 0.00)" in lines
+    )
+    assert f"  - 10k, Lib:R_0603, {listed}, in the BOM and CPL: top (0.00, 0.00)" in (
+        lines
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"MPN": "HS-A"}, {"MPN": "HS-A"}),
+        ({"MPN": "HS-A"}, {"Manufacturer Part": " HS-A "}),
+        ({"LCSC": "C100", "MPN": "HS-A"}, {"LCSC": "C100", "MPN": "HS-B"}),
+        ({"LCSC": "C100", "MPN": "HS-A"}, {"LCSC": "C100"}),
+    ],
+    ids=["same", "another-field-name", "one-lcsc-number", "one-without-an-mpn"],
+)
+def test_copies_of_one_part_match_whatever_names_it(
+    plugin: SimpleNamespace, first: dict[str, str], second: dict[str, str]
+) -> None:
+    """Without an LCSC number the MPN names the part; with one it adds nothing."""
+    plugin.check(
+        *({"reference": "HS1", "pads": (), "fields": each} for each in (first, second))
+    )
+
+
+def test_an_mpn_is_not_called_different_when_only_the_lcsc_number_is(
+    plugin: SimpleNamespace,
+) -> None:
+    """The user has one thing to fix, so the refusal names one."""
+    with pytest.raises(plugin.error, match="which differ in LCSC number:"):
+        plugin.check(
+            {"reference": "HS1", "fields": {"LCSC": "C100", "MPN": "HS-A"}},
+            {"reference": "HS1", "fields": {"MPN": "HS-A"}},
+        )
 
 
 @pytest.mark.parametrize(

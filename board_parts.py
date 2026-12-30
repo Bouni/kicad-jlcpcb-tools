@@ -47,6 +47,17 @@ ASSEMBLY_FACTS = (
 )
 
 
+def manufacturer_number(state: ComponentState) -> str:
+    """Return a footprint's MPN in one variant, or "" for none.
+
+    Several fields can hold one. Numbers that differ are all given.
+    """
+    texts = {
+        field.text.strip() for name, field in state.fields.items() if is_mpn_field(name)
+    }
+    return ", ".join(sorted(texts - {""}))
+
+
 def is_artwork(
     component: ComponentRecord, state: ComponentState, assignment: ResolvedAssignment
 ) -> bool:
@@ -59,10 +70,7 @@ def is_artwork(
     return (
         not component.pads
         and assignment.status not in ("valid", "conflict")
-        and not any(
-            is_mpn_field(name) and field.text.strip()
-            for name, field in state.fields.items()
-        )
+        and not manufacturer_number(state)
     )
 
 
@@ -241,6 +249,7 @@ def part_facts(component: ComponentRecord) -> dict[str, Any]:
         "has_tht": has_tht,
         "is_artwork": is_artwork(component, state, assignment),
         "unread_number": unread_number(state, assignment),
+        "mpn": manufacturer_number(state),
         "side": component.side,
         "position_nm": component.position_nm,
         "assembly_flags": json.dumps(flags, sort_keys=True),

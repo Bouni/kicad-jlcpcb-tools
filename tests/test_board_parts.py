@@ -55,6 +55,7 @@ def test_part_facts_read_the_default_state(parts: SimpleNamespace) -> None:
         "has_tht": True,
         "is_artwork": False,
         "unread_number": "",
+        "mpn": "",
         "side": "bottom",
         "position_nm": (1_000_000, -2_000_000),
         "assembly_flags": json.dumps(

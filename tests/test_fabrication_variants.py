@@ -486,6 +486,27 @@ def test_a_variants_artwork_left_out_is_logged(
     )
 
 
+def test_a_variants_heatsinks_sharing_a_reference_need_the_same_mpn(
+    runtime: SimpleNamespace,
+) -> None:
+    """The other variants' MPNs don't matter to the one being written."""
+    unnumbered = {"lcsc": "", "pad_count": 0}
+    same = _copies(runtime, "HS1", *[{**unnumbered, "mpn": "HS-A"}] * 2)
+    differ = _copies(
+        runtime, "HS1", *({**unnumbered, "mpn": mpn} for mpn in ("HS-A", "HS-B"))
+    )
+
+    with pytest.raises(ValueError, match="which differ in MPN"):
+        begin(runtime, *differ, default_parts=same)
+    assert runtime.exporter.output_snapshot is None
+
+    begin(runtime, *same, default_parts=differ)
+    output = runtime.exporter.output_snapshot
+    assert [group.references for group in output.bom_groups] == [("HS1",)]
+    assert [row[0] for row in output.cpl_rows] == ["HS1", "HS1"]
+    runtime.exporter.abort_generation()
+
+
 def test_a_variants_mismatched_copies_are_listed_before_staging(
     runtime: SimpleNamespace,
 ) -> None:

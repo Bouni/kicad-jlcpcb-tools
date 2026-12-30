@@ -884,6 +884,20 @@ def test_a_variants_part_number_text_that_names_no_part_is_kept(native: Any) -> 
     } == {"": "TBD", "A": "C1, C2", "B": "TBD"}
 
 
+def test_each_variant_has_its_own_mpn(native: Any) -> None:
+    """Copies are compared by the MPN of the variant that Generate writes."""
+    board, adapter = native
+    (footprint,) = board.parts
+    footprint.fields = {"Reference": "HS1", "Value": "Heatsink", "MPN": "HS-A"}
+    footprint.AddVariant("A").SetFieldValue("MPN", "HS-B")
+
+    shown = adapter.snapshot()
+
+    assert {
+        name: shown.get("component-1", name).row()["mpn"] for name in ("", "A", "B")
+    } == {"": "HS-A", "A": "HS-B", "B": "HS-A"}
+
+
 def test_a_variant_that_gives_an_mpn_makes_a_drawing_a_part(native: Any) -> None:
     """Variant A fits a heatsink that the others leave unnamed."""
     board, adapter = native

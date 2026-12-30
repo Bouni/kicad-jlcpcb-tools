@@ -431,6 +431,32 @@ def test_artwork_given_a_pad_after_capture_stops_the_files(
     exporter.end_ordinary_generation()
 
 
+def _fit_heatsinks(runtime: SimpleNamespace, *fields: dict[str, str]) -> None:
+    """Make the board's footprints padless HS1s, 10 mm apart, with these fields."""
+    for index, (footprint, own) in enumerate(zip(runtime.footprints, fields), 1):
+        footprint.reference, footprint.value = "HS1", "Heatsink"
+        footprint.pads, footprint.fields = [], own
+        footprint.position_nm = mm(10 * index, 20)
+
+
+def test_heatsinks_sharing_a_reference_need_the_same_mpn(
+    runtime: SimpleNamespace,
+) -> None:
+    """The MPN is all that says which part each one is."""
+    exporter = runtime.exporter
+    _fit_heatsinks(runtime, {"MPN": "HS-A"}, {"MPN": "HS-B"})
+    with pytest.raises(ValueError, match="which differ in MPN"):
+        exporter.begin_ordinary_generation(runtime.corrections)
+    assert exporter.output_snapshot is None
+
+    _fit_heatsinks(runtime, {"MPN": "HS-A"}, {"MPN": "HS-A"})
+    output = exporter.begin_ordinary_generation(runtime.corrections)
+
+    assert [group.references for group in output.bom_groups] == [("HS1",)]
+    assert [row[0] for row in output.cpl_rows] == ["HS1", "HS1"]
+    exporter.end_ordinary_generation()
+
+
 def test_panel_copies_each_get_a_placement(runtime: SimpleNamespace) -> None:
     """A panel repeats R1 on every board; each agreeing copy is placed where it is."""
     second = runtime.footprints[1]
