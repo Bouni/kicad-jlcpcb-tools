@@ -54,8 +54,15 @@ def component_placement(component: ComponentRecord) -> tuple[Any, ...]:
 
 
 def placement_facts(board: BoardSnapshot) -> tuple[Any, ...]:
-    """Return what every placement is worked out from, to tell two reads apart."""
-    return board.aux_origin_nm, sorted(map(component_placement, board.components))
+    """Return what every placement is worked out from, to tell two reads apart.
+
+    Each comes with its footprint's key, because copies that share a reference
+    can have corrections of their own.
+    """
+    return board.aux_origin_nm, sorted(
+        (component.key, component_placement(component))
+        for component in board.components
+    )
 
 
 def _coordinate(value: float) -> int:

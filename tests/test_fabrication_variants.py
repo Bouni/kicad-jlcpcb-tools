@@ -507,6 +507,34 @@ def test_a_variants_heatsinks_sharing_a_reference_need_the_same_mpn(
     runtime.exporter.abort_generation()
 
 
+def test_copies_trading_pad_centres_stop_a_variant_before_publication(
+    runtime: SimpleNamespace,
+) -> None:
+    """Copies alike in the variant can still have different Default corrections."""
+    exporter = runtime.exporter
+    copies = _copies(runtime, "U1", {"value": "Common"}, {"value": "Common"})
+    default = (replace(copies[0], value="Turned"), replace(copies[1], value="Plain"))
+    fake = runtime.parent.fake
+    turned, plain = runtime.board.footprints
+    pads = [[fake.pad(position_nm=mm(x, 0))] for x in (2, 4)]
+    turned.pads, plain.pads = pads
+    corrections = (runtime.modules.data.Correction("^Turned$", 90, (0, 0)),)
+    published = [Path(path) for path in exporter.get_artifact_paths().values()]
+
+    begin(runtime, *copies, default_parts=default, corrections=corrections)
+    assert sorted((row[3], row[5]) for row in exporter.output_snapshot.cpl_rows) == [
+        ("1.000000", 90),
+        ("3.000000", 0),
+    ]
+    stage_artifacts(exporter)
+    turned.pads, plain.pads = reversed(pads)
+
+    with pytest.raises(RuntimeError, match="placement.*changed"):
+        exporter.publish_generation()
+    exporter.abort_generation()
+    assert not any(path.exists() for path in published)
+
+
 def test_a_variants_mismatched_copies_are_listed_before_staging(
     runtime: SimpleNamespace,
 ) -> None:

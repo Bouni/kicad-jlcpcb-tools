@@ -164,7 +164,8 @@ def test_applied_corrections_are_logged(
     [
         ({}, (1, 2), True),
         ({"value": "Other", "fields": {"LCSC": "C1"}, "dnp": True}, (1, 2), True),
-        ({"uuid": "another", "footprint": "Other:SOT-23"}, (1, 2), True),
+        ({"footprint": "Other:SOT-23"}, (1, 2), True),
+        ({"uuid": "another"}, (1, 2), False),
         ({}, (1, 3), False),
         ({"reference": "U2"}, (1, 2), False),
         ({"footprint": "Lib:SOT-23-5"}, (1, 2), False),
@@ -213,3 +214,19 @@ def test_placement_facts_ignore_the_boards_order_and_see_a_moved_pad(
     assert facts(first, copy) == facts(copy, first)
     moved = api.fake.component("U1", uuid="a", pads=[api.fake.pad(position_nm=(9, 0))])
     assert facts(first, copy) != facts(moved, copy)
+
+
+def test_placement_facts_tell_copies_that_traded_places(api: SimpleNamespace) -> None:
+    """Each copy can have a correction of its own, which must not end up on the other."""
+
+    def facts(*places: int) -> tuple[Any, ...]:
+        copies = [
+            api.fake.component(
+                "U1", uuid=uuid, pads=[api.fake.pad(position_nm=(place, 0))]
+            )
+            for uuid, place in zip("ab", places)
+        ]
+        return api.placements.placement_facts(api.fake.FakeBackend(copies).snapshot())
+
+    assert facts(2 * MM, 4 * MM) == facts(2 * MM, 4 * MM)
+    assert facts(2 * MM, 4 * MM) != facts(4 * MM, 2 * MM)
