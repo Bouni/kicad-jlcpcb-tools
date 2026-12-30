@@ -96,6 +96,21 @@ class Catalog:
                 changed += 1
         return changed
 
+    def forget_part_preferences(
+        self, preferences: Sequence[tuple[str, str, str]]
+    ) -> int:
+        """Forget the parts whose preference names them; count the keys."""
+        if self.save_failure is not None:
+            raise self.save_failure
+        named = [
+            (footprint, value)
+            for footprint, value, lcsc in dict.fromkeys(preferences)
+            if self.preferences.get((footprint, value)) == lcsc
+        ]
+        for key in named:
+            del self.preferences[key]
+        return len(named)
+
 
 @pytest.fixture
 def app(tmp_path: Path) -> Iterator[SimpleNamespace]:

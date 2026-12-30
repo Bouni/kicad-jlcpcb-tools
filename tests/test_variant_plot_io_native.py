@@ -154,18 +154,18 @@ def _join_on_an_inner_layer(pcbnew: ModuleType, board: Any) -> None:
     board.BuildConnectivity()
 
 
-def _plotted_lands(
-    pcbnew: ModuleType, board: Any, directory: Path
-) -> dict[str, list[tuple[float, float]]]:
-    """Plot each copper layer and return where it flashes a land, in millimetres."""
+def _plotted(
+    pcbnew: ModuleType, board: Any, directory: Path, *layers: str
+) -> dict[str, str]:
+    """Plot layers as Gerber files and return their text without its dates."""
     directory.mkdir()
     controller = pcbnew.PLOT_CONTROLLER(board)
     options = controller.GetPlotOptions()
     options.SetOutputDirectory(str(directory))
     options.SetPlotFrameRef(False)
-    lands = {}
+    plots = {}
     try:
-        for name in ("F_Cu", "In1_Cu", "In2_Cu", "B_Cu"):
+        for name in layers:
             controller.SetLayer(getattr(pcbnew, name))
             assert controller.OpenPlotfile(name, pcbnew.PLOT_FORMAT_GERBER)
             assert controller.PlotLayer()
@@ -173,14 +173,25 @@ def _plotted_lands(
             controller.ClosePlot()
             gerber = path.read_text(encoding="utf-8")
             assert "%FSLAX46Y46*%" in gerber
-            # Gerber's Y axis points up; the board's points down.
-            lands[name] = sorted(
-                (int(x) / 1e6, -int(y) / 1e6)
-                for x, y in re.findall(r"^X(-?\d+)Y(-?\d+)D03\*$", gerber, re.M)
-            )
+            plots[name] = re.sub(r"(?m)^.*(CreationDate|date \d).*\n", "", gerber)
     finally:
         controller.ClosePlot()
-    return lands
+    return plots
+
+
+def _plotted_lands(
+    pcbnew: ModuleType, board: Any, directory: Path
+) -> dict[str, list[tuple[float, float]]]:
+    """Plot each copper layer and return where it flashes a land, in millimetres."""
+    plots = _plotted(pcbnew, board, directory, "F_Cu", "In1_Cu", "In2_Cu", "B_Cu")
+    # Gerber's Y axis points up; the board's points down.
+    return {
+        name: sorted(
+            (int(x) / 1e6, -int(y) / 1e6)
+            for x, y in re.findall(r"^X(-?\d+)Y(-?\d+)D03\*$", gerber, re.M)
+        )
+        for name, gerber in plots.items()
+    }
 
 
 def test_native_variant_plot_keeps_lands_that_only_a_track_joins(
@@ -201,6 +212,235 @@ def test_native_variant_plot_keeps_lands_that_only_a_track_joins(
         assert _plotted_lands(pcbnew, view.board, tmp_path / "variant") == opened
     finally:
         view.close()
+
+
+_MASK_AND_PASTE = ("F_Mask", "B_Mask", "F_Paste", "B_Paste")
+
+_RULES = """(version 1)
+(rule everywhere (constraint solder_mask_expansion (opt 0.1mm)))
+(rule by_net_class
+  (constraint solder_mask_expansion (opt 0.3mm))
+  (condition "A.NetClass == 'HV'"))
+(rule by_component_class
+  (constraint solder_paste_abs_margin (opt -0.1mm))
+  (condition "A.hasComponentClass('CAPS')"))
+(rule by_size
+  (constraint solder_paste_rel_margin (opt -0.0001mm))
+  (condition "A.hasComponentClass('CAPS')"))
+"""
+
+
+def _add_part(
+    pcbnew: ModuleType, board: Any, reference: str, x: float, net: Any, layers: Any
+) -> None:
+    """Add a part with one oblong pad on ``net`` and a bare copper line."""
+    footprint = pcbnew.FOOTPRINT(board)
+    footprint.SetReference(reference)
+    footprint.SetPosition(_native_position(pcbnew, x, 50))
+    pad = pcbnew.PAD(footprint)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    pad.SetShape(pcbnew.PAD_SHAPE_RECT)
+    pad.SetSize(_native_position(pcbnew, 1, 0.6))
+    pad.SetPosition(_native_position(pcbnew, x, 50))
+    if layers.Contains(pcbnew.B_Cu):
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+        pad.SetDrillSize(_native_position(pcbnew, 0.3, 0.3))
+    pad.SetLayerSet(layers)
+    pad.SetNet(net)
+    footprint.Add(pad)
+    footprint.Add(_bare_line(pcbnew, footprint, x))
+    board.Add(footprint)
+
+
+def _pad_of(board: Any, reference: str) -> Any:
+    """Return a part's only pad."""
+    return next(iter(board.FindFootprintByReference(reference).Pads()))
+
+
+def _make_custom(pcbnew: ModuleType, pad: Any) -> None:
+    """Make a pad a square with an anchor much smaller than it."""
+    pad.SetShape(pcbnew.PAD_SHAPE_CUSTOM)
+    pad.SetAnchorPadShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECT)
+    pad.SetSize(_native_position(pcbnew, 0.1, 0.2))
+    corners = ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))
+    square = pcbnew.VECTOR_VECTOR2I([_native_position(pcbnew, *at) for at in corners])
+    pad.AddPrimitivePoly(pcbnew.F_Cu, square, 0, True)
+
+
+def _bare_line(pcbnew: ModuleType, parent: Any, x: float) -> Any:
+    """Draw a copper line with a solder mask opening."""
+    line = pcbnew.PCB_SHAPE(parent, pcbnew.SHAPE_T_SEGMENT)
+    line.SetStart(_native_position(pcbnew, x, 52))
+    line.SetEnd(_native_position(pcbnew, x + 1, 52))
+    line.SetWidth(pcbnew.FromMM(0.2))
+    line.SetLayer(pcbnew.F_Cu)
+    line.SetHasSolderMask(True)
+    return line
+
+
+def _open_with_rules(
+    pcbnew: ModuleType, board: Any, directory: Path, rules: str = _RULES
+) -> Any:
+    """Save the board to a project of its own with rules and classes, and open it.
+
+    KiCad reads a project's file once, so this one must hold its classes first.
+    """
+    directory.mkdir()
+    path = directory / "ruled.kicad_pcb"
+    pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, str(path), board)
+    capacitors = {
+        "component_class": "CAPS",
+        "conditions_operator": "ALL",
+        "conditions": {"REFERENCE": {"primary": "C*"}},
+    }
+    project = {
+        "meta": {"version": 3},
+        "net_settings": {
+            "meta": {"version": 5},
+            "classes": [
+                {"name": "Default", "priority": 2147483647},
+                {"name": "HV", "priority": 0},
+            ],
+            "netclass_patterns": [{"netclass": "HV", "pattern": "MAINS*"}],
+        },
+        "component_class_settings": {
+            "meta": {"version": 0},
+            "assignments": [capacitors],
+        },
+    }
+    path.with_suffix(".kicad_pro").write_text(json.dumps(project), encoding="utf-8")
+    path.with_suffix(".kicad_dru").write_text(rules, encoding="utf-8")
+    opened = pcbnew.LoadBoard(str(path))
+    assert opened is not None
+    return opened
+
+
+def test_native_variant_plot_follows_the_projects_mask_and_paste_rules(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """Net and component classes included, which the rules' conditions may name."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew = runtime.pcbnew
+    mains = pcbnew.NETINFO_ITEM(runtime.board, "MAINS_L")
+    signal = pcbnew.NETINFO_ITEM(runtime.board, "SIG")
+    runtime.board.Add(mains)
+    runtime.board.Add(signal)
+    _add_part(pcbnew, runtime.board, "J5", 50, mains, pcbnew.PAD.PTHMask())
+    _add_part(pcbnew, runtime.board, "C5", 60, signal, pcbnew.PAD.SMDMask())
+    _add_part(pcbnew, runtime.board, "C6", 80, signal, pcbnew.PAD.SMDMask())
+    _make_custom(pcbnew, _pad_of(runtime.board, "C6"))
+    runtime.board.Add(_bare_line(pcbnew, runtime.board, 70))
+    track = pcbnew.PCB_TRACK(runtime.board)
+    track.SetStart(_native_position(pcbnew, 50, 55))
+    track.SetEnd(_native_position(pcbnew, 60, 55))
+    track.SetLayer(pcbnew.B_Cu)
+    track.SetWidth(pcbnew.FromMM(0.2))
+    track.SetNet(mains)
+    track.SetHasSolderMask(True)
+    runtime.board.Add(track)
+    # Since KiCad 10.0.9 the rules set the mask openings of vias as well.
+    via = pcbnew.PCB_VIA(runtime.board)
+    via.SetPosition(_native_position(pcbnew, 60, 55))
+    via.SetWidth(pcbnew.FromMM(0.6))
+    via.SetDrill(pcbnew.FromMM(0.3))
+    via.SetFrontTentingMode(pcbnew.TENTING_MODE_NOT_TENTED)
+    via.SetBackTentingMode(pcbnew.TENTING_MODE_NOT_TENTED)
+    via.SetNet(signal)
+    runtime.board.Add(via)
+    board = _open_with_rules(pcbnew, runtime.board, tmp_path / "ruled")
+    pads = {reference: _pad_of(board, reference) for reference in ("J5", "C5", "C6")}
+    assert {
+        reference: (
+            pad.GetSolderMaskExpansion(pcbnew.F_Mask),
+            tuple(pad.GetSolderPasteMargin(pcbnew.F_Paste)),
+        )
+        for reference, pad in pads.items()
+    } == {
+        "J5": (300000, (0, 0)),
+        "C5": (100000, (-200000, -160000)),
+        # More than half its anchor, which is KiCad's limit for any other shape.
+        "C6": (100000, (-110000, -120000)),
+    }
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    # KiCad plots the mask another way if its webs have a minimum width.
+    for web in (0, pcbnew.FromMM(0.1)):
+        board.GetDesignSettings().m_SolderMaskMinWidth = web
+        opened = _plotted(pcbnew, board, tmp_path / f"open{web}", *_MASK_AND_PASTE)
+        for variant in ("", "A"):
+            directory = tmp_path / f"variant{variant}{web}"
+            view = backend.board_view(variant)
+            try:
+                plots = _plotted(pcbnew, view.board, directory, *_MASK_AND_PASTE)
+            finally:
+                view.close()
+            assert plots == opened
+        after = _plotted(pcbnew, board, tmp_path / f"after{web}", *_MASK_AND_PASTE)
+        assert after == opened
+
+
+def test_native_rules_for_one_side_of_a_through_pad_are_refused(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """A pad of the copy can be given one margin, so a plot would be wrong."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew = runtime.pcbnew
+    net = pcbnew.NETINFO_ITEM(runtime.board, "SIG")
+    runtime.board.Add(net)
+    _add_part(pcbnew, runtime.board, "J5", 50, net, pcbnew.PAD.PTHMask())
+    rules = (
+        '(version 1)\n(rule front (layer "F.Mask")'
+        " (constraint solder_mask_expansion (opt 0.1mm)))\n"
+    )
+    board = _open_with_rules(pcbnew, runtime.board, tmp_path / "ruled", rules)
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    with pytest.raises(RuntimeError, match="front and the back of pad 1 of J5"):
+        backend.board_view("A")
+
+
+def test_native_copy_of_a_very_large_board(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """KiCad writes the copy's text as one line and aborts reading one so long."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew = runtime.pcbnew
+    # Text that looks like the places a line may be broken, and an escaped quote.
+    text = '\\")(" µ)(' * 10_000
+    quoted = json.dumps(text, ensure_ascii=False)
+    texts = "\n".join(
+        f'(gr_text {quoted} (at {x} 10) (layer "F.SilkS"))' for x in range(170)
+    )
+    source = tmp_path / "large.kicad_pcb"
+    source.write_text(
+        f"(kicad_pcb (version {pcbnew.SEXPR_BOARD_FILE_VERSION}) "
+        f'(generator "pcbnew")\n{texts}\n)',
+        encoding="utf-8",
+    )
+    board = pcbnew.LoadBoard(str(source))
+    swig = type(runtime.session.board_session.backend)
+    content = _view_module(runtime.session.board_session.backend)._board_content(
+        board, pcbnew
+    )
+    assert max(map(len, content.split("\n"))) > 16_000_000
+    view = swig(Editor(pcbnew, board)).board_view("")
+    try:
+        copied = [str(item.GetText()) for item in view.board.Drawings()]
+    finally:
+        view.close()
+    assert copied == [text] * 170
+
+    # A line cannot be broken within an item, so one this long cannot be copied.
+    longest = pcbnew.PCB_TEXT(board)
+    longest.SetText("x" * 16_000_000)
+    board.Add(longest)
+    with pytest.raises(RuntimeError, match="too long"):
+        swig(Editor(pcbnew, board)).board_view("")
 
 
 @pytest.mark.parametrize("start", ["cold", "warm", "reopened"])

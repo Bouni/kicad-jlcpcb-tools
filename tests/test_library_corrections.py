@@ -2338,7 +2338,9 @@ def test_snapshot_reads_rows_and_migration_markers_in_same_transaction(
             fresh_library(library).migrate_corrections_from_rotation()
         return read_metadata(connection)
 
-    monkeypatch.setattr(library, "_correction_metadata", migrate_between_reads)
+    monkeypatch.setattr(
+        type(library), "_correction_metadata", staticmethod(migrate_between_reads)
+    )
     snapshot = library.read_correction_data()
     assert migrated
     assert [row.pattern for row in snapshot.rows] == ["existing"]

@@ -10,6 +10,7 @@ import pytest
 from impedance import source_evidence as source
 from impedance.net_metadata import NetClassContext, PairingContext
 from impedance.pcbnew_adapter import BoardSnapshotError, snapshot_board
+from tests.test_impedance_text_context import NativeText
 
 
 def _fixture(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, dict[str, Any]]:
@@ -99,6 +100,37 @@ def test_effective_copper_changes_are_not_hidden_by_identical_serialized_records
     }[change]
     assert snapshot_board(board, module) != snapshot_before
     assert source.acquire_source_evidence(board, module) != before
+
+
+def test_text_shown_on_a_boards_copper_is_a_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A changed variable shows on the copper though the text's own record stays."""
+    board, module, _state = _fixture(monkeypatch)
+    text = NativeText("copper-text", "${VERSION}")
+    text.style = ("F.Cu", 0, 1000)
+    board.GetDrawings = lambda: (text,)
+    module.LayerName = {0: "F.Cu", 31: "B.Cu"}.get
+    before = source.acquire_source_evidence(board, module)
+    text.context["VERSION"] = "revision C"
+    assert source.acquire_source_evidence(board, module) != before
+
+
+def test_unreadable_text_is_reported_as_impedances_own_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backend's error reaches impedance's callers as the one they know."""
+    board, module, _state = _fixture(monkeypatch)
+    text = NativeText("silk-text", "${VERSION}")
+
+    def unavailable(allow_extra: bool) -> str:
+        """Fail as KiCad's text resolver can."""
+        raise RuntimeError("project text unavailable")
+
+    monkeypatch.setattr(text, "GetShownText", unavailable)
+    board.GetDrawings = lambda: (text,)
+    with pytest.raises(BoardSnapshotError, match="project text unavailable"):
+        source.acquire_source_evidence(board, module)
 
 
 def test_missing_serialization_capability_falls_back_without_native_reads() -> None:

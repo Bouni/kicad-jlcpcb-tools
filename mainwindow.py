@@ -124,6 +124,7 @@ from .impedance.integration import (
 )
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
+from .inclusion_checkboxes import InclusionCheckboxes
 from .kicad_backend import (
     BOARD_REPLACED_REASON,
     BoardChanged,
@@ -132,7 +133,6 @@ from .kicad_backend import (
     BoardSnapshot,
 )
 from .kicad_backend.swig import SwigBackend
-from .kicad_backend.swig.board_items import collection_items
 from .kicad_backend.swig.read import board_identity, footprints_by_key
 from .kicad_drc import DRCViolationCounter
 from .lcsc import Lcsc, LcscDict, extract_lcsc
@@ -193,6 +193,7 @@ ID_HIDE_POS = 14
 ID_CONTEXT_MENU_COPY_LCSC = wx.NewIdRef()
 ID_CONTEXT_MENU_PASTE_LCSC = wx.NewIdRef()
 ID_CONTEXT_MENU_ENTER_LCSC = wx.NewIdRef()
+ID_CONTEXT_MENU_REMOVE_LCSC = wx.NewIdRef()
 ID_CONTEXT_MENU_ADD_ROT_BY_REFERENCE = wx.NewIdRef()
 ID_CONTEXT_MENU_ADD_ROT_BY_PACKAGE = wx.NewIdRef()
 ID_CONTEXT_MENU_ADD_ROT_BY_NAME = wx.NewIdRef()
@@ -287,6 +288,12 @@ class _WindowCatalog:
     def save_part_preferences(self, preferences: Sequence[tuple[str, str, str]]) -> int:
         """Remember parts by footprint and value."""
         return self._window.library.save_part_preferences(preferences)
+
+    def forget_part_preferences(
+        self, preferences: Sequence[tuple[str, str, str]]
+    ) -> int:
+        """Forget parts by footprint and value where the preference names them."""
+        return self._window.library.forget_part_preferences(preferences)
 
 
 class JLCPCBTools(wx.Frame):
@@ -743,11 +750,11 @@ class JLCPCBTools(wx.Frame):
         stock = self.footprint_list.AppendTextColumn(
             "Stock", 5, width=100, mode=dv.DATAVIEW_CELL_INERT, align=wx.ALIGN_CENTER
         )
-        bom = self.footprint_list.AppendIconTextColumn(
-            "BOM", 6, width=50, mode=dv.DATAVIEW_CELL_INERT
+        bom = self.footprint_list.AppendToggleColumn(
+            "BOM", 6, width=50, mode=dv.DATAVIEW_CELL_ACTIVATABLE
         )
-        pos = self.footprint_list.AppendIconTextColumn(
-            "POS", 7, width=50, mode=dv.DATAVIEW_CELL_INERT
+        pos = self.footprint_list.AppendToggleColumn(
+            "POS", 7, width=50, mode=dv.DATAVIEW_CELL_ACTIVATABLE
         )
         dnp = self.footprint_list.AppendIconTextColumn(
             "POP", 8, width=50, mode=dv.DATAVIEW_CELL_INERT
@@ -806,7 +813,8 @@ class JLCPCBTools(wx.Frame):
             dv.EVT_DATAVIEW_SELECTION_CHANGED, self.OnFootprintSelected
         )
 
-        self.footprint_list.Bind(dv.EVT_DATAVIEW_ITEM_ACTIVATED, self.select_part)
+        self.footprint_list.Bind(dv.EVT_DATAVIEW_ITEM_ACTIVATED, self.OnRowActivated)
+        self.footprint_list.Bind(wx.EVT_CHAR_HOOK, self.OnListKey)
 
         self.footprint_list.Bind(dv.EVT_DATAVIEW_ITEM_CONTEXT_MENU, self.OnRightDown)
 
@@ -938,6 +946,12 @@ class JLCPCBTools(wx.Frame):
         self._assembly_tooltip_text = ""
         self._footprint_list_main_window = (
             self.footprint_list.GetMainWindow() or self.footprint_list
+        )
+        self._inclusion_checkboxes = InclusionCheckboxes(
+            self.footprint_list,
+            self.partlist_data_model,
+            self._set_inclusion,
+            lambda: self._follow_selection(expand=False),
         )
         self._type_cell_tooltip = TypeCellTooltip(
             self.footprint_list,
@@ -2666,6 +2680,18 @@ class JLCPCBTools(wx.Frame):
         """Enable the toolbar buttons when a selection was made."""
         if self.select_alike_in_progress or getattr(self, "_closing", False):
             return
+        checkboxes = getattr(self, "_inclusion_checkboxes", None)
+        if checkboxes is not None and checkboxes.owns_selection_change():
+            return
+        self._follow_selection(expand=True)
+
+    def _follow_selection(self, *, expand: bool) -> None:
+        """Show the selection in the count, the toolbar and the board.
+
+        ``expand`` lets Auto-select alike widen a selection the user made.
+        """
+        if getattr(self, "_closing", False):
+            return
         self.update_selection_count()
         if getattr(self, "_project_storage_unavailable", False):
             return
@@ -2679,7 +2705,11 @@ class JLCPCBTools(wx.Frame):
             self.footprint_list.GetSelectedItemsCount() > 0
         )
 
-        if self.auto_select_alike and self.footprint_list.GetSelectedItemsCount() == 1:
+        if (
+            expand
+            and self.auto_select_alike
+            and self.footprint_list.GetSelectedItemsCount() == 1
+        ):
             self.select_alike_parts()
 
         # clear the present selections
@@ -2725,19 +2755,19 @@ class JLCPCBTools(wx.Frame):
         label.SetLabel(f"Selected components: {count}")
 
     def toggle_bom_pos(self, *_: object) -> None:
-        """Toggle the exclude from BOM/POS attribute of a footprint."""
+        """Include the selected footprints in the BOM and POS files, or exclude them."""
         if controller := getattr(self, "_variant_controller", None):
             return controller.toggle(("bom", "pos"))
         self._toggle_exclusions(bom=True, pos=True)
 
     def toggle_bom(self, *_: object) -> None:
-        """Toggle the exclude from BOM attribute of a footprint."""
+        """Include the selected footprints in the BOM, or exclude them."""
         if controller := getattr(self, "_variant_controller", None):
             return controller.toggle(("bom",))
         self._toggle_exclusions(bom=True, pos=False)
 
     def toggle_pos(self, *_: object) -> None:
-        """Toggle the exclude from POS attribute of a footprint."""
+        """Include the selected footprints in the POS file, or exclude them."""
         if controller := getattr(self, "_variant_controller", None):
             return controller.toggle(("pos",))
         self._toggle_exclusions(bom=False, pos=True)
@@ -2749,12 +2779,46 @@ class JLCPCBTools(wx.Frame):
             self.partlist_data_model.get_reference(item) for item in selections
         ]
         outcome = self.session.toggle(references, bom=bom, pos=pos)
+        self._show_exclusions(outcome, selections, references)
+
+    def _set_inclusion(
+        self, rows: Sequence[list[Any]], column: int, included: bool
+    ) -> None:
+        """Include or exclude the rows a BOM or POS checkbox click names."""
+        model = self.partlist_data_model
+        reference_column = model.columns["REF_COL"]
+        flag = (
+            "exclude_from_bom"
+            if column == model.columns["BOM_COL"]
+            else "exclude_from_pos"
+        )
+        outcome = self.session.set_exclusions(
+            [row[reference_column] for row in rows], **{flag: not included}
+        )
+        # Look the rows up now: the list can have been refilled since the
+        # click, and a blocking notice empties it.
+        clicked = {row[reference_column] for row in rows}
+        shown = [row for row in model.data if row[reference_column] in clicked]
+        items = [model.ObjectToItem(row) for row in shown]
+        references = [row[reference_column] for row in shown]
+        self._show_exclusions(outcome, items, references)
+        # The list may already draw the clicked box in its new state, so a row
+        # that was refused or left out is drawn again.
+        changed = set(outcome.references)
+        for item, reference in zip(items, references):
+            if reference not in changed:
+                model.ItemChanged(item)
+
+    def _show_exclusions(
+        self, outcome: Outcome, items: Iterable[Any], references: Sequence[str]
+    ) -> None:
+        """Show changed exclusions in their rows, and log what was left out."""
         self._log_messages(outcome.messages)
         if not outcome.ok:
             return
         # The rows show the flags the board now holds, as the outcome gives them.
         updates = {update.reference: update for update in outcome.updates}
-        for item, reference in zip(selections, references):
+        for item, reference in zip(items, references):
             if (update := updates.get(reference)) is not None:
                 self.partlist_data_model.set_bom_pos(
                     item,
@@ -3002,6 +3066,30 @@ class JLCPCBTools(wx.Frame):
         self.settings.clear()
         self.settings.update(saved)
 
+    def OnRowActivated(self, event: Any) -> None:
+        """Assign a part to a double-clicked row, unless its checkboxes were clicked."""
+        columns = self.partlist_data_model.columns
+        if event.GetColumn() in (columns["BOM_COL"], columns["POS_COL"]):
+            # Windows makes the second click a click on the checkbox only when
+            # nothing handles the double-click.
+            event.Skip()
+            return
+        self.select_part()
+
+    def OnListKey(self, event: Any) -> None:
+        """Assign a part on Enter; Space is the key that changes a checkbox.
+
+        GTK keeps the clicked column, so Enter would change that checkbox in
+        whichever row the arrow keys reached.
+        """
+        if (
+            event.GetKeyCode() not in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER)
+            or event.HasAnyModifiers()
+        ):
+            event.Skip()
+        elif self.footprint_list.GetSelectedItemsCount() > 0:
+            self.select_part()
+
     def select_part(self, *_: object) -> None:
         """Select a part from the library and assign it to the selected footprint(s)."""
         if controller := getattr(self, "_variant_controller", None):
@@ -3045,62 +3133,10 @@ class JLCPCBTools(wx.Frame):
         self._part_selector.Show()
         self._part_selector.Raise()
 
-    def count_order_number_placeholders(self):
-        """Count the JLC order/serial number placeholders."""
-        count = 0
-        for drawing in collection_items(self._legacy_board(), "GetDrawings"):
-            if drawing.IsOnLayer(kicad_pcbnew.F_SilkS) or drawing.IsOnLayer(
-                kicad_pcbnew.B_SilkS
-            ):
-                if isinstance(drawing, kicad_pcbnew.PCB_TEXT):
-                    if drawing.GetText().strip() == "JLCJLCJLCJLC":
-                        self.logger.info(
-                            "Found placeholder for order number at %.1f/%.1f.",
-                            kicad_pcbnew.ToMM(drawing.GetCenter().x),
-                            kicad_pcbnew.ToMM(drawing.GetCenter().y),
-                        )
-                        count += 1
-
-                if (
-                    isinstance(drawing, kicad_pcbnew.PCB_SHAPE)
-                    and drawing.GetShape() == kicad_pcbnew.S_RECT
-                    and (
-                        (hasattr(drawing, "IsFilled") and drawing.IsFilled())
-                        or (hasattr(drawing, "IsSolidFill") and drawing.IsSolidFill())
-                    )
-                ):
-                    corners = drawing.GetRectCorners()
-
-                    top_left_x = min([p.x for p in corners], default=0)
-                    top_left_y = min([p.y for p in corners], default=0)
-                    bottom_right_x = max([p.x for p in corners], default=0)
-                    bottom_right_y = max([p.y for p in corners], default=0)
-                    width = kicad_pcbnew.ToMM(bottom_right_x - top_left_x)
-                    height = kicad_pcbnew.ToMM(bottom_right_y - top_left_y)
-
-                    if (
-                        (width == 5 and height == 5)
-                        or (width == 8 and height == 8)
-                        or (width == 10 and height == 10)
-                    ):
-                        self.logger.info(
-                            "Found placeholder for 2D barcode (%dmm x %dmm) at %.1f/%.1f.",
-                            width,
-                            height,
-                            kicad_pcbnew.ToMM(drawing.GetCenter().x),
-                            kicad_pcbnew.ToMM(drawing.GetCenter().y),
-                        )
-                        count += 1
-
-                    if (width == 10 and height == 2) or (width == 2 and height == 10):
-                        self.logger.info(
-                            "Found placeholder for serial number at %.1f/%.1f.",
-                            kicad_pcbnew.ToMM(drawing.GetCenter().x),
-                            kicad_pcbnew.ToMM(drawing.GetCenter().y),
-                        )
-                        count += 1
-
-        return count
+    def count_order_number_placeholders(self) -> int:
+        """Count order and serial number placeholders on the checked board."""
+        self.session.check_board()
+        return self.backend.count_order_number_placeholders()
 
     def _continue_after_hook(self, hook: HookRunResult) -> bool:
         """Ask whether to generate although the pre-generate hook failed."""
@@ -4066,8 +4102,10 @@ class JLCPCBTools(wx.Frame):
             dialog.SetYesNoLabels("Assign", "Cancel")
             return {} if dialog.ShowModal() == wx.ID_YES else None
 
-    def OnRightDown(self, *_: object) -> None:
+    def OnRightDown(self, event: dv.DataViewEvent) -> None:
         """Right click context menu for action on parts table."""
+        if self._inclusion_checkboxes.settle_for_menu(event.GetItem()):
+            self._follow_selection(expand=True)
         right_click_menu = wx.Menu()
 
         copy_lcsc = wx.MenuItem(
@@ -4087,6 +4125,12 @@ class JLCPCBTools(wx.Frame):
         )
         right_click_menu.Append(enter_lcsc)
         right_click_menu.Bind(wx.EVT_MENU, self.enter_part_lcsc, enter_lcsc)
+
+        remove_lcsc = wx.MenuItem(
+            right_click_menu, ID_CONTEXT_MENU_REMOVE_LCSC, "Remove LCSC number"
+        )
+        right_click_menu.Append(remove_lcsc)
+        right_click_menu.Bind(wx.EVT_MENU, self.remove_lcsc_number, remove_lcsc)
 
         correction_by_reference = wx.MenuItem(
             right_click_menu,

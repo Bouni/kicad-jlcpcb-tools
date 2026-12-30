@@ -1,43 +1,32 @@
 """Share the native capture-layer policy without importing plotting machinery."""
 
-from collections.abc import Iterable
-import re
-from typing import Any, Optional
+from functools import lru_cache
 
 NONCOPPER_CONTEXT_LAYERS = ("B.SilkS", "F.SilkS", "Edge.Cuts")
 CONTEXT_POLICY_VERSION = 1
-_COPPER_LAYER = re.compile(r"(?:F|B|In(?:[1-9]|[12]\d|30))\.Cu\Z")
-_NONPLOTTED_LAYER = re.compile(
-    r"(?:[FB]\.(?:Adhes|Paste|Mask|CrtYd|Fab)|"
-    r"(?:Dwgs|Cmts|Eco[12])\.User|User\.(?:[1-9]|[1-3]\d|4[0-5])|"
-    r"Margin|Rescue)\Z"
+_COPPER_LAYERS = frozenset(("F.Cu", "B.Cu", *(f"In{i}.Cu" for i in range(1, 31))))
+_UNPLOTTED_LAYERS = frozenset(
+    (
+        *(
+            f"{side}.{name}"
+            for side in "FB"
+            for name in ("Adhes", "Paste", "Mask", "CrtYd", "Fab")
+        ),
+        *(f"{name}.User" for name in ("Dwgs", "Cmts", "Eco1", "Eco2")),
+        *(f"User.{i}" for i in range(1, 46)),
+        "Margin",
+        "Rescue",
+    )
 )
 
 
-def layer_is_context(name: str, copper_names: Optional[Iterable[str]] = None) -> bool:
-    """Omit known unplotted layers; retain unfamiliar native layer semantics."""
-    if name in NONCOPPER_CONTEXT_LAYERS:
-        return True
-    if _COPPER_LAYER.fullmatch(name):
-        return copper_names is None or name in copper_names
-    if name in {"*.Cu", "F&B.Cu"}:
-        return True
-    return _NONPLOTTED_LAYER.fullmatch(name) is None
+@lru_cache
+def unplotted_layers(copper_names: tuple[str, ...]) -> frozenset[str]:
+    """Name the layers no capture shows on a board with these copper layers.
 
-
-def item_is_context(
-    item: Any, pcbnew_module: Any, copper_names: Optional[Iterable[str]] = None
-) -> bool:
-    """Classify typed native text by canonical layer, never a custom board label.
-
-    LSET.Name matches the native serialized layer tokens. LayerName returns
-    display strings such as F.Courtyard and User.Drawings; the fallback retains
-    unfamiliar names. Missing APIs are not evidence that an item is safe to omit.
+    What lies on them alone is no context. The names are KiCad's canonical ones,
+    as board files hold them. A layer not named here, such as one a later KiCad
+    adds, is context. Boards with the same copper layers share one set, which
+    the backend's record cache holds in each of its keys.
     """
-    getter = getattr(item, "GetLayer", None)
-    canonical = getattr(getattr(pcbnew_module, "LSET", None), "Name", None)
-    if not callable(canonical):
-        canonical = getattr(pcbnew_module, "LayerName", None)
-    if not callable(getter) or not callable(canonical):
-        return True
-    return layer_is_context(str(canonical(getter())), copper_names)
+    return _UNPLOTTED_LAYERS | (_COPPER_LAYERS - set(copper_names))

@@ -320,8 +320,10 @@ class BoardBackend(BoardOutput, Protocol):
         made.
 
         Raise BoardChanged when no board is open, Unsupported on a KiCad
-        without design variants, and BackendError when the board has no such
-        variant.
+        without design variants or for a board whose custom rules give a pad
+        different solder mask or paste margins on its two sides, or vias
+        without tenting different mask margins, and BackendError when the
+        board has no such variant or cannot be copied.
         """
         ...
 
@@ -333,6 +335,10 @@ class BoardBackend(BoardOutput, Protocol):
         is open. Raise BackendError when KiCad could not fill them; some may
         have been filled by then.
         """
+        ...
+
+    def count_order_number_placeholders(self) -> int:
+        """Count silkscreen order text, barcode squares and serial rectangles."""
         ...
 
     def empty_zones(self) -> tuple[EmptyZone, ...]:

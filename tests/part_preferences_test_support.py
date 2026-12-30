@@ -33,9 +33,6 @@ def mainwindow(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
         },
     )
     helpers = stubs[f"{package}.helpers"]
-    helpers.dict_factory = lambda cursor, row: dict(
-        zip([column[0] for column in cursor.description], row)
-    )
     helpers.natural_sort_collation = lambda a, b: (a > b) - (a < b)
     stubs[f"{package}.bom_estimation"].__path__ = [str(ROOT / "bom_estimation")]
     for name in (

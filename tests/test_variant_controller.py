@@ -419,6 +419,75 @@ def test_ref_selection_is_read_only_and_variant_blocks_bound_batch_edits(
     window_ui.run(check)
 
 
+def test_a_toggle_leaves_a_mixed_selection_alike(window_ui: Any) -> None:
+    """One row out of the BOM and one in it: both go in, then both come out."""
+    window_ui.board.parts.append(
+        _SelectableFootprint(window_ui.board, "component-2", "R2")
+    )
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        focus(ui, "A")
+
+        def boms() -> list[bool]:
+            return [
+                c.session.snapshot.get(component, "A").bom
+                for component in ("component-1", "component-2")
+            ]
+
+        c.view.select_components(("component-1",), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        c.toggle(("bom",))
+        assert boms() == [False, True]
+
+        c.view.select_components(("component-1", "component-2"), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        c.toggle(("bom",))
+        assert boms() == [True, True]
+        # The row that was already in the BOM still follows the default.
+        assert "A" not in ui.board.parts[1].variants
+        c.toggle(("bom",))
+        assert boms() == [False, False]
+        assert not ui.messages
+
+    window_ui.run(check)
+
+
+def test_a_toggle_refuses_a_selection_that_changed_on_the_board(
+    window_ui: Any,
+) -> None:
+    """R2 left the BOM unseen; including R1 alone would leave the rows mixed."""
+    window_ui.board.parts.append(
+        _SelectableFootprint(window_ui.board, "component-2", "R2")
+    )
+
+    def check(ui: Any) -> None:
+        c = ui.controller
+        focus(ui, "A")
+        c.view.select_components(("component-1",), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+        c.toggle(("bom",))
+        c.view.select_components(("component-1", "component-2"), "A")
+        wait_until(ui.wx, lambda: not c.view._selection_pending)
+
+        ui.board.parts[1].SetAttributes(ui.board.parts[1].GetAttributes() | 8)
+        c.toggle(("bom",))
+
+        assert ui.messages[-1:] == [
+            "Unable to change assembly exclusions: Footprint R2 changed since "
+            "it was read, or another took its key; nothing was written."
+        ]
+        assert ui.board.parts[0].GetExcludedFromBOMForVariant("A")
+
+        c.toggle(("bom",))
+        assert [
+            c.session.snapshot.get(component, "A").bom
+            for component in ("component-1", "component-2")
+        ] == [True, True]
+
+    window_ui.run(check)
+
+
 def _assert_editing(ui: Any, enabled: bool) -> None:
     """Check all mutation/output gates against the same explicit readiness."""
     controller = ui.controller

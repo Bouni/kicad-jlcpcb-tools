@@ -407,3 +407,54 @@ def test_library_constructor_initializes_or_recovers_optional_preference_storage
         database.rmdir() if database.is_dir() else database.unlink()
         library.check_library()
     assert library.get_all_part_preferences() == []
+
+
+def test_forgetting_deletes_only_preferences_that_name_the_part(
+    part_preferences_library: Any,
+) -> None:
+    """A key stored twice goes entirely; other parts, values and footprints stay."""
+    library = part_preferences_library
+    _seed(
+        library,
+        [
+            ("R", "10k", " c1"),
+            ("R", "10k", "C7"),
+            ("R", "22k", "C2"),
+            ("C", "10k", "C1"),
+            ("R", "bad", "none"),
+        ],
+    )
+
+    forgotten = library.forget_part_preferences(
+        [
+            ("R", "10k", "C1"),
+            ("R", "10k", "C1"),
+            ("R", "22k", "C1"),
+            ("R", "bad", "none"),
+            ("R", "47k", "C1"),
+        ]
+    )
+
+    assert forgotten == 1
+    assert [row[1:] for row in _rows(library)] == [
+        ("R", "22k", "C2"),
+        ("C", "10k", "C1"),
+        ("R", "bad", "none"),
+    ]
+
+
+def test_a_failure_while_forgetting_keeps_every_preference(
+    part_preferences_library: Any,
+) -> None:
+    """The first deletion is rolled back with the one that failed."""
+    library = part_preferences_library
+    _seed(library, [("R", "good", "C1"), ("R", "bad", "C2")])
+    before = _rows(library)
+    with closing(sqlite3.connect(library.part_preferences_db_file)) as con, con:
+        con.execute(
+            "CREATE TRIGGER reject_delete BEFORE DELETE ON mapping "
+            "WHEN OLD.value = 'bad' BEGIN SELECT RAISE(ABORT, 'cannot delete'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="cannot delete"):
+        library.forget_part_preferences([("R", "good", "C1"), ("R", "bad", "C2")])
+    assert _rows(library) == before

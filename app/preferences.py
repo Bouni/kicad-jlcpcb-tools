@@ -79,6 +79,26 @@ class Preferences:
             )
         return Outcome(messages=(Message.info(text),))
 
+    def forget(self, preferences: Iterable[tuple[str, str, str]]) -> Outcome:
+        """Forget these parts where the preference for footprint and value names them.
+
+        A preference that names another part stays. The outcome holds the
+        line for the log.
+        """
+        complete = [preference for preference in preferences if all(preference)]
+        if not complete:
+            return Outcome()
+        try:
+            forgotten = self.session.catalog.forget_part_preferences(complete)
+        except sqlite3.Error as error:
+            self.session.report(error, f"Unable to forget part preferences: {error}")
+            return Outcome(False)
+        if not forgotten:
+            return Outcome()
+        return Outcome(
+            messages=(Message.info(f"Forgot {forgotten} part preference(s)."),)
+        )
+
     def save(self, references: Sequence[str]) -> Outcome:
         """Remember the parts these references are assigned, as the board holds them.
 

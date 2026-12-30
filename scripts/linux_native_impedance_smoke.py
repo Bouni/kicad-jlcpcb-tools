@@ -448,7 +448,7 @@ def loaded_fixture(
     it attaches project net classes. Production editor capture still uses the
     raw loader and must never call this global-state helper.
     """
-    from impedance.board_copy import NativeBoardOwner
+    from kicad_backend.swig.detached import NativeBoardOwner
 
     case, source = fixture(name)
     originals = {

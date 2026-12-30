@@ -7,7 +7,7 @@ import weakref
 
 import pytest
 
-from impedance.board_copy import NativeBoardOwner
+from kicad_backend.swig.detached import NativeBoardOwner
 
 
 class NativeBoard:

@@ -651,20 +651,36 @@ class VariantMainController:
             self._error(error)
 
     def toggle(self, fields: Sequence[str]) -> None:
-        """Toggle selected inclusion settings using their positive UI polarity."""
+        """Set the selected rows' inclusion settings alike, as the parts list does.
+
+        When any row has one of ``fields`` off, all are turned on; otherwise
+        all are turned off. A row that already has the value is checked with
+        the others but not written, which would give its variant settings of
+        its own.
+        """
         try:
-            edits = []
-            for target in self._targets():
-                part = self.session.snapshot.get(
-                    target.component_id, target.variant_name
-                )
-                edits.append(
+            targets = self._targets()
+            parts = [
+                self.session.snapshot.get(target.component_id, target.variant_name)
+                for target in targets
+            ]
+            included = not all(
+                getattr(part, field) for part in parts for field in fields
+            )
+            self._apply(
+                "change assembly exclusions",
+                tuple(
                     VariantEdit(
                         target,
-                        tuple((field, not getattr(part, field)) for field in fields),
+                        tuple(
+                            (field, included)
+                            for field in fields
+                            if bool(getattr(part, field)) is not included
+                        ),
                     )
-                )
-            self._apply("change assembly exclusions", edits)
+                    for target, part in zip(targets, parts)
+                ),
+            )
         except Exception as error:
             self._error(error)
 

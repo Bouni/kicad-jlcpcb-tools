@@ -268,6 +268,7 @@ def plugin_session(plugin: SimpleNamespace, board: Any) -> tuple[Any, list[Any]]
         part_details=lambda part: {},
         part_preference=lambda footprint, value: None,
         save_part_preferences=lambda preferences: 0,
+        forget_part_preferences=lambda preferences: 0,
     )
     notices: list[Any] = []
     session = plugin.app_session.PluginSession(
