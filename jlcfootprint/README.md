@@ -288,7 +288,7 @@ $KPY $T/check_live_adapter.py $B/pin_functions_and_marks/pin_functions_and_marks
 - **The window.** Rebuilding the parts list refreshes the check, and so does a changed part number; the list's Correction column is then called Rotation and shows `Footprints.text`, or the part's correction rule where that is None. `mainwindow.JLCPCBTools.footprints_checked` hands the references to the window's thread, which writes their cells. A window that closes or loses its board stops the check.
 - **The wait.** `footprint_wait.wait_for_footprints` shows a dialog with the progress until no part to place waits any more. That is also the case once the check has given up on EasyEDA. The user can end the wait early: with Skip the window goes on to `begin`, and the correction rules place the missing parts; with Cancel it ends the run.
 - **Settings.** `jlcfootprint.enabled` turns the check on, `jlcfootprint.exact_origin` places the parts at JLC's package origin. Both are off by default.
-- **Boards with variants** are not checked. The correction rules place their parts, and a finding says so when the setting is on.
+- **Boards with variants and command-line runs** are not checked. The correction rules place their parts, and a finding says so when the setting is on.
 
 ## What comes next
 

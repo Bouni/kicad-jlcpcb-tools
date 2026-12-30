@@ -139,6 +139,7 @@ def test_explicit_default_reaches_variant_selection(cli: SimpleNamespace) -> Non
         '{"gerber":{"plot_values":"false"}}',
         '{"hooks":{"pre_script":[]}}',
         '{"hooks":{"timeout_seconds":false}}',
+        '{"jlcfootprint":true}',
     ],
 )
 def test_invalid_settings_stop_before_generation(

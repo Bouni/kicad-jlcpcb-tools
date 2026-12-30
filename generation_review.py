@@ -351,6 +351,17 @@ def variants_not_checked_finding() -> Finding:
     )
 
 
+def command_line_not_checked_finding() -> Finding:
+    """Report that the footprint check is on in the settings of a command-line run."""
+    return Finding(
+        Severity.INFO,
+        JLC_CHECK,
+        "The command line does not use JLC's footprints",
+        "The setting 'Use JLC footprint data for rotations' has no effect here. "
+        "The placement corrections apply as they do without it.",
+    )
+
+
 def _few(references: Sequence[str]) -> str:
     """Name a few references, so that a title says what it is about before it is cut off."""
     if len(references) <= 4:
