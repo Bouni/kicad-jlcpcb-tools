@@ -167,17 +167,18 @@ def test_part_preferences_wait_for_initialized_library_and_apply_once_per_open(
     window.library.get_part_preference.assert_called_once_with("R_0603", "10k")
     window.library.save_part_preferences.assert_not_called()
 
-    assert window.library.get_all_part_preferences() == [["R_0603", "10k", "C200"]]
+    # Forgotten, so the next window does not fill the number in again.
+    assert window.library.get_all_part_preferences() == []
 
     messages = info_messages(window)
-    assert len(messages) == 1
+    assert messages[1:] == ["Forgot 1 part preference(s)."]
     assert messages[0].startswith("Filled 1 empty LCSC assignment(s)")
     assert "Parts preferences fill in empty LCSC assignments" in messages[0]
     assert "Settings > Part preferences" in messages[0]
 
     reopened = make_window(board=window.pcbnew.GetBoard())
     reopened.init_store()
-    assert reopened.store.get_part("R1")["lcsc"] == "C200"
+    assert reopened.store.get_part("R1")["lcsc"] == ""
 
 
 def test_manual_part_preference_actions_work_with_automatic_settings_disabled(

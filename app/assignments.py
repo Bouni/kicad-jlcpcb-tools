@@ -153,6 +153,14 @@ class Assignments:
     def __init__(self, session: "PluginSession") -> None:
         self.session = session
 
+    def _remembers(self) -> bool:
+        """Return whether assignments keep the part preferences up to date."""
+        return bool(
+            self.session.settings.get("part_preferences", {}).get(
+                "remember_lcsc_assignments", True
+            )
+        )
+
     def _find(
         self, references: Sequence[str], action: str
     ) -> Optional[tuple[list[tuple[str, ComponentRecord]], list[Message]]]:  # noqa: UP045
@@ -265,9 +273,7 @@ class Assignments:
                 )
             )
         remembered = Outcome()
-        if remember and session.settings.get("part_preferences", {}).get(
-            "remember_lcsc_assignments", True
-        ):
+        if remember and self._remembers():
             remembered = session.preferences.remember(preferences, automatic=True)
         return Outcome(True, tuple(updates), (*messages, *remembered.messages))
 
@@ -321,7 +327,12 @@ class Assignments:
         return TypedPart(details) if details else TypedPart({}, unlisted=True)
 
     def clear(self, references: Sequence[str]) -> Outcome:
-        """Clear the LCSC numbers of the footprints these references find."""
+        """Clear the LCSC numbers of the footprints these references find.
+
+        With the remembering setting on, a part preference that names a
+        cleared number is forgotten, so opening the plugin again does not
+        fill the number back in.
+        """
         session = self.session
         if (found := self._find(references, "clear LCSC assignments")) is None:
             return Outcome(False)
@@ -332,6 +343,23 @@ class Assignments:
         ):
             return Outcome(False, messages=tuple(skipped))
         updates = tuple(PartUpdate(reference) for reference, _footprint in targets)
+        forgotten = Outcome()
+        if self._remembers():
+            # Assignment fields that disagree each held a number, as did
+            # each field of a repeated name.
+            forgotten = session.preferences.forget(
+                (
+                    library_item_name(footprint.footprint_lib_id),
+                    value_text(footprint),
+                    normalize_lcsc(field.text),
+                )
+                for _reference, footprint in targets
+                for field in (
+                    *footprint.default.replaced_fields,
+                    *footprint.default.fields.values(),
+                )
+                if is_assignment_alias(field.name)
+            )
         return Outcome(
             True,
             updates,
@@ -342,36 +370,79 @@ class Assignments:
                     for reference, footprint in targets
                     if (repeated := repeated_assignment_fields(footprint))
                 ),
+                *forgotten.messages,
             ),
         )
 
+    def set_exclusions(
+        self,
+        references: Sequence[str],
+        *,
+        exclude_from_bom: Optional[bool] = None,  # noqa: UP045
+        exclude_from_pos: Optional[bool] = None,  # noqa: UP045
+    ) -> Outcome:
+        """Give these references one BOM exclusion, position exclusion, or both.
+
+        A flag left as None keeps each footprint's own.
+        """
+        if (found := self._find(references, "change assembly exclusions")) is None:
+            return Outcome(False)
+        flags = {
+            name: value
+            for name, value in (
+                ("exclude_from_bom", exclude_from_bom),
+                ("exclude_from_pos", exclude_from_pos),
+            )
+            if value is not None
+        }
+        return self._write_exclusions(*found, flags)
+
     def toggle(self, references: Sequence[str], *, bom: bool, pos: bool) -> Outcome:
-        """Flip the BOM exclusion, the position exclusion, or both, by reference."""
-        session = self.session
+        """Include these references in the BOM, the position file, or both, or exclude them.
+
+        They all end up alike: when any is excluded from any of the chosen
+        outputs, all are included in them, and otherwise all are excluded.
+        """
         if (found := self._find(references, "change assembly exclusions")) is None:
             return Outcome(False)
         targets, skipped = found
-        updates = []
-        edits = []
-        for reference, footprint in targets:
-            state = footprint.default
-            flags = {}
-            if bom:
-                flags["exclude_from_bom"] = not state.exclude_from_bom
-            if pos:
-                flags["exclude_from_pos"] = not state.exclude_from_pos
-            edits.append(default_edit(footprint, flags=tuple(flags.items())))
-            updates.append(
-                PartUpdate(
-                    reference,
-                    exclude_from_bom=flags.get(
-                        "exclude_from_bom", state.exclude_from_bom
-                    ),
-                    exclude_from_pos=flags.get(
-                        "exclude_from_pos", state.exclude_from_pos
-                    ),
-                )
-            )
-        if not edits or not session.apply("change assembly exclusions", edits):
+        names = [
+            name
+            for name, chosen in (("exclude_from_bom", bom), ("exclude_from_pos", pos))
+            if chosen
+        ]
+        any_excluded = any(
+            getattr(footprint.default, name)
+            for _reference, footprint in targets
+            for name in names
+        )
+        return self._write_exclusions(
+            targets, skipped, dict.fromkeys(names, not any_excluded)
+        )
+
+    def _write_exclusions(
+        self,
+        targets: Sequence[tuple[str, ComponentRecord]],
+        skipped: Sequence[Message],
+        flags: Mapping[str, bool],
+    ) -> Outcome:
+        """Write the same flags to every target, as one batch."""
+        edits = [
+            default_edit(footprint, flags=tuple(flags.items()))
+            for _reference, footprint in targets
+        ]
+        if not edits or not self.session.apply("change assembly exclusions", edits):
             return Outcome(False, messages=tuple(skipped))
-        return Outcome(True, tuple(updates), tuple(skipped))
+        updates = tuple(
+            PartUpdate(
+                reference,
+                exclude_from_bom=flags.get(
+                    "exclude_from_bom", footprint.default.exclude_from_bom
+                ),
+                exclude_from_pos=flags.get(
+                    "exclude_from_pos", footprint.default.exclude_from_pos
+                ),
+            )
+            for reference, footprint in targets
+        )
+        return Outcome(True, updates, tuple(skipped))

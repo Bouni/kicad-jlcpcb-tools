@@ -1620,6 +1620,42 @@ class Library:
                 changed += 1
             return changed
 
+    def forget_part_preferences(
+        self, preferences: Iterable[tuple[str, str, object]]
+    ) -> int:
+        """Delete the preferences that name these parts, and count their keys.
+
+        A key whose stored part is another one keeps it. Any database failure
+        keeps every preference of the action.
+        """
+        with (
+            contextlib.closing(sqlite3.connect(self.part_preferences_db_file)) as con,
+            con as cur,
+        ):
+            cur.execute("BEGIN IMMEDIATE")
+            forgotten = 0
+            for footprint, value, identifier in dict.fromkeys(preferences):
+                lcsc = _normalize_part_preference_lcsc(identifier)
+                row = cur.execute(
+                    "SELECT LCSC FROM mapping WHERE footprint = ? AND value = ? "
+                    "ORDER BY rowid LIMIT 1",
+                    (footprint, value),
+                ).fetchone()
+                if (
+                    lcsc is None
+                    or row is None
+                    or _normalize_part_preference_lcsc(row[0]) != lcsc
+                ):
+                    continue
+                # Older databases can hold a key twice; the next one would
+                # take the deleted row's place.
+                cur.execute(
+                    "DELETE FROM mapping WHERE footprint = ? AND value = ?",
+                    (footprint, value),
+                )
+                forgotten += 1
+            return forgotten
+
     def get_all_part_preferences(self) -> list[list[object]]:
         """Get all shared part preferences ordered by footprint."""
         with (

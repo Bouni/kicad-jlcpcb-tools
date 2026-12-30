@@ -201,7 +201,9 @@ Pressing enter in the keyword text box will start a search.
 
 ### Toggle BOM / CPL attributes
 
-You can easily toggle the `exclude from BOM` and `exclude from CPL` attributes of one or multiple footprints.
+Click a checkbox in the **BOM** or **POS** column to include a footprint in that file or leave it out. With several footprints selected, clicking the checkbox of one of them sets them all to the same state.
+
+The **Toggle** buttons do the same for the selected footprints: if any of them is left out, all are included, and otherwise all are left out.
 
 ### Select LCSC parts from the JLCPCB parts database
 
@@ -214,6 +216,8 @@ The LCSC number of your selection will then be assigned to the footprints.
 To type or paste an LCSC number instead, right-click the selected footprints and choose **Enter LCSC…**. It accepts a part number such as `C25804` or a product link copied from lcsc.com or jlcpcb.com. The number may be one the downloaded parts library does not list: JLC can still assemble LCSC-only parts it buys in through pre-order or global sourcing, and your library may be older than the part. The plugin asks once before assigning such a number. With no library downloaded there is nothing to check against, so it assigns without asking.
 
 The part selector helps the same way: search for one LCSC number, and if the results don't show that exact part, a button beside the result count assigns it with one click.
+
+To unassign a part, right-click the selected footprints and choose **Remove LCSC number**.
 
 ### Automatic schematic saving
 
@@ -379,7 +383,7 @@ Part preferences remember which LCSC part to use for a value and footprint combi
 Applying part preferences, including automatic filling on opening, writes the
 native board fields. Save the PCB to keep those assignments.
 
-Clearing an LCSC assignment keeps its part preference, so an eligible blank assignment may fill again on the next opening. Exclude the part or disable automatic filling to keep it blank. The right-click actions **Save part preferences** and **Apply part preferences** remain available even when automation is disabled. Use **Part preferences** to delete, import, or export preferences. Deleting a preference does not remove assignments from your boards.
+While **Remember my part preferences** is on, removing an LCSC number in the parts list also forgets the part preference that names it, for every project, so the assignment is not filled in again on the next opening. Assignments on your boards stay. With the setting off the preference is kept, and an eligible blank assignment may fill again. The right-click actions **Save part preferences** and **Apply part preferences** remain available even when automation is disabled. Use **Part preferences** to delete, import, or export preferences. Deleting a preference does not remove assignments from your boards.
 
 ### Moving between plugin versions
 
