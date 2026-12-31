@@ -80,6 +80,51 @@ def _watched(item: Any, reads: _Reads, name: str, each_getter: bool = False) -> 
 _NATIVE_ATTRIBUTES = {"this", "m_Uuid", "m_NetSettings", "serialized"}
 
 
+class _Uncast:
+    """What indexing a container gives, which asks the item its class to cast it."""
+
+    def __init__(self, item: Any, name: str, reads: _Reads) -> None:
+        self._item, self._name, self._reads = item, name, reads
+
+    def Cast(self) -> Any:
+        """Return the item itself."""
+        self._reads.add(f"class of {self._name}")
+        return self._item
+
+
+class _Container:
+    """One of KiCad's own collections, which it is asked for each item of.
+
+    KiCad casts the items of some as it iterates them, which SWIG 4.5 breaks:
+    ``by_index`` has one that can only be indexed.
+    """
+
+    def __init__(
+        self, name: str, items: tuple[Any, ...], reads: _Reads, by_index: bool = False
+    ) -> None:
+        self._name, self._items, self._reads = name, items, reads
+        self._by_index = by_index
+
+    def __iter__(self) -> Iterator[Any]:
+        if self._by_index:
+            raise AttributeError("'SwigPyIterator' object has no attribute 'next'")
+        return self._reads.each(self._name, self._items)
+
+    def __len__(self) -> int:
+        self._reads.add(f"{self._name} size")
+        return len(self._items)
+
+    def __getitem__(self, number: int) -> _Uncast:
+        name = f"{self._name} {number}"
+        self._reads.add(name)
+        return _Uncast(self._items[number], name, self._reads)
+
+    def values(self) -> tuple[Any, ...]:
+        """Return what a map holds, which KiCad gives in one answer."""
+        self._reads.add(f"{self._name} values")
+        return self._items
+
+
 class _Native:
     """Anything KiCad hands out that these tests need only a few getters of."""
 
@@ -90,10 +135,10 @@ class _Native:
             setattr(self, name, value)
 
 
-def _pad() -> _Native:
+def _pad(uuid: str) -> _Native:
     """Return a rectangular pad on the front."""
     return _Native(
-        "pad",
+        uuid,
         GetNetname=lambda: "USB_D+",
         GetNumber=lambda: "1",
         FlashLayer=lambda layer: layer == 0,
@@ -112,26 +157,29 @@ def _group(uuid: str, reads: _Reads, parent: Any, kind: int = 1) -> Any:
 
 
 class _Part(Footprint):
-    """A footprint with a pad, two fields and two rule areas."""
+    """A footprint with two each of pads, fields, graphics and rule areas."""
 
-    def __init__(self, uuid: str, reads: _Reads) -> None:
-        texts = [NativeText(f"{uuid} {name}", "R1", "PCB_FIELD") for name in "ab"]
-        fields = tuple(
-            _watched(text, reads, f"field {number} of {uuid}")
-            for number, text in enumerate(texts)
-        )
-        super().__init__(fields, ())
+    def __init__(self, uuid: str, reads: _Reads, by_index: bool) -> None:
+        def children(
+            kind: str, make: Callable[[str], Any], by_index: bool = False
+        ) -> Callable[[], _Container]:
+            """Return a getter of two items, whose own reads are noted too."""
+            made = tuple(
+                _watched(make(f"{uuid} {kind} {number}"), reads, f"{kind} of {uuid}")
+                for number in "ab"
+            )
+            return lambda: _Container(f"{kind}s of {uuid}", made, reads, by_index)
+
         self.m_Uuid = SimpleNamespace(AsString=lambda: uuid)
         self.serialized = f'(footprint "{uuid}" (pad "1" smd rect))'
-        pads = (_watched(_pad(), reads, f"pad of {uuid}"),)
-        self.Pads = lambda: reads.each(f"pads of {uuid}", pads)
-        self.areas = tuple(
-            _watched(_Native(name), reads, f"area {name} of {uuid}") for name in "ab"
+        self.Pads = children("pad", _pad)
+        self.GetFields = children(
+            "field", lambda name: NativeText(name, "R1", "PCB_FIELD")
         )
-
-    def Zones(self) -> tuple[Any, ...]:
-        """Return the footprint's rule areas."""
-        return self.areas
+        self.GraphicalItems = children(
+            "graphic", lambda name: NativeText(name, "4"), by_index
+        )
+        self.Zones = children("area", _Native)
 
 
 class _DesignSettings:
@@ -148,7 +196,9 @@ class _DesignSettings:
 class _Board(PairBoard):
     """A board with one or more of everything a snapshot is made from."""
 
-    def __init__(self, path: str, reads: _Reads, title: str = "") -> None:
+    def __init__(
+        self, path: str, reads: _Reads, title: str = "", by_index: bool = False
+    ) -> None:
         super().__init__()
         names = pcbnew().LayerName
 
@@ -157,6 +207,11 @@ class _Board(PairBoard):
                 _watched(item, reads, f"{title}{type(item).__name__} {number}")
                 for number, item in enumerate(made)
             )
+
+        def container(
+            kind: str, items: tuple[Any, ...], by_index: bool = False
+        ) -> Callable[[], _Container]:
+            return lambda: _Container(f"{title}{kind}", items, reads, by_index)
 
         self.path, self.this, self.reads = path, 101, reads
         self.m_Uuid = SimpleNamespace(AsString=lambda: "board")
@@ -168,12 +223,21 @@ class _Board(PairBoard):
             via.GetWidth = lambda _layer: 500_000
         tracks = FakeTrack(net=net), *vias, FakeArc(net=net, uuid="arc")
         self.tracks = items(*tracks)
-        self.footprints = items(_Part("one", reads), _Part("two", reads))
+        self.footprints = items(*(_Part(name, reads, by_index) for name in ("1", "2")))
         self.texts = items(NativeText("one", "1"), NativeText("two", "2"))
         cells = items(*(NativeText(uuid, "3", "PCB_TABLECELL") for uuid in "ab"))
-        self.table = items(Table(cells))[0]
+        self.table = items(Table(()))[0]
+        self.table.GetCells = container("cells", cells)
         self.zones = items(_Native("zone", IsFilled=lambda: True), _Native("other"))
         self.groups = items(_Native("group"), _Native("next"))
+        self.Tracks = container("tracks", self.tracks, by_index)
+        self.Drawings = container("drawings", (*self.texts, self.table), by_index)
+        self.Footprints = container("footprints", self.footprints)
+        self.Zones = container("zones", self.zones)
+        self.Groups = container("groups", self.groups)
+        # Pointers the bindings have no class for.
+        self.Generators = container("generators", (object(), object()))
+        self.GetNetsByName = container("nets", tuple(self.nets.values()))
         for item in (*self.tracks, *self.texts):
             item.serialized = f'(item "{item.m_Uuid.AsString()}")'
         for item in self.tracks:
@@ -189,9 +253,9 @@ class _Board(PairBoard):
             item.GetParentGroup = lambda: None
         outer = _group("outer", reads, None)
         self.tracks[0].GetParentGroup = lambda: _group("inner", reads, outer)
-        # The listed generator, found in the last item that can be in one.
-        generator = _group("generator", reads, None, kind=21)
-        self.zones[-1].GetParentGroup = lambda: generator
+        # The listed generators, found in the last items that can be in one.
+        for zone, name in zip(self.zones, ("generator", "next generator")):
+            zone.GetParentGroup = lambda name=name: _group(name, reads, None, kind=21)
         layers = _Native(CuStack=lambda: (0, 2), Seq=lambda: (0, 2, 37))
         self.enabled_layers = _watched(layers, reads, f"{title}layer set")
         for number, net in enumerate(self.nets.values()):
@@ -222,21 +286,15 @@ class _Board(PairBoard):
     def GetDesignSettings(self) -> Any:
         return self.design_settings
 
-    def GetFootprints(self) -> tuple[Any, ...]:
-        return self.footprints
+    def GetTracks(self) -> list[Any]:
+        """List them all at once, as KiCad's bindings do for these three."""
+        return list(self.Tracks())
 
-    def GetDrawings(self) -> tuple[Any, ...]:
-        return *self.texts, self.table
+    def GetFootprints(self) -> list[Any]:
+        return list(self.Footprints())
 
-    def Zones(self) -> tuple[Any, ...]:
-        return self.zones
-
-    def Groups(self) -> tuple[Any, ...]:
-        return self.groups
-
-    def Generators(self) -> tuple[Any, ...]:
-        """Return a pointer the bindings have no class for."""
-        return (object(),)
+    def GetDrawings(self) -> list[Any]:
+        return list(self.Drawings())
 
     def GetBoardEdgesBoundingBox(self) -> Any:
         return SimpleNamespace(
@@ -309,11 +367,11 @@ class _View(SwigBoardView):
 
 
 def _backend(
-    path: str, reads: _Reads, of_view: bool
+    path: str, reads: _Reads, of_view: bool, by_index: bool = False
 ) -> tuple[SwigBackend, Optional[_View], Any]:
     """Return a backend over a board, a view if ``of_view``, and their pcbnew."""
     module = _editor(reads)
-    board = _Board(path, reads)
+    board = _Board(path, reads, by_index=by_index)
 
     def get_board() -> Any:
         reads.add("GetBoard")
@@ -322,15 +380,21 @@ def _backend(
     module.GetBoard = get_board
     view = None
     if of_view:
-        view = _View(_Board(path, reads, "copy's "), get_board, module)
+        copy = _Board(path, reads, "copy's ", by_index)
+        view = _View(copy, get_board, module)
     return SwigBackend(module), view, module
 
 
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("of_view", [False, True])
 @pytest.mark.parametrize("writes_settings", [False, True])
+@pytest.mark.parametrize("by_index", [False, True])
 def test_controls_closed_inside_any_read_ask_nothing_more(
-    harness: SimpleNamespace, writes_settings: bool, of_view: bool, fails: bool
+    harness: SimpleNamespace,
+    by_index: bool,
+    writes_settings: bool,
+    of_view: bool,
+    fails: bool,
 ) -> None:
     """Neither the open board nor the copy an output is made from is read on.
 
@@ -340,7 +404,7 @@ def test_controls_closed_inside_any_read_ask_nothing_more(
     def read_closing_at(stop: int) -> tuple[Optional[Exception], list[str]]:
         """Close inside one read; return the refusal and what KiCad was asked."""
         reads = _Reads()
-        backend, view, module = _backend(harness.board_path, reads, of_view)
+        backend, view, module = _backend(harness.board_path, reads, of_view, by_index)
         harness.parent.pcbnew = module
         controls = harness.integration.ImpedanceControls(
             harness.parent, harness.toolbar, backend
@@ -416,10 +480,11 @@ class _Refused(Exception):
     """What a caller's guard raises once the board it reads is gone."""
 
 
+@pytest.mark.parametrize("by_index", [False, True])
 @pytest.mark.parametrize("of_view", [False, True])
 @pytest.mark.parametrize("read", ["info", "layers", "copper_facts"])
 def test_a_refusal_comes_before_what_a_released_board_answers(
-    read: str, of_view: bool
+    read: str, of_view: bool, by_index: bool
 ) -> None:
     """Its errors become no BackendError, nor a part of the facts."""
 
@@ -430,7 +495,7 @@ def test_a_refusal_comes_before_what_a_released_board_answers(
         its refusal came out, and what KiCad was asked.
         """
         reads = _Reads()
-        backend, view, _module = _backend("/board.kicad_pcb", reads, of_view)
+        backend, view, _module = _backend("/board.kicad_pcb", reads, of_view, by_index)
         released = stop == 0
         checks: list[int] = []
 

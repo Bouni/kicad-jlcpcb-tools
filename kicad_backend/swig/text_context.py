@@ -143,9 +143,9 @@ def _text_items(
         kind = _kind(item)
         if kind == "FOOTPRINT":
             item = _typed(item, "GetFields")
-            children = *item.GetFields(), *container_items(item.GraphicalItems())
-            for child in each(children, check):
-                visit(child)
+            for getter in (item.GetFields, item.GraphicalItems):
+                for child in each(container_items(getter(), check), check):
+                    visit(child)
             return
         if kind == "PCB_TABLE":
             if not isinstance(getattr(pcbnew_module, "PCB_TABLECELL", None), type):
@@ -181,7 +181,7 @@ def _text_items(
             raise TextContextError(
                 f"KiCad cannot read the {method} collection for rendered text."
             )
-        for item in each(collection_items(board, method), check):
+        for item in each(collection_items(board, method, check), check):
             visit(item)
     return result
 

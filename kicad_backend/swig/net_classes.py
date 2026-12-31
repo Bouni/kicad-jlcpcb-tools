@@ -179,8 +179,9 @@ def _read_net_classes(board: Any, check: Callable[[], None]) -> NetClassFacts:
     memberships: dict[str, NetClassMembership] = {}
     net_codes: set[int] = set()
     check()
-    nets = _map_values(_call(board, "GetNetsByName"), "board nets")
-    for net in each(nets, check):
+    native_nets = _call(board, "GetNetsByName")
+    check()
+    for net in each(_map_values(native_nets, "board nets"), check):
         name = _name(_call(net, "GetNetname"), "net name", allow_empty=True)
         code = _integer(_call(net, "GetNetCode"), "net code")
         if not name or code == 0:
@@ -244,6 +245,7 @@ def _read_coupled_nets(board: Any, check: Callable[[], None]) -> CoupledNets:
         )
     check()
     native_map = _pair_getter(board, "GetNetsByName")()
+    check()
     # Installed SWIG map.items() produces opaque owned wxString keys; values()
     # exposes typed NETINFO_ITEM wrappers whose direct getters return strings.
     native_values = tuple(_pair_getter(native_map, "values")())

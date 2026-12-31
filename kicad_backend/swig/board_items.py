@@ -13,11 +13,13 @@ from typing import Any
 from ..guards import each, unguarded
 from .dialects import select
 
-# BOARD.GetTracks() and GetDrawings() list() their raw container, whose
-# iterator fails on SWIG 4.5; reading the raw container avoids that.
+# These list() their raw container, which no check can stop halfway, and the
+# iterator of the first two fails on SWIG 4.5; reading the raw container avoids
+# both.
 _RAW_COLLECTION = {
     "GetTracks": "Tracks",
     "GetDrawings": "Drawings",
+    "GetFootprints": "Footprints",
 }
 
 # Every collection whose items can sit in a group. The tuning tool makes tracks
@@ -26,21 +28,26 @@ _RAW_COLLECTION = {
 _MEMBER_COLLECTIONS = ("GetTracks", "GetDrawings", "Groups", "GetFootprints", "Zones")
 
 
-def container_items(container: Any) -> tuple[Any, ...]:
+def container_items(
+    container: Any, check: Callable[[], None] = unguarded
+) -> tuple[Any, ...]:
     """Read a pcbnew container, falling back to indexing when SWIG 4.5 lacks next().
 
     KiCad's own iterator casts each item to its concrete class; indexing does
-    not, so the fallback casts each item the same way.
+    not, so the fallback casts each item the same way. Both ask KiCad about each
+    item in turn, so ``check`` is called around every one.
     """
     try:
-        return tuple(container)
+        return tuple(each(container, check))
     except AttributeError:
-        items = []
-        for index in range(len(container)):
-            item = container[index]
-            cast = getattr(item, "Cast", None)
-            items.append(cast() if callable(cast) else item)
-        return tuple(items)
+        check()
+    items = []
+    for index in each(range(len(container)), check):
+        item = container[index]
+        check()
+        cast = getattr(item, "Cast", None)
+        items.append(cast() if callable(cast) else item)
+    return tuple(items)
 
 
 def has_collection(board: Any, method: str) -> bool:
@@ -51,7 +58,9 @@ def has_collection(board: Any, method: str) -> bool:
     return callable(getattr(board, method, None))
 
 
-def collection_items(board: Any, method: str) -> tuple[Any, ...]:
+def collection_items(
+    board: Any, method: str, check: Callable[[], None] = unguarded
+) -> tuple[Any, ...]:
     """Read the collection ``method`` names, such as GetTracks or Zones.
 
     Generators are read with generator_items: the list KiCad hands out holds
@@ -63,8 +72,8 @@ def collection_items(board: Any, method: str) -> tuple[Any, ...]:
     if raw_name:
         raw_getter = getattr(board, raw_name, None)
         if callable(raw_getter):
-            return container_items(raw_getter())
-    return container_items(getattr(board, method)())
+            return container_items(raw_getter(), check)
+    return container_items(getattr(board, method)(), check)
 
 
 @dataclass(frozen=True)
@@ -97,8 +106,7 @@ def generator_items(
     """
     if not has_collection(board, "Generators"):
         return GeneratorItems((), 0)
-    listed = container_items(board.Generators())
-    check()
+    listed = container_items(board.Generators(), check)
     if all(isinstance(item, pcbnew.BOARD_ITEM) for item in listed):
         return GeneratorItems(listed, 0)
     dialect = select(pcbnew)
@@ -108,7 +116,7 @@ def generator_items(
         member
         for method in _MEMBER_COLLECTIONS
         if has_collection(board, method)
-        for member in each(collection_items(board, method), check)
+        for member in each(collection_items(board, method, check), check)
     )
     reached: dict[str, Any] = {}
     climbed: set[str] = set()

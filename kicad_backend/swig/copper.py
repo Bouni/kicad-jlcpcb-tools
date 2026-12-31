@@ -14,7 +14,7 @@ from typing import Any, Optional
 from .. import BackendError
 from ..guards import each, unguarded
 from ..records import CopperFacts, CopperLand, CopperPolygon, CopperTrack, NetClassFacts
-from .board_items import collection_items
+from .board_items import collection_items, has_collection
 from .context_records import read_context_records
 from .net_classes import read_coupled_nets
 
@@ -312,7 +312,11 @@ def read_lands(
     lands: list[CopperLand] = []
     for via in each(vias, check):
         lands.extend(_via_lands(via, layers))
-    footprints = board.GetFootprints() if hasattr(board, "GetFootprints") else ()
+    footprints = (
+        collection_items(board, "GetFootprints", check)
+        if has_collection(board, "GetFootprints")
+        else ()
+    )
     for footprint in each(footprints, check):
         uuid = _uuid(footprint)
         pads = footprint.Pads() if hasattr(footprint, "Pads") else ()
@@ -339,7 +343,7 @@ def read_copper_facts(
     names = {layer_id: name for name, layer_id in layers.items()}
     vias, routed = [], []
     check()
-    for item in each(collection_items(board, "GetTracks"), check):
+    for item in each(collection_items(board, "GetTracks", check), check):
         (vias if _is_via(item, pcbnew) else routed).append(item)
     lands = read_lands(board, vias, layers, pcbnew, check)
     tracks = tuple(

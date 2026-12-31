@@ -21,7 +21,12 @@ from typing import Any, Optional
 
 from .. import BackendError
 from ..guards import each, unguarded
-from .board_items import collection_items, generator_items, has_collection
+from .board_items import (
+    collection_items,
+    container_items,
+    generator_items,
+    has_collection,
+)
 from .detached import empty_board, record_tokens
 from .text_context import text_context_records
 
@@ -399,7 +404,9 @@ def read_context_records(
     for method in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
         check()
         if has_collection(board, method):
-            items.extend((item, method) for item in collection_items(board, method))
+            items.extend(
+                (item, method) for item in collection_items(board, method, check)
+            )
     check()
     generators = generator_items(board, pcbnew_module, check)
     items.extend((item, "Generators") for item in generators.items)
@@ -439,7 +446,7 @@ def read_context_records(
             (item,)
             if collection == "Zones"
             else (
-                tuple(item.Zones())
+                container_items(item.Zones(), check)
                 if collection == "GetFootprints" and hasattr(item, "Zones")
                 else ()
             )
