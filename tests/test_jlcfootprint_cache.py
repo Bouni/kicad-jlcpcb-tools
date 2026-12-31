@@ -1,7 +1,7 @@
 """Tests for the global EasyEDA cache: round trips, retry rules, the layout version."""
 
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import sqlite3
 import threading
@@ -194,6 +194,34 @@ def test_store_footprint_from_the_uuid_endpoint(cache):
         now=3,
     )
     assert cache.part("C2132").record.footprint_origin == record.footprint_origin
+
+
+def test_a_cached_footprint_still_counts_the_pads_that_could_not_be_read(cache):
+    """A part must not be judged by the others once its footprint comes from the cache."""
+    record = replace(recorded("C2132"), skipped_pads=2)
+    cache.store(record, now=1)
+    assert cache.part("C2132").record.skipped_pads == 2
+    fetched = FootprintRecord(record.puuid, status="ok", pads=record.pads)
+    cache.store_footprint(fetched, now=2)
+    assert cache.part("C2132").record.skipped_pads == 0
+    cache.store_footprint(replace(fetched, skipped_pads=1), now=3)
+    assert cache.part("C2132").record.skipped_pads == 1
+
+
+@pytest.mark.parametrize("on_its_own", [False, True], ids=["component", "document"])
+def test_a_footprint_with_only_unreadable_pads_is_kept(cache, on_its_own):
+    """The same answer would come again, and its count says what is wrong with it."""
+    record = replace(recorded("C2132"), pads=[])
+    cache.store(record, now=1)
+    assert cache.needs("C2132") == {"footprint"}
+    if on_its_own:
+        footprint = FootprintRecord(record.puuid, status="ok", skipped_pads=3)
+        cache.store_footprint(footprint, now=2)
+    else:
+        cache.store(replace(record, skipped_pads=3), now=2)
+    assert not cache.needs("C2132")
+    kept = cache.part("C2132").record
+    assert (kept.status, kept.pads, kept.skipped_pads) == ("ok", [], 3)
 
 
 def test_forget_and_clear(cache):

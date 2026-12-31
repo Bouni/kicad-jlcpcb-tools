@@ -83,6 +83,9 @@ EITHER_WAY_FAMILIES = ("R", "C", "L")
 # gives no alignment, so the part is unknown with this note and no derived rotation.
 SINGLE_PAD_NOTE = "fewer than two named pads on one side"
 NO_VOTE_NOTE = "polarity unknown; check in JLC preview"
+# The pads that can be read may align another way round than all of them would: a
+# connector's two pins do once its mounting tabs are missing.
+SKIPPED_PADS_NOTE = "JLC's footprint has pads that could not be read"
 NON_POLAR_TOKEN_NOTE = (
     "orientation token on a non-polar part: KiCad pad 1 goes where the token puts pin 1, "
     "which need not be JLC's pad 1"
@@ -920,6 +923,7 @@ def resolve(
     symbol_pins: list[SymbolPin],
     marks: Optional[DrawingMarks] = None,
     kicad_courtyard: Optional[tuple[float, float, float, float]] = None,
+    skipped_pads: int = 0,
 ) -> Verdict:
     """Return the verdict for one part.
 
@@ -928,7 +932,8 @@ def resolve(
     ``marks`` are the drawings' ``+`` marks and the JLC body box
     (:func:`jlcfootprint.drawing.drawing_marks`) and ``kicad_courtyard`` the
     footprint's courtyard box, both optional; together they add the drawings'
-    votes on polarity and the body-size caveat.
+    votes on polarity and the body-size caveat.  ``skipped_pads`` counts JLC's pads
+    that could not be read: with any missing, nothing is told from the others.
     """
     verdict = Verdict()
     if record_status == "none":
@@ -937,6 +942,8 @@ def resolve(
         return verdict.unresolved(
             "unknown", "no_data", "EasyEDA fetch failed; will retry"
         )
+    if skipped_pads:
+        return verdict.unresolved("unknown", "no_data", SKIPPED_PADS_NOTE)
     if not _finite(kicad_pads) or not _finite(jlc_pads):
         return verdict.unresolved(
             "unknown", "no_data", "a pad has a non-numeric position or size"

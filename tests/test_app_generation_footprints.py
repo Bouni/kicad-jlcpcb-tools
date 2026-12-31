@@ -10,7 +10,14 @@ from typing import Any
 
 import pytest
 
+from jlcfootprint.easyeda_parse import (
+    ComponentRecord,
+    FootprintRecord,
+    parse_puuid_response,
+)
+from jlcfootprint.kicad_adapter import BoardPart
 from jlcfootprint.records import SymbolPin
+from tools.jlcfootprint.kicad_library import library_pads, with_functions
 
 from .app_footprints_support import app, checking
 from .jlcfootprint_fetch_support import led, sot23, two_pads
@@ -375,6 +382,98 @@ def test_functions_against_the_numbers_leave_a_connector_to_its_rule(
         "J1: the check could not tell its rotation; your correction rule for the "
         "part number left it as it is"
     ]
+    run.end()
+
+
+def _connector_with_rounded_tabs() -> FootprintRecord:
+    """Return KiCad's JST PH as EasyEDA could draw it, with pin 1 on the right.
+
+    Its two mounting tabs have no number, and an arc for a corner.
+    """
+    tab = (
+        '["PAD","{}",0,"",1,"",{},-114.2,0,null,["POLY",[{},-47.3,"L",{},-47.3,'
+        '{},-181.1,{},-181.1,{},-57.3,"ARC",90,{},-47.3]],[],0,0,90,1,0]'
+    )
+    lines = [
+        '["DOCTYPE","FOOTPRINT","1.8"]',
+        '["PAD","e1",0,"",1,"1",39.4,112.2,0,null,["RECT",39.4,137.8,0],[],0,0,90,1,0]',
+        '["PAD","e2",0,"",1,"2",-39.4,112.2,0,null,["RECT",39.4,137.8,0],[],0,0,90,1,0]',
+        tab.format("e3", -131.9, -151.4, -102.4, -102.4, -161.4, -161.4, -151.4),
+        tab.format("e4", 131.9, 112.4, 161.4, 161.4, 102.4, 102.4, 112.4),
+    ]
+    result = {"display_title": "CONN-SMD_2P-P2.00", "dataStr": "\n".join(lines)}
+    return parse_puuid_response({"success": True, "result": result}, "tabs")
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["fetched", "cached"])
+@pytest.mark.parametrize("unread", ["tabs", "all pads"])
+def test_a_footprint_that_cannot_be_read_whole_leaves_the_part_to_its_rule(
+    generating: SimpleNamespace, unread: str, cached: bool
+) -> None:
+    """The two pins alone would turn the connector by 180° and move it 5.7 mm."""
+    footprint = _connector_with_rounded_tabs()
+    assert len(footprint.pads) == footprint.skipped_pads == 2
+    if unread == "all pads":
+        footprint = replace(footprint, pads=[], skipped_pads=4)
+    generating.client.records["C1"] = ComponentRecord(
+        "C1",
+        "ok",
+        symbol_pins=[SymbolPin("1", "1"), SymbolPin("2", "2")],
+        puuid=footprint.puuid,
+        package_name=footprint.package_name,
+        pads=footprint.pads,
+        footprint_shapes=footprint.footprint_shapes,
+        skipped_pads=footprint.skipped_pads,
+    )
+    name = "JST_PH_S2B-PH-SM4-TB_1x02-1MP_P2.00mm_Horizontal"
+    pads = with_functions(
+        library_pads("Connector_JST", name), {"1": "Pin_1", "2": "Pin_2"}
+    )
+    drawn = BoardPart("J1", "C1", name, False, 0.0, tuple(pads), key="J1")
+    if cached:
+        earlier = generating.board(generating.part(drawn))
+        earlier.footprints.gather()
+        generating.answer()
+        earlier.footprints.stop()
+    asked = len(generating.client.documents)
+
+    session = generating.board(generating.part(drawn))
+    session.settings["jlcfootprint"]["exact_origin"] = True
+    run = generating.open(session)
+    run.gather_footprints()
+    if not cached:
+        generating.answer()
+    assert len(generating.client.documents) - asked == (0 if cached else 2)
+    run.begin((generating.rule("C1", 0, (0, 0)),))
+    ((_reference, _value, _footprint, x, y, angle, _side),) = run._output.cpl_rows
+    assert (float(x), float(y), angle) == (0, 0, 0)
+    run.check()
+    assert [finding.title for finding in run.check_drc()] == [
+        "J1: the check could not tell its rotation; your correction rule for the "
+        "part number left it as it is"
+    ]
+    run.end()
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["unreadable", "missing"])
+def test_a_footprint_without_one_readable_pad_is_no_missing_one(
+    generating: SimpleNamespace, missing: bool
+) -> None:
+    """JLC's preview shows no checkerboard for it, so its turn is worth a warning."""
+    client = generating.client
+    client.records["C1"] = ComponentRecord("C1", "ok", puuid="odd", skipped_pads=2)
+    if missing:
+        client.missing.add("odd")
+    drawn = two_pads("SW1", "C1", "My:Switch", 2.0, (1.0, 1.0))
+    run = generating.open(generating.board(generating.part(drawn)))
+    run.gather_footprints()
+    generating.answer()
+    run.begin(())
+    run.check()
+    (finding,) = run.check_drc()
+    assert finding.severity.name == ("INFO" if missing else "WARNING")
+    assert ("checkerboard" in finding.detail) is missing
+    assert ("could not be read" in finding.detail) is not missing
     run.end()
 
 

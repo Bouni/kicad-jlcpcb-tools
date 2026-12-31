@@ -436,10 +436,10 @@ class FootprintCheck:
                 self.cache.store_symbol(
                     lcsc, record, self.now(), unreadable=document.unreadable
                 )
-        elif record.status == "ok" and record.pads:
+        elif record.status == "ok":
             self.cache.store_footprint(record, self.now())
         else:
-            # Without JLC's pads there is nothing to compare: the part reads as one
+            # Without a footprint there is nothing to compare: the part reads as one
             # EasyEDA does not know, which is asked about again after a month.
             for lcsc in waiting:
                 self.cache.store_lookup_miss(lcsc, self.now())

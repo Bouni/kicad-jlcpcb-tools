@@ -159,6 +159,7 @@ class FakeClient:
                 status="ok",
                 package_name=record.package_name,
                 pads=record.pads,
+                skipped_pads=record.skipped_pads,
                 footprint_shapes=record.footprint_shapes,
                 footprint_origin=record.footprint_origin,
             ),

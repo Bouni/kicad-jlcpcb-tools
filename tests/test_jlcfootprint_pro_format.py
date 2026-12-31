@@ -153,6 +153,30 @@ def test_a_polygon_pad_drawn_with_an_arc_is_unreadable():
     assert skipped == 1
 
 
+def test_a_pad_of_an_unknown_shape_is_unreadable():
+    """Its first two numbers need not be a width and a height."""
+    record = '["PAD","e1",0,"",1,"1",0,0,0,null,["NGON",60,8],[]]'
+    assert parse_pro_pads([record]) == ([], 1)
+
+
+def test_a_footprint_whose_pads_all_are_unreadable_is_there():
+    """Nothing says that EasyEDA has none, so its part must not read as unknown to JLC."""
+    text = """["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",1,"1",0,0,0,null,["NGON",60,8],[]]
+["PAD","e2",0,"",1,"2",0,0,0,null,["POLY",[0,0,"ARC",90,9,9]],[]]"""
+    record = parse_puuid_response({"success": True, "result": {"dataStr": text}}, "u")
+    assert (record.status, record.pads, record.skipped_pads) == ("ok", [], 2)
+
+
+def test_a_locating_hole_counts_as_no_pad_however_it_is_drawn():
+    """It is left out anyway, so a shape or size that cannot be read is no loss."""
+    pro = ["PAD", "e24", 0, "", 12, "", 0, 0, 0, ["ROUND", 60, 60], ["NGON", 60, 8]]
+    pro += [[], 0, 0, 90, 0, 0]
+    assert parse_pro_pads([json.dumps(pro)]) == ([], 0)
+    classic = "PAD~OVAL~0~0~~12~11~~~3~~20~gge24~12~~N"
+    assert parse_footprint_pads([classic], 0.0, 0.0) == ([], 0)
+
+
 def test_pro_shape_lines_drop_blank_lines():
     """Splitting keeps every record and nothing else."""
     assert pro_shape_lines("\n" + "\n\n".join(PRO_SOT23) + "\n  \n") == PRO_SOT23
@@ -206,7 +230,7 @@ def test_puuid_response_statuses():
     assert parse_puuid_response("junk", "u").status == "error"
     empty = parse_puuid_response({"success": True, "result": {"title": "T"}}, "u")
     assert empty.status == "error"
-    assert "no readable pads" in empty.error
+    assert "no pads" in empty.error
     assert empty.package_name == "T"
 
 

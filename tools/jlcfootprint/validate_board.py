@@ -204,6 +204,7 @@ def evaluate_footprints(
                         record.footprint_origin,
                     ),
                     kicad_courtyard=courtyard,
+                    skipped_pads=record.skipped_pads,
                 )
         rows.append(row)
     return rows

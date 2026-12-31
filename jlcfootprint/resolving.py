@@ -28,7 +28,7 @@ def resolve_record(
 
     Builds the two arguments a ``ComponentRecord`` does not hold ready, the raw
     pads converted to millimetres and the drawings' polarity marks and body box,
-    then calls :func:`jlcfootprint.resolver.resolve` with all eight.
+    then calls :func:`jlcfootprint.resolver.resolve` with all nine.
     """
     return resolve(
         list(kicad_pads),
@@ -41,4 +41,5 @@ def resolve_record(
             record.symbol_shapes, record.footprint_shapes, record.footprint_origin
         ),
         kicad_courtyard,
+        record.skipped_pads,
     )
