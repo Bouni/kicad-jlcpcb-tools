@@ -296,6 +296,26 @@ def test_the_view_hears_of_parts_that_generate_judges_at_once(
     assert session.footprints.text("Q1") == "180°"
 
 
+def test_the_view_hears_of_a_check_that_the_cpl_starts_again(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its rows show that the last one ended, and no answer need come to change them."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+
+    def fails(*_args: Any, **_options: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(checking.checks[0], "refresh", fails)
+    _refresh(session)
+    assert session.footprints.text("Q1") == "Unresolved"
+    session.notices.checked.clear()
+    session.footprints.judge(session.read_board())
+    assert session.notices.checked == [("Q1",)]
+    assert session.footprints.text("Q1") == "180°"
+
+
 def test_generate_starts_afresh_after_the_check_gave_up_on_easyeda(
     checking: SimpleNamespace,
 ) -> None:

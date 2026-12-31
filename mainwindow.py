@@ -1032,7 +1032,11 @@ class JLCPCBTools(wx.Frame):
     def _show_checked_footprints(self, keys: Iterable[str]) -> None:
         """Show what the CPL does with parts whose JLC footprint has arrived."""
         # The window can have closed since, or lost its board and with it the check.
-        if not self or self._closing or not self.session.footprints.running:
+        # A check that failed is gone too, and that shows in every row.
+        if not self or self._closing:
+            return
+        footprints = self.session.footprints
+        if not (footprints.running or footprints.problem):
             return
         text = self._correction_text(self.library.read_correction_data().corrections)
         # The board as last read: asking KiCad for it here could find another

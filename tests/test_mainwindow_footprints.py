@@ -225,6 +225,41 @@ def test_a_new_part_number_is_checked_at_once(checked: CheckedList) -> None:
     assert checked.cells == {"Q1": "180°", "Q2": "rule"}
 
 
+def test_a_new_part_number_that_ends_the_check_shows_in_every_row(
+    checked: CheckedList,
+) -> None:
+    """The cache is gone when it is asked about the number; the next one starts afresh."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    Path(checked.checks[-1].cache.path).unlink()
+    checked.window._apply_lcsc_assignments({"Q2": "C2286"})
+    checked.hand_over()
+    assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
+
+    checked.window._apply_lcsc_assignments({"Q2": "C2132"})
+    checked.hand_over()
+    assert checked.cells == {"Q1": "pending", "Q2": "pending"}
+    checked.answer()
+    checked.hand_over()
+    assert checked.cells == {"Q1": "180°", "Q2": "180°"}
+
+
+def test_a_run_that_ends_the_check_shows_in_every_row(checked: CheckedList) -> None:
+    """The cache is gone when Generate asks it about a number assigned in KiCad."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    Path(checked.checks[-1].cache.path).unlink()
+    window = checked.window
+    _first, second = window.pcbnew.GetBoard().GetFootprints()
+    second.field.text = "C2286"
+    with pytest.raises(RuntimeError, match="can't run: no such table"):
+        window.session.footprints.gather()
+    checked.hand_over()
+    assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
+
+
 def test_a_part_that_got_no_verdict_shows_its_rule(checked: CheckedList) -> None:
     """The cell goes from waiting to the rule, with the rules as they are by then."""
     window = checked.window

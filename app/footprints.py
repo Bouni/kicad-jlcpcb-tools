@@ -74,6 +74,7 @@ class Footprints:
         if not self.wanted:
             self.stop()
             return False
+        before = (self.check, self.problem)
         try:
             self._follow(board)
         except Exception as error:
@@ -84,6 +85,9 @@ class Footprints:
             if self.problem != known:
                 logger.warning("The JLC footprint check can't run: %s", self.problem)
                 logger.debug("jlcfootprint: what stopped the check", exc_info=error)
+        if before not in ((None, ""), (self.check, self.problem)):
+            # The view can have read the board for a few of its rows only.
+            self.session.notifier.footprints_checked(tuple(self._listed))
         return True
 
     def text(self, key: str) -> Optional[str]:
@@ -153,11 +157,9 @@ class Footprints:
     def gather(self) -> None:
         """Take the board as it is now, and ask EasyEDA again for what it failed to give.
 
-        The view hears of every part, since some can be judged at once now. Raise
-        RuntimeError when the check can't run.
+        Raise RuntimeError when the check can't run.
         """
         self._require(self.session.read_board(), retry=True)
-        self.session.notifier.footprints_checked(tuple(self._listed))
 
     def waiting(self) -> Waiting:
         """Return which parts the CPL places still wait for JLC's footprint.
@@ -183,7 +185,11 @@ class Footprints:
     def _require(
         self, board: BoardSnapshot, *, retry: bool = False
     ) -> dict[str, BoardPart]:
-        """Follow the board, or say how to generate without the check."""
+        """Follow the board, or say how to generate without the check.
+
+        The view hears of every part: some can be judged at once now, or none can
+        any more.
+        """
         try:
             return self._follow(board, retry=retry)
         except Exception as error:
@@ -191,3 +197,5 @@ class Footprints:
             raise RuntimeError(
                 _CANNOT_RUN.format(self.problem, self._cache_file())
             ) from error
+        finally:
+            self.session.notifier.footprints_checked(tuple(self._listed))
