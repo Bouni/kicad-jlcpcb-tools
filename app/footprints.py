@@ -11,23 +11,25 @@ Generate asks in three calls: ``gather`` asks again for what is missing,
 CPL is made from, with the verdicts on it. A board with variants is never
 checked: nothing calls these for it.
 
-``set_override`` keeps the turn the user wants for a part. The view hears of
-the parts it turned through the notifier as well.
+``set_override`` keeps the turn the user wants for a part. ``refetch``,
+``recheck``, ``refetch_board`` and ``clear_cache`` have parts looked at once
+more. The view hears through the notifier which rows to show again.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import logging
 import os
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from ..board_parts import is_listed, is_placed
-from ..jlcfootprint.cache import FILENAME, Cache
+from ..jlcfootprint.cache import FILENAME, Cache, clear_file
 from ..jlcfootprint.controller import CheckedPart, FootprintCheck, Waiting, reason
 from ..jlcfootprint.kicad_adapter import BoardPart, board_part
 from ..jlcfootprint.report import some_of
 from ..jlcfootprint.verdicts import VerdictStore
-from ..jlcfootprint.worker import Buckets
+from ..jlcfootprint.worker import Buckets, describe_seconds, estimate_seconds
 from .assignments import Outcome
 from .notify import Message
 
@@ -58,6 +60,7 @@ class Footprints:
         self._files: tuple[str, str] = ("", "")
         self._listed: dict[str, BoardPart] = {}  # the list's parts, by their keys
         self._placed: list[BoardPart] = []
+        self._lcscs: tuple[str, ...] = ()  # the part numbers on the board, each once
 
     @property
     def wanted(self) -> bool:
@@ -117,9 +120,19 @@ class Footprints:
         self.stop()
         self.problem = reason(error)
 
+    def _cannot_run(self) -> str:
+        """Say what keeps the check from running, and the ways out."""
+        return _CANNOT_RUN.format(self.problem, self._cache_file())
+
     def _cache_file(self) -> str:
         """Return where the footprints of every project are kept."""
         return os.path.join(self.session.catalog.data_folder(), FILENAME)
+
+    def _verdict_file(self) -> str:
+        """Return the project's file, which the view can have dropped."""
+        if self.session.store is None:
+            raise RuntimeError("the project's part storage is unavailable")
+        return self.session.store.dbfile
 
     def _follow(
         self, board: BoardSnapshot, *, retry: bool = False
@@ -138,7 +151,10 @@ class Footprints:
         self._placed = [
             parts[component.key] for component in listed if is_placed(component)
         ]
-        files = (self._cache_file(), self.session.store.dbfile)
+        self._lcscs = tuple(
+            dict.fromkeys(part.lcsc for part in parts.values() if part.lcsc)
+        )
+        files = (self._cache_file(), self._verdict_file())
         if self.check is not None and (
             files != self._files
             # One that gave up on EasyEDA asks for nothing more; a new one does.
@@ -192,6 +208,79 @@ class Footprints:
             messages=(Message.info(f"{part.lcsc} on {some_of(names)}: {done}."),)
         )
 
+    def refetch(self, keys: Sequence[str]) -> Outcome:
+        """Fetch JLC's footprints of the listed parts with these keys again."""
+
+        def fetch(board: BoardSnapshot) -> str:
+            self._follow(board, retry=True)
+            parts = [self._listed[key] for key in keys if key in self._listed]
+            self.check.fetch_again(
+                dict.fromkeys(part.lcsc for part in parts if part.lcsc)
+            )
+            return ""
+
+        return self._look_again("fetch JLC's footprints", fetch)
+
+    def recheck(self) -> Outcome:
+        """Judge the whole board again from what is at hand, asking for what is not."""
+
+        def judge(board: BoardSnapshot) -> str:
+            # What the user wanted anew and has not come yet is still wanted.
+            anew = () if self.check is None else tuple(self.check.anew)
+            self.stop()
+            self._follow(board)
+            self.check.fetch_again(anew)
+            return "Every part is checked against JLC's footprint again."
+
+        return self._look_again("check the board again", judge)
+
+    def refetch_board(self) -> Outcome:
+        """Fetch JLC's footprint of every part on the board again."""
+
+        def fetch(board: BoardSnapshot) -> str:
+            self._follow(board, retry=True)
+            self.check.fetch_again(self._lcscs)
+            return ""
+
+        return self._look_again("fetch JLC's footprints", fetch)
+
+    def clear_cache(self) -> Outcome:
+        """Delete the footprints kept for every project, and fetch this board's again."""
+
+        def clear(board: BoardSnapshot) -> str:
+            self._verdict_file()  # without one, nothing would be fetched after this
+            self.stop()
+            clear_file(self._cache_file())
+            self._follow(board)
+            return "The JLC footprints kept for all projects are deleted."
+
+        return self._look_again("clear the footprint cache", clear)
+
+    @property
+    def board_estimate(self) -> str:
+        """Say how much ``refetch_board`` and ``clear_cache`` ask EasyEDA for."""
+        count = len(self._lcscs)
+        time_left = describe_seconds(estimate_seconds(count, 0))
+        return f"{count} part number{'' if count == 1 else 's'}, about {time_left}"
+
+    def _look_again(self, action: str, step: Callable[[BoardSnapshot], str]) -> Outcome:
+        """Run ``step`` on the board as it is now; it returns the line for the log, if any.
+
+        The view hears of every part, since some can be judged at once.
+        """
+        board = self.session.read_for(action)
+        if board is None:
+            return Outcome(False)
+        try:
+            text = step(board)
+        except Exception as error:
+            self._fail(error)
+            outcome = Outcome(False, messages=(Message.warning(self._cannot_run()),))
+        else:
+            outcome = Outcome(messages=(Message.info(text),) if text else ())
+        self.session.notifier.footprints_checked(tuple(self._listed))
+        return outcome
+
     # Generate
 
     def gather(self) -> None:
@@ -208,7 +297,7 @@ class Footprints:
         reads the board again meanwhile can find that it can't go on.
         """
         if self.problem:
-            raise RuntimeError(_CANNOT_RUN.format(self.problem, self._cache_file()))
+            raise RuntimeError(self._cannot_run())
         if self.check is None:
             raise RuntimeError("The JLC footprint check ended during generation")
         return self.check.waits(self._placed)
@@ -234,8 +323,6 @@ class Footprints:
             return self._follow(board, retry=retry)
         except Exception as error:
             self._fail(error)
-            raise RuntimeError(
-                _CANNOT_RUN.format(self.problem, self._cache_file())
-            ) from error
+            raise RuntimeError(self._cannot_run()) from error
         finally:
             self.session.notifier.footprints_checked(tuple(self._listed))

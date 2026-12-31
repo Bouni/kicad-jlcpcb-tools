@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from .app_footprints_support import app, checking
-from .jlcfootprint_fetch_support import led, sot23
+from .jlcfootprint_fetch_support import alias, led, sot23
 
 __all__ = ["app", "checking"]
 
@@ -302,6 +302,241 @@ def test_a_part_the_check_does_not_cover_takes_no_override(
         f"Unable to set the rotation of {name}: the footprint check does not cover it"
     ]
     assert session.notices.checked == []
+
+
+def test_parts_are_fetched_again_on_request(checking: SimpleNamespace) -> None:
+    """Only the parts named, each number once; one without a number is passed over."""
+    session = checking.session(
+        checking.part(sot23("Q1")),
+        checking.part(sot23("Q2")),
+        checking.part(sot23("Q3", lcsc="")),
+        checking.part(led("D1")),
+    )
+    _refresh(session)
+    checking.answer()
+    checking.client.lookups.clear()
+    session.notices.checked.clear()
+    assert session.footprints.refetch(["Q1", "Q2", "Q3", "gone"]).ok
+    assert session.notices.checked == [("Q1", "Q2", "Q3", "D1")]
+    texts = [session.footprints.text(name) for name in ("Q1", "Q2", "Q3", "D1")]
+    assert texts == ["pending", "pending", None, "0° !"]
+    checking.answer()
+    assert checking.client.lookups == [["C2132"]]
+    assert session.footprints.text("Q1") == "180°"
+    assert len(checking.checks) == 1
+
+
+def test_fetching_again_works_after_the_check_gave_up(
+    checking: SimpleNamespace,
+) -> None:
+    """The user has the network back, so everything that failed is asked for."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    _refresh(session)
+    checking.client.fail_lookups = True
+    checking.answer()
+    checking.checks[0].worker.tripped = True
+    checking.client.fail_lookups = False
+    assert session.footprints.refetch(["Q1"]).ok
+    checking.answer()
+    assert [check.stopped for check in checking.checks] == [True, False]
+    assert (session.footprints.text("Q1"), session.footprints.text("D1")) == (
+        "180°",
+        "0° !",
+    )
+
+
+def test_the_whole_board_is_fetched_again_on_request(
+    checking: SimpleNamespace,
+) -> None:
+    """The question before it says how much that is; what other boards use is kept."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    _refresh(session)
+    checking.answer()
+    checking.checks[0].cache.store(alias("C9"))
+    checking.client.lookups.clear()
+    assert session.footprints.board_estimate == "2 part numbers, about 6 s"
+    assert session.footprints.refetch_board().ok
+    checking.answer()
+    assert checking.client.lookups == [["C2132", "C2286"]]
+    assert checking.checks[0].cache.counts()["parts"] == 3
+
+
+def test_a_board_checked_again_costs_no_request(checking: SimpleNamespace) -> None:
+    """The parts are judged from the cache by a new check, and only what is missing is fetched."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    checking.client.failing.add("sym-C2286")
+    _refresh(session)
+    checking.answer()
+    checking.client.failing.clear()
+    checking.client.lookups.clear()
+    checking.client.documents.clear()
+    outcome = session.footprints.recheck()
+    assert [message.text for message in outcome.messages] == [
+        "Every part is checked against JLC's footprint again."
+    ]
+    assert [check.stopped for check in checking.checks] == [True, False]
+    assert session.notices.checked[-1] == ("Q1", "D1")
+    assert session.footprints.text("Q1") == "180°"
+    checking.answer()
+    assert checking.client.lookups == []
+    assert checking.client.documents == [("symbol", "sym-C2286")]
+    assert session.footprints.text("D1") == "0° !"
+
+
+def test_checking_the_board_again_keeps_what_was_asked_for(
+    checking: SimpleNamespace,
+) -> None:
+    """The user wanted those footprints anew, and they have not come yet."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    _refresh(session)
+    checking.answer()
+    checking.client.lookups.clear()
+    assert session.footprints.refetch(["Q1"]).ok
+    assert session.footprints.recheck().ok
+    texts = [session.footprints.text(name) for name in ("Q1", "D1")]
+    assert texts == ["pending", "0° !"]
+    checking.answer()
+    assert checking.client.lookups == [["C2132"]]
+    assert session.footprints.text("Q1") == "180°"
+
+
+def test_the_part_numbers_fetched_again_are_those_on_the_board_now(
+    checking: SimpleNamespace,
+) -> None:
+    """KiCad can have given a part another one since the list was filled."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    _refresh(session)
+    checking.answer()
+    checking.client.lookups.clear()
+    session.backend.components = (
+        checking.part(sot23("Q1", lcsc="C2286")),
+        checking.part(led("D1")),
+    )
+    assert session.footprints.refetch(["Q1"]).ok
+    checking.answer()
+    assert checking.client.lookups == [["C2286"]]
+
+
+def test_nothing_is_cleared_without_a_project_to_check_for(
+    checking: SimpleNamespace,
+) -> None:
+    """The view drops the project's file when it can't be trusted."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+    session.store = None
+    outcome = session.footprints.clear_cache()
+    assert not outcome.ok
+    assert "can't run: the project's part storage is unavailable" in (
+        outcome.messages[0].text
+    )
+    assert checking.checks[0].cache.counts()["parts"] == 1
+
+
+def test_clearing_the_cache_keeps_the_overrides(checking: SimpleNamespace) -> None:
+    """Everything fetched is gone, for every project, and the board's parts are asked for again."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    _refresh(session)
+    checking.answer()
+    checking.checks[0].cache.store(alias("C9"))
+    session.footprints.set_override("D1", 90)
+    outcome = session.footprints.clear_cache()
+    assert outcome.ok
+    assert "for all projects are deleted" in outcome.messages[0].text
+    assert checking.checks[-1].cache.counts() == {"parts": 0, "packages": 0}
+    assert session.footprints.text("Q1") == "pending"
+    assert session.footprints.text("D1") == "90° set"
+    checking.answer()
+    assert session.footprints.text("Q1") == "180°"
+
+
+@pytest.mark.parametrize("is_database", [True, False])
+def test_clearing_mends_a_damaged_cache(
+    checking: SimpleNamespace, is_database: bool
+) -> None:
+    """The check runs again without the user having to find the file."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+    file = checking.folder / "jlcfootprint-cache.db"
+    if is_database:
+        with closing(sqlite3.connect(file)) as con, con:
+            con.execute("UPDATE package SET pads_json = '[{'")
+    else:
+        file.write_bytes(b"not a database" * 100)
+    session.footprints.stop()
+    _refresh(session)
+    assert session.footprints.text("Q1") == "Unresolved"
+    assert session.footprints.clear_cache().ok
+    checking.answer()
+    assert session.footprints.text("Q1") == "180°"
+
+
+@pytest.mark.parametrize("action", ["recheck", "refetch_board", "clear_cache"])
+def test_a_request_that_cannot_be_met_says_why(
+    checking: SimpleNamespace, action: str
+) -> None:
+    """The line for the log names the ways out, and the rows show that nothing is known."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    session.catalog.folder = str(checking.folder / "missing")
+    outcome = getattr(session.footprints, action)()
+    assert not outcome.ok
+    (message,) = outcome.messages
+    assert message.level == "warning"
+    assert "can't run: unable to open database file" in message.text
+    assert session.notices.checked == [("Q1",)]
+    assert session.footprints.text("Q1") == "Unresolved"
+
+
+def test_a_cache_in_use_is_not_deleted(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another KiCad may be writing to it: it is busy then, and not damaged."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+    connect = type(checking.checks[0].cache).connect
+    monkeypatch.setitem(connect.__globals__, "CONNECT_TIMEOUT_S", 0.01)
+    file = checking.folder / "jlcfootprint-cache.db"
+    before = file.read_bytes()
+    with closing(sqlite3.connect(file, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        outcome = session.footprints.clear_cache()
+    assert "database is locked" in outcome.messages[0].text
+    assert file.read_bytes() == before
+
+
+def test_a_check_that_fails_at_generate_shows_in_the_rows(
+    checking: SimpleNamespace,
+) -> None:
+    """The signs it gave before would say that the parts are taken care of."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+    session.notices.checked.clear()
+    session.catalog.folder = str(checking.folder / "missing")
+    with pytest.raises(RuntimeError, match="can't run"):
+        session.footprints.gather()
+    assert session.notices.checked == [("Q1",)]
+
+
+def test_a_request_on_another_board_changes_nothing(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A board that can't be read any more ends it before the cache is touched."""
+    session = checking.session(checking.part(sot23("Q1")))
+    _refresh(session)
+    checking.answer()
+
+    def gone() -> None:
+        raise RuntimeError("KiCad is gone")
+
+    monkeypatch.setattr(session, "read_board", gone)
+    assert not session.footprints.clear_cache().ok
+    assert "Unable to clear the footprint cache" in session.notices.texts[0]
+    assert checking.checks[0].cache.counts()["parts"] == 1
+    assert session.footprints.text("Q1") == "180°"
 
 
 def test_a_panel_names_a_missing_part_once(checking: SimpleNamespace) -> None:

@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from itertools import product
 import logging
 import sqlite3
 
@@ -12,6 +13,7 @@ from jlcfootprint.cache import Cache
 from jlcfootprint.controller import FootprintCheck
 from jlcfootprint.easyeda_client import FOOTPRINT, SYMBOL
 from jlcfootprint.kicad_adapter import BoardPart
+from jlcfootprint.resolver import SKIPPED_PADS_NOTE
 from jlcfootprint.verdicts import FAILED, PENDING, VerdictStore
 
 from .jlcfootprint_fetch_support import (
@@ -582,6 +584,315 @@ def test_nothing_is_waited_for_once_easyeda_is_given_up_on(session, caplog):
         FAILED,
         unasked,
     )
+
+
+def _drawn_anew(session, lcsc="C2132"):
+    """Let JLC's footprint of this part be turned by half a turn from now on."""
+    record = recorded(lcsc)
+    for pad in record.pads:
+        pad["x"], pad["y"] = -float(pad["x"]), -float(pad["y"])
+    record.footprint_shapes = []
+    session.client.records[lcsc] = record
+
+
+def test_a_part_fetched_again_is_judged_by_the_new_footprint(session):
+    """The cached one is asked for too, once for all who wait; nothing else is, and overrides stay."""
+    session.client.records["C9"] = alias("C9")
+    q1, q2, d1 = sot23("Q1"), sot23("Q2", "C9"), led("D1")
+    session.check.refresh([q1, q2, d1])
+    session.check.worker.run_pending()
+    session.check.set_override(q2, 90)
+    session.client.lookups.clear()
+    session.client.documents.clear()
+    before = verdict(session, d1)
+    turned = verdict(session, q1).rotation
+    _drawn_anew(session)
+
+    session.check.fetch_again(["C2132", "C9"])
+    assert [verdict(session, part).status for part in (q1, q2)] == [PENDING] * 2
+    assert session.check.checked(q2).text == "90° set"
+    session.check.worker.run_pending()
+    puuid = recorded("C2132").puuid
+    assert session.client.lookups == [["C2132", "C9"]]
+    assert session.client.documents.count((FOOTPRINT, puuid)) == 1
+    assert len(session.client.documents) == 3
+    assert verdict(session, q1).rotation == (turned + 180) % 360
+    assert session.check.checked(q2).rotation == 90
+    assert verdict(session, d1) == before
+
+
+@pytest.mark.parametrize(
+    ("document", "trouble"),
+    [
+        ("", "lookup fails"),
+        ("", "not found"),
+        ("", "no footprint named"),
+        *product(("footprint", "symbol"), ("failing", "unreadable", "missing")),
+    ],
+)
+def test_a_second_fetch_that_brings_nothing_costs_nothing_that_was_known(
+    session, caplog, document, trouble
+):
+    """The part goes by its old data at once, in the CPL too, and the log says why."""
+    d1 = led("D1")
+    session.check.refresh([d1])
+    session.check.worker.run_pending()
+    before = verdict(session, d1)
+    uuid = recorded("C2286").puuid if document == "footprint" else "sym-C2286"
+    if trouble == "lookup fails":
+        session.client.fail_lookups = True
+    elif trouble == "not found":
+        del session.client.records["C2286"]
+    elif trouble == "no footprint named":
+        session.client.records["C2286"] = replace(recorded("C2286"), puuid="")
+    else:
+        getattr(session.client, trouble).add(uuid)
+    session.changes.clear()
+    session.check.fetch_again(["C2286"])
+    assert verdict(session, d1).status == PENDING
+    session.check.worker.run_pending()
+    assert verdict(session, d1) == before
+    assert ("D1",) in session.changes
+    assert "what was known of C2286 still counts" in caplog.text
+    assert "no data for" not in caplog.text
+    assert (session.check.waiting, session.check.anew) == ({}, set())
+    assert session.check.cache.needs("C2286") == set()
+
+
+@pytest.mark.parametrize("left", [0, 2], ids=["none readable", "some readable"])
+def test_a_new_footprint_with_unreadable_pads_replaces_the_one_known(
+    session, caplog, left
+):
+    """It is what JLC places now, so the part must not go by the one from before."""
+    q1 = sot23("Q1")
+    session.check.refresh([q1])
+    session.check.worker.run_pending()
+    record = recorded("C2132")
+    unread = len(record.pads) - left
+    session.client.records["C2132"] = replace(
+        record, pads=record.pads[:left], skipped_pads=unread
+    )
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    found = verdict(session, q1)
+    assert (found.status, found.rotation) == ("unknown", None)
+    assert found.notes == SKIPPED_PADS_NOTE
+    assert "still counts" not in caplog.text
+    assert (session.check.waiting, session.check.anew) == ({}, set())
+
+
+def test_a_part_does_not_go_by_a_footprint_that_is_no_longer_its_own(session):
+    """EasyEDA names another one, which can't be fetched: what fitted before may not now."""
+    d1 = led("D1")
+    session.check.refresh([d1])
+    session.check.worker.run_pending()
+    session.client.records["C2286"] = replace(recorded("C2286"), puuid="another")
+    session.client.failing.add("another")
+    session.check.fetch_again(["C2286"])
+    session.check.worker.run_pending()
+    assert (verdict(session, d1).status, verdict(session, d1).rotation) == (
+        FAILED,
+        None,
+    )
+
+
+def test_a_second_fetch_that_is_cut_short_costs_nothing_that_was_known(tmp_path):
+    """The lookup was answered, and the plugin closed before the drawings came."""
+    parts, codes = [sot23("Q1"), led("D1")], ["C2132", "C2286"]
+    first = footprint_check(tmp_path)
+    first.check.refresh(parts)
+    first.check.worker.run_pending()
+    before = [verdict(first, part) for part in parts]
+    first.check.fetch_again(codes)
+    first.check._on_lookup(codes, first.client.search_by_codes(codes))
+    first.check.stop()
+    second = footprint_check(tmp_path)
+    second.check.refresh(parts)
+    assert [verdict(second, part) for part in parts] == before
+
+
+def test_a_part_still_waited_for_is_fetched_whole_when_asked_again(session):
+    """Its lookup is not sent twice, and the footprint another part brought is fetched anew."""
+    session.check.cache.store(alias("C9"))
+    q1 = sot23("Q1")
+    session.check.refresh([q1])
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    assert session.client.lookups == [["C2132"]]
+    assert (FOOTPRINT, recorded("C2132").puuid) in session.client.documents
+    assert session.check.anew == set()
+    assert verdict(session, q1).rotation == 180
+
+
+def test_a_part_that_waits_for_its_symbol_alone_is_fetched_whole_when_asked_again(
+    session,
+):
+    """Its footprint is asked for as well, though the cache has one."""
+    session.check.cache.store(alias("C9"))
+    q1 = sot23("Q1")
+    session.client.failing.add("sym-C2132")
+    session.check.refresh([q1])
+    session.check.worker.run_pending()
+    assert verdict(session, q1).status == FAILED
+    session.client.failing.clear()
+    session.client.lookups.clear()
+    session.client.documents.clear()
+    _drawn_anew(session)
+
+    session.check.refresh([q1], retry=True)
+    assert session.check.waiting == {"C2132": {(SYMBOL, "sym-C2132")}}
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    assert session.client.lookups == [["C2132"]]
+    assert (FOOTPRINT, recorded("C2132").puuid) in session.client.documents
+    assert verdict(session, q1).rotation == 0
+
+
+def test_asking_twice_for_the_same_data_fetches_it_once(session):
+    """The second time changes nothing while the drawings of the first are on their way."""
+    q1 = sot23("Q1")
+    session.check.refresh([q1])
+    session.check.worker.run_pending()
+    session.client.lookups.clear()
+    session.check.fetch_again(["C2132"])
+    session.check._on_lookup(["C2132"], session.client.search_by_codes(["C2132"]))
+    before = dict(session.check.waiting)
+    session.check.fetch_again(["C2132"])
+    assert session.check.waiting == before
+
+
+def test_a_new_footprint_judges_every_part_that_has_it(session):
+    """One drawing gives one answer, whichever part number it was fetched for."""
+    session.client.records["C9"] = alias("C9")
+    q1, q2 = sot23("Q1"), sot23("Q2", "C9")
+    session.check.refresh([q1, q2])
+    session.check.worker.run_pending()
+    session.check.set_override(q2, 90)
+    session.changes.clear()
+    _drawn_anew(session)
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    assert [verdict(session, part).rotation for part in (q1, q2)] == [0, 0]
+    assert session.check.checked(q2).rotation == 90
+    assert {name for told in session.changes for name in told} == {"Q1", "Q2"}
+
+
+def test_a_part_another_kicad_has_dropped_from_the_cache_is_asked_for(session):
+    """It shares the footprint that comes, but its symbol and its own row are gone."""
+    session.client.records["C9"] = alias("C9")
+    q1, q2 = sot23("Q1"), sot23("Q2", "C9")
+    session.check.refresh([q1, q2])
+    session.check.worker.run_pending()
+    session.check.cache.clear()
+    session.client.lookups.clear()
+    told = []
+    session.check.on_change = lambda keys: told.extend(
+        (key, session.check.checked(part).text)
+        for part in (q1, q2)
+        for key in keys
+        if key == part.key
+    )
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    assert told == [("Q2", "pending"), ("Q1", "180°"), ("Q2", "180°")]
+    assert session.client.lookups == [["C2132"], ["C9"]]
+    assert [verdict(session, part).rotation for part in (q1, q2)] == [180, 180]
+
+
+def test_a_new_footprint_leaves_a_part_that_is_fetched_as_well_to_its_symbol(session):
+    """Or it would be judged by the new footprint and the old symbol, and stay so."""
+    session.client.records["C9"] = alias("C9")
+    q1, q2 = sot23("Q1"), sot23("Q2", "C9")
+    session.check.refresh([q1, q2])
+    session.check.worker.run_pending()
+    session.check.waiting["C9"] = {(SYMBOL, "sym-C9")}
+    session.check.anew.add("C9")
+    document = session.client.fetch_footprint(recorded("C2132").puuid)
+    session.check._on_document(FOOTPRINT, recorded("C2132").puuid, document)
+    assert session.check.waiting == {"C9": {(SYMBOL, "sym-C9")}}
+    assert verdict(session, q1).rotation == 180
+    assert verdict(session, q2).status == PENDING
+
+
+def test_a_part_fetched_again_is_judged_by_the_new_symbol(session):
+    """Its pins say which end is which: here the other than the footprint's name does."""
+    part = sod323("D1", "KA")
+    record = replace(recorded("C7502694"), symbol_shapes=[], footprint_shapes=[])
+    session.client.records["C7502694"] = record
+    session.check.refresh([part])
+    session.check.worker.run_pending()
+    assert verdict(session, part).rotation == 0
+    first, second = record.symbol_pins
+    swapped = [
+        replace(first, label=second.label),
+        replace(second, label=first.label),
+    ]
+    session.client.records["C7502694"] = replace(record, symbol_pins=swapped)
+    session.check.fetch_again(["C7502694"])
+    session.check.worker.run_pending()
+    assert session.check.cache.part("C7502694").record.symbol_pins == swapped
+    assert verdict(session, part).rotation is None
+    assert "symbol pin-1 label disagree" in verdict(session, part).notes
+
+
+def test_a_part_keeps_its_symbol_when_easyeda_names_none_any_more(session, monkeypatch):
+    """Without it, nothing may be left to tell its two ends apart by."""
+    d1 = led("D1")
+    session.check.refresh([d1])
+    session.check.worker.run_pending()
+    before = verdict(session, d1)
+    look_up = session.client.search_by_codes
+
+    def without_symbols(codes):
+        answer = look_up(codes)
+        for code, hit in answer.devices.hits.items():
+            answer.devices.hits[code] = replace(hit, symbol_uuid="")
+        return answer
+
+    monkeypatch.setattr(session.client, "search_by_codes", without_symbols)
+    session.check.fetch_again(["C2286"])
+    session.check.worker.run_pending()
+    assert verdict(session, d1) == before
+    assert session.check.cache.part("C2286").record.symbol_pins
+
+
+def test_a_cache_that_fails_is_not_tried_for_each_part_given_up_on(
+    session, monkeypatch
+):
+    """Each try can wait five seconds for a locked file, with the window behind it."""
+    session.client.records["C9"] = alias("C9")
+    parts = [sot23("Q1"), sot23("Q2", "C9"), led("D1")]
+    session.check.refresh(parts)
+    session.check.worker.run_pending()
+    session.client.fail_lookups = True
+    session.check.fetch_again(["C2132", "C9", "C2286"])
+    tries = []
+
+    def needs(lcsc, _now):
+        tries.append(lcsc)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(session.check.cache, "needs", needs)
+    session.check.worker.run_pending()
+    assert len(tries) == 1
+    assert {verdict(session, part).status for part in parts} == {FAILED}
+
+
+def test_parts_that_cannot_be_judged_by_a_new_footprint_say_so(session, monkeypatch):
+    """A cache that fails then leaves no part waiting for an answer that has come."""
+    session.client.records["C9"] = alias("C9")
+    q1, q2 = sot23("Q1"), sot23("Q2", "C9")
+    session.check.refresh([q1, q2])
+    session.check.worker.run_pending()
+    session.check.fetch_again(["C2132"])
+
+    def fails(*_args):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(session.check, "_judge", fails)
+    session.check.worker.run_pending()
+    assert {verdict(session, part).status for part in (q1, q2)} == {FAILED}
+    assert session.check.waiting == {}
 
 
 def test_a_part_no_refresh_has_seen_is_pending(session):

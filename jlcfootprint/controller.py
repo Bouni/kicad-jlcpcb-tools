@@ -133,6 +133,8 @@ class FootprintCheck:
         # The requests each part number still waits for: (LOOKUP, its number) or
         # (FOOTPRINT or SYMBOL, uuid).
         self.waiting: dict[str, set[tuple[str, str]]] = {}
+        # Those of them whose drawings are all fetched, though the cache may have them.
+        self.anew: set[str] = set()
         self.worker = FetchWorker(
             self._lookup,
             self._fetch,
@@ -190,6 +192,20 @@ class FootprintCheck:
                 unjudged[target.lcsc] = None
             self._settle(unjudged)
 
+    def fetch_again(self, lcscs: Collection[str]) -> None:
+        """Ask EasyEDA once more about these part numbers, whatever the cache has on them.
+
+        Only a drawing that can be read replaces one the cache has; without one the
+        part is judged by its old data again, unless EasyEDA names another drawing
+        for it now.  A new footprint counts for every part number that has it, asked
+        for or not, and even when its pads can't be read.
+        """
+        with self.lock:
+            for target, state in self.states.items():
+                if target.lcsc in lcscs:
+                    self.states[target] = _unjudged(state)
+            self._settle(lcscs, anew=True)
+
     def checked(self, part: BoardPart) -> CheckedPart:
         """Return a part with its verdict; one no refresh has seen is pending."""
         if not part.lcsc:
@@ -244,17 +260,10 @@ class FootprintCheck:
 
     def _pending(self, target: Target) -> StoredVerdict:
         """Return the state of a target still to be judged, with the user's override on it."""
-        pending = StoredVerdict(
-            target.lcsc, target.footprint_hash, target.footprint_name
-        )
         stored = self.verdicts.get(target.lcsc, target.footprint_hash)
-        if stored is None:
-            return pending
-        return replace(
-            pending,
-            override_rotation=stored.override_rotation,
-            override_note=stored.override_note,
-        )
+        pending = _unjudged(stored or StoredVerdict(*target[:3]))
+        # The name the target has now, which may not be the one it was judged under.
+        return replace(pending, footprint_name=target.footprint_name)
 
     # ------------------------------------------------------------------
     # The user's own turn
@@ -288,12 +297,22 @@ class FootprintCheck:
     # Judging and asking, with the lock held
     # ------------------------------------------------------------------
 
-    def _settle(self, lcscs: Collection[str]) -> None:
-        """Judge these part numbers from the cache, or ask for what it lacks."""
+    def _settle(self, lcscs: Collection[str], *, anew: bool = False) -> None:
+        """Judge these part numbers from the cache, or ask for what it lacks.
+
+        ``anew`` asks for all of their data, whatever the cache has.
+        """
         asked = 0
         for lcsc in lcscs:
-            if lcsc not in self.waiting:
+            if self._is_asked_for(lcsc, anew):
+                continue
+            if anew:
+                self._look_up(lcsc)
+                asked += 1
+            else:
                 asked += not self._judge_or_ask(lcsc)
+        if anew:
+            self.anew.update(lcscs)
         if self.worker.tripped:
             # It takes no more requests, so nothing would ever answer these.
             self._give_up([lcsc for lcsc in lcscs if lcsc in self.waiting], GAVE_UP)
@@ -304,6 +323,14 @@ class FootprintCheck:
                 describe_seconds(self.worker.estimate_seconds()),
             )
 
+    def _is_asked_for(self, lcsc: str, anew: bool) -> bool:
+        """Return whether what a part number needs is on its way, all of it if ``anew``."""
+        requests = self.waiting.get(lcsc)
+        if requests is None:
+            return False
+        # What follows an answered lookup is only what the cache lacked.
+        return not anew or lcsc in self.anew or (LOOKUP, lcsc) in requests
+
     def _judge_or_ask(self, lcsc: str) -> bool:
         """Judge a part number from the cache, or queue what it still needs; say whether it was judged."""
         needed = self.cache.needs(lcsc, self.now())
@@ -311,15 +338,23 @@ class FootprintCheck:
             self._judge(lcsc)
             return True
         if "lookup" in needed:
-            self.waiting[lcsc] = {(LOOKUP, lcsc)}
-            self.worker.enqueue_lookups([lcsc])
-            return False
+            self._look_up(lcsc)
+        else:
+            self._ask_for_documents(lcsc, needed)
+        return False
+
+    def _look_up(self, lcsc: str) -> None:
+        """Queue the lookup of a part number."""
+        self.waiting[lcsc] = {(LOOKUP, lcsc)}
+        self.worker.enqueue_lookups([lcsc])
+
+    def _ask_for_documents(self, lcsc: str, needed: set[str]) -> None:
+        """Queue the documents a part number needs once it has been looked up."""
         record = self.cache.part(lcsc).record
         uuids = {FOOTPRINT: record.puuid, SYMBOL: record.symbol_uuid}
         requests = {(kind, uuids[kind]) for kind in needed}
         self.waiting[lcsc] = requests
         self.worker.enqueue_documents(requests)
-        return False
 
     def _judge(self, lcsc: str) -> None:
         """Judge every target on the board with this part number that has no verdict yet."""
@@ -356,16 +391,32 @@ class FootprintCheck:
             )
 
     def _give_up(self, lcscs: Collection[str], error: str) -> None:
-        """Stop waiting for these part numbers' data and record why; overrides stay."""
-        if not lcscs:
-            return
-        logger.warning(
-            "JLC footprint check: no data for %s: %s", ", ".join(lcscs), error
-        )
+        """Stop waiting for these part numbers' data and record why; overrides stay.
+
+        A part that was fetched again and still has its old data is judged by that.
+        """
         for lcsc in lcscs:
             self.waiting.pop(lcsc, None)
+            self.anew.discard(lcsc)
+        known = []
+        try:
+            for lcsc in lcscs:
+                if not self.cache.needs(lcsc, self.now()):
+                    self._judge(lcsc)
+                    known.append(lcsc)
+        except Exception:
+            # The cache or the store can be the very thing that has failed, and each
+            # part tried could wait for a locked one, so the rest is not tried.
+            logger.debug("jlcfootprint: judging by old data failed", exc_info=True)
+        lost = [lcsc for lcsc in lcscs if lcsc not in known]
+        if known:
+            _log_kept(known, error)
+        if lost:
+            logger.warning(
+                "JLC footprint check: no data for %s: %s", ", ".join(lost), error
+            )
         for target, state in list(self.states.items()):
-            if target.lcsc in lcscs and state.status == PENDING:
+            if target.lcsc in lost and state.status == PENDING:
                 self.states[target] = replace(state, status=FAILED, notes=error)
 
     def _tell(self, lcscs: Iterable[str]) -> None:
@@ -420,7 +471,9 @@ class FootprintCheck:
     def _store_lookup(self, code: str, hit: Any) -> bool:
         """Store one part's answer; say whether the part could be judged with it."""
         self.waiting.pop(code, None)
-        if hit is None:
+        if (hit is None or not hit.puuid) and self.cache.status(code) == "ok":
+            _log_kept([code], "EasyEDA names no footprint for the part any more")
+        elif hit is None:
             self.cache.store_lookup_miss(code, self.now())
         else:
             self.cache.store_lookup(
@@ -430,10 +483,19 @@ class FootprintCheck:
                 self.now(),
                 package_name=hit.package_name,
             )
+            uuids = {FOOTPRINT: hit.puuid, SYMBOL: hit.symbol_uuid}
+            drawings = {kind for kind, uuid in uuids.items() if uuid}
+            if code in self.anew and drawings:
+                self._ask_for_documents(code, drawings)
+                return False
+        self.anew.discard(code)
         return self._judge_or_ask(code)
 
     def _on_document(self, kind: str, uuid: str, document: Any) -> None:
-        """Store a footprint or a symbol, and judge each part that has everything now."""
+        """Store a footprint or a symbol, and judge each part that has everything now.
+
+        Parts judged by the footprint that a new one replaces are judged again.
+        """
         request = (kind, uuid)
         with self.lock:
             if self.stopped:
@@ -442,23 +504,56 @@ class FootprintCheck:
                 lcsc for lcsc, requests in self.waiting.items() if request in requests
             ]
             error = "" if getattr(document, "unreadable", False) else _failure(document)
-            settled = waiting
+            settled = []
             if not error:
                 try:
                     self._store_document(kind, document, waiting)
+                    recalled = self._recall(uuid)
+                    asked, waiting = waiting, waiting + recalled
                     settled = [
-                        lcsc for lcsc in waiting if self._take_answer(lcsc, request)
+                        lcsc for lcsc in asked if self._take_answer(lcsc, request)
                     ]
+                    for lcsc in recalled:
+                        # Another KiCad can have dropped it from the cache.  It
+                        # waits then, and its row shows that.
+                        self._judge_or_ask(lcsc)
+                    settled += recalled
                 except Exception as problem:
                     logger.exception("jlcfootprint: storing %s %s failed", kind, uuid)
                     error = reason(problem)
             if error:
                 self._give_up(waiting, error)
+                settled = waiting
             self._tell(settled)
 
+    def _recall(self, puuid: str) -> list[str]:
+        """Take back the verdicts by a footprint that a new one has replaced.
+
+        Return their part numbers but for those that wait for an answer anyway.
+        """
+        recalled: dict[str, None] = {}
+        for target, state in self.states.items():
+            if state.puuid == puuid:
+                self.states[target] = _unjudged(state)
+                if target.lcsc not in self.waiting:
+                    recalled[target.lcsc] = None
+        return list(recalled)
+
     def _store_document(self, kind: str, document: Any, waiting: list[str]) -> None:
-        """Store what EasyEDA served, or that it has nothing usable, for the parts waiting on it."""
+        """Store what EasyEDA served, or that it has nothing usable, for the parts waiting on it.
+
+        A part that has the drawing from before keeps it unless the new one can be read.
+        A footprint with pads that can't be read replaces it: JLC places that one now.
+        """
         record = document.record
+        if record.status != "ok":
+            lacking = [
+                lcsc for lcsc in waiting if kind in self.cache.needs(lcsc, self.now())
+            ]
+            if len(lacking) < len(waiting):
+                known = [lcsc for lcsc in waiting if lcsc not in lacking]
+                _log_kept(known, f"EasyEDA served no {kind} that can be used")
+            waiting = lacking
         if kind == SYMBOL:
             for lcsc in waiting:
                 self.cache.store_symbol(
@@ -477,8 +572,9 @@ class FootprintCheck:
         requests = self.waiting[lcsc]
         requests.discard(request)
         missing = self.cache.needs(lcsc, self.now())
-        if missing and requests:
+        if requests and (missing or lcsc in self.anew):
             return False
+        self.anew.discard(lcsc)
         if missing:
             # Every answer is in and something is missing all the same: another
             # KiCad changed the shared cache meanwhile.  Asking on could never end.
@@ -495,6 +591,26 @@ class FootprintCheck:
                 given_up = list(self.waiting)
                 self._give_up(given_up, GAVE_UP)
                 self._tell(given_up)
+
+
+def _unjudged(state: StoredVerdict) -> StoredVerdict:
+    """Return a state without its verdict: it waits for one, and keeps the override."""
+    return StoredVerdict(
+        state.lcsc,
+        state.footprint_hash,
+        state.footprint_name,
+        override_rotation=state.override_rotation,
+        override_note=state.override_note,
+    )
+
+
+def _log_kept(lcscs: Iterable[str], why: str) -> None:
+    """Log that the old data of these part numbers stays although new data was asked for."""
+    logger.warning(
+        "JLC footprint check: what was known of %s still counts: %s",
+        ", ".join(lcscs),
+        why,
+    )
 
 
 def reason(problem: Exception) -> str:
