@@ -292,7 +292,11 @@ class _Board(PairBoard):
         self.Groups = lambda: self.groups
         # Pointers the bindings have no class for.
         self.Generators = lambda: (object(), object())
-        self.GetNetsByName = container("nets", tuple(self.nets.values()))
+        nets = _Native(NetsByName=container("nets", tuple(self.nets.values())))
+        self.net_info = _watched(nets, reads, f"{title}net list")
+        # The bindings ask for the list of nets first.
+        self.GetNetInfo = lambda: self.net_info
+        self.GetNetsByName = lambda: self.GetNetInfo().NetsByName()
         for item in (*self.tracks, *self.texts):
             item.serialized = f'(item "{item.m_Uuid.AsString()}")'
         for item in self.tracks:

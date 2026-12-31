@@ -182,6 +182,10 @@ class NativeBoard(FakeBoard):
         """Return the live settings holder without a detached board allocation."""
         return SimpleNamespace(m_NetSettings=self.settings)
 
+    def GetNetInfo(self) -> Any:
+        """Return the list KiCad looks the nets up in."""
+        return SimpleNamespace(NetsByName=self.GetNetsByName)
+
     def GetNetsByName(self) -> dict[str, NativeNet]:
         """Enumerate routed and unrouted board nets."""
         return self.nets

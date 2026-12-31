@@ -40,6 +40,11 @@ def _call(value: Any, name: str, *arguments: Any) -> Any:
     return getter(*arguments)
 
 
+def _nets_by_name(board: Any, check: Check) -> Any:
+    """Return a board's nets by name, in the two steps GetNetsByName takes at once."""
+    return check(_call(check(_call(board, "GetNetInfo")), "NetsByName"))
+
+
 def _name(value: Any, label: str, allow_empty: bool = False) -> str:
     """Reject opaque pointer strings and malformed names; preserve exact spelling."""
     if not isinstance(value, str) or "\x00" in value or (not value and not allow_empty):
@@ -177,7 +182,7 @@ def _read_net_classes(board: Any, check: Check) -> NetClassFacts:
     memberships: dict[str, NetClassMembership] = {}
     net_codes: set[int] = set()
     check()
-    native_nets = check(_call(board, "GetNetsByName"))
+    native_nets = _nets_by_name(board, check)
     for net in each(_map_values(native_nets, "board nets"), check):
         name = _name(check(_call(net, "GetNetname")), "net name", allow_empty=True)
         code = _integer(check(_call(net, "GetNetCode")), "net code")
@@ -239,7 +244,7 @@ def _read_coupled_nets(board: Any, check: Check) -> CoupledNets:
             "KiCad does not expose native differential-pair recognition (DpCoupledNet)."
         )
     check()
-    native_map = check(_pair_getter(board, "GetNetsByName")())
+    native_map = _nets_by_name(board, check)
     # Installed SWIG map.items() produces opaque owned wxString keys; values()
     # exposes typed NETINFO_ITEM wrappers whose direct getters return strings.
     native_values = tuple(_pair_getter(native_map, "values")())
