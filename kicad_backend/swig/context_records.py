@@ -12,7 +12,7 @@ settings shadow is formatted that way; live items use const Format().
 """
 
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Collection, Iterable
 import hashlib
 import json
 import re
@@ -20,7 +20,7 @@ from threading import Lock
 from typing import Any, Optional
 
 from .. import BackendError
-from ..guards import each, unguarded
+from ..guards import Check, each, unguarded
 from .board_items import (
     collection_items,
     container_items,
@@ -186,12 +186,11 @@ def _normalize_record_tokens(serialized: str) -> str:
 
 
 def settings_records(
-    board: Any, pcbnew_module: Any, check: Callable[[], None] = unguarded
+    board: Any, pcbnew_module: Any, check: Check = unguarded
 ) -> list[str]:
     """Fingerprint a detached settings board; full formatting can update fonts."""
     io_class = getattr(pcbnew_module, "PCB_IO_KICAD_SEXPR", None)
     output_class = getattr(pcbnew_module, "STRING_FORMATTER", None)
-    check()
     if (
         io_class is None
         or output_class is None
@@ -199,47 +198,37 @@ def settings_records(
         or not hasattr(io_class, "FormatBoardToFormatter")
     ):
         if hasattr(board, "GetDesignSettings"):
-            settings = board.GetDesignSettings()
-            check()
+            settings = check(board.GetDesignSettings())
             if hasattr(settings, "GetBoardThickness"):
-                return [f"board-thickness:{int(settings.GetBoardThickness())}"]
+                return [f"board-thickness:{int(check(settings.GetBoardThickness()))}"]
         return []
-    check()
     try:
         with empty_board(pcbnew_module) as settings_board:
+            check()
             # What a getter returns can be the board's own object, so the board
             # has to be there for the setter too.
-            check()
-            design_settings = board.GetDesignSettings()
-            check()
-            settings_board.SetDesignSettings(design_settings)
-            check()
-            enabled_layers = board.GetEnabledLayers()
-            check()
-            settings_board.SetEnabledLayers(enabled_layers)
-            check()
-            layer_ids = tuple(enabled_layers.Seq())
+            check(settings_board.SetDesignSettings(check(board.GetDesignSettings())))
+            enabled_layers = check(board.GetEnabledLayers())
+            check(settings_board.SetEnabledLayers(enabled_layers))
+            layer_ids = tuple(check(enabled_layers.Seq()))
             # Read every setting _copy_settings in impedance/board_copy.py copies
             # for a capture. Title and property substitutions can change visible
             # text without changing a drawing's raw record.
             for suffix in ("PageSettings", "TitleBlock", "Properties"):
-                check()
-                getter = getattr(board, "Get" + suffix, None)
-                if callable(getter):
-                    value = getter()
-                    check()
-                    getattr(settings_board, "Set" + suffix)(value)
-            for suffix in ("LayerName", "LayerType"):
-                check()
                 getter = getattr(board, "Get" + suffix, None)
                 if callable(getter):
                     setter = getattr(settings_board, "Set" + suffix)
-                    for layer_id in each(layer_ids, check):
-                        setter(layer_id, getter(layer_id))
+                    check(setter(check(getter())))
+            for suffix in ("LayerName", "LayerType"):
+                getter = getattr(board, "Get" + suffix, None)
+                if callable(getter):
+                    setter = getattr(settings_board, "Set" + suffix)
+                    for layer_id in layer_ids:
+                        check(setter(layer_id, check(getter(layer_id))))
             output = output_class()
             formatter = io_class()
-            formatter.FormatBoardToFormatter(output, settings_board)
-            serialized = str(output.GetString())
+            check(formatter.FormatBoardToFormatter(output, settings_board))
+            serialized = str(check(output.GetString()))
     except BackendError:
         raise
     except Exception as error:
@@ -394,7 +383,7 @@ def read_context_records(
     pcbnew_module: Any,
     vias: Iterable[Any],
     unplotted_layers: frozenset[str],
-    check: Callable[[], None] = unguarded,
+    check: Check = unguarded,
 ) -> list[str]:
     """Read rendered context, including fills, without changing the live board.
 
@@ -402,12 +391,10 @@ def read_context_records(
     """
     items = [(item, "") for item in vias]
     for method in ("GetFootprints", "GetDrawings", "Zones", "Groups"):
-        check()
         if has_collection(board, method):
             items.extend(
                 (item, method) for item in collection_items(board, method, check)
             )
-    check()
     generators = generator_items(board, pcbnew_module, check)
     items.extend((item, "Generators") for item in generators.items)
     records = []
@@ -430,8 +417,8 @@ def read_context_records(
             "This KiCad version cannot fingerprint PCB context for review."
         )
     for item, collection in each(items, check):
-        formatter.Format(item)
-        serialized = str(formatter.GetStringOutput(True))
+        check(formatter.Format(item))
+        serialized = str(check(formatter.GetStringOutput(True)))
         # Cached plots contain the actual filled polygons. Omitting them from
         # the source revision could reuse old pixels after a live zone refill.
         if collection == "Zones":
@@ -455,13 +442,13 @@ def read_context_records(
             if collection == "Zones":
                 zone_record = serialized
             else:
-                formatter.Format(zone)
-                zone_record = str(formatter.GetStringOutput(True))
+                check(formatter.Format(zone))
+                zone_record = str(check(formatter.GetStringOutput(True)))
             readiness = []
             for name in ("IsFilled", "NeedRefill"):
                 getter = getattr(zone, name, None)
                 if callable(getter):
-                    readiness.append((name, bool(getter())))
+                    readiness.append((name, bool(check(getter()))))
             # Associate flags with this zone, not a sorted multiset that could
             # remain unchanged when two different zones swap readiness states.
             zone_digest = hashlib.sha256(zone_record.encode("utf-8")).hexdigest()

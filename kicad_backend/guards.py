@@ -2,11 +2,24 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any, Optional
+from typing import Any, Optional, Protocol
 
 
-def unguarded() -> None:
+class Check(Protocol):
+    """What a read calls between two things it asks KiCad.
+
+    ``check(item.GetStart())`` hands KiCad's answer on, unless the read has to
+    stop by then. An answer can be a part of the item it is about, as a position
+    is, so it isn't looked at before that.
+    """
+
+    def __call__(self, answer: Any = None) -> Any:
+        """Return ``answer``, or raise to stop the read."""
+
+
+def unguarded(answer: Any = None) -> Any:
     """Allow every read, for a caller whose board stays open meanwhile."""
+    return answer
 
 
 class _Refusal(BaseException):
@@ -24,7 +37,7 @@ class _Refusal(BaseException):
 @contextmanager
 def guarded(
     guard: Optional[Callable[[], None]],  # noqa: UP045
-) -> Iterator[Callable[[], None]]:
+) -> Iterator[Check]:
     """Yield what a read calls before each thing it asks KiCad.
 
     That calls ``guard``, which is called before the block and after it too.
@@ -34,11 +47,12 @@ def guarded(
 
     asked = guard or unguarded
 
-    def check() -> None:
+    def check(answer: Any = None) -> Any:
         try:
             asked()
         except Exception as error:
             raise _Refusal(error) from error
+        return answer
 
     try:
         check()
@@ -55,14 +69,13 @@ def guarded(
     raise refused
 
 
-def each(items: Iterable[Any], check: Callable[[], None]) -> Iterator[Any]:
+def each(items: Iterable[Any], check: Check) -> Iterator[Any]:
     """Yield ``items``, with a check before each is fetched and before it is read.
 
-    There is one before they are listed too, and one before it turns out that
-    there are no more.
+    There is one before they are listed too, and one once there are no more.
     """
     check()
-    for item in items:
+    for item in check(iter(items)):
+        yield check(item)
         check()
-        yield item
-        check()
+    check()

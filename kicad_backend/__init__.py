@@ -228,12 +228,14 @@ class BoardOutput(Protocol):
         copy of a board can have lost its own.
 
         ``guard`` is the caller's, as for the backend's ``info``. It is called
-        before the first read, between reads and after the last. Listing a
-        collection is one read, and so is all that one item says about itself.
+        before the first read, before a collection gives its next item, and
+        after everything KiCad answers, before that is used. Only what doesn't
+        need the board any more is read without it, such as a net class.
 
-        Raise BackendError when KiCad could not give something the facts need,
+        Raise BackendError when what KiCad answers can't be used for the facts,
         and Unsupported on a KiCad before 9, whose pads and vias do not say
-        what copper they have on each layer.
+        what copper they have on each layer. An error of KiCad's own can come
+        out as it is.
         """
         ...
 

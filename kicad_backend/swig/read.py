@@ -14,7 +14,7 @@ from inspect import getattr_static
 from typing import Any, Optional
 
 from .. import BoardChanged
-from ..guards import each, unguarded
+from ..guards import Check, each, unguarded
 from ..records import (
     BoardInfo,
     BoardLayer,
@@ -178,16 +178,14 @@ class _CourtyardLayers:
         return self._known[layer]
 
 
-def board_layer(
-    board: Any, layer: int, check: Callable[[], None] = unguarded
-) -> BoardLayer:
+def board_layer(board: Any, layer: int, check: Check = unguarded) -> BoardLayer:
     """Name one of KiCad's layer numbers, which changed in KiCad 9."""
     name = str(board.GetStandardLayerName(layer))
     check()
     return BoardLayer(name, str(board.GetLayerName(layer)))
 
 
-def read_layers(board: Any, check: Callable[[], None] = unguarded) -> BoardLayers:
+def read_layers(board: Any, check: Check = unguarded) -> BoardLayers:
     """Read which layers a board has and what it calls them.
 
     ``check`` is called before each of the board's getters.

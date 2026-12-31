@@ -6,20 +6,18 @@ how KiCad's bindings hand those collections out, so the IPC backend replaces
 these readers in one place.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ..guards import each, unguarded
+from ..guards import Check, each, unguarded
 from .dialects import select
 
-# These list() their raw container, which no check can stop halfway, and the
-# iterator of the first two fails on SWIG 4.5; reading the raw container avoids
-# both.
+# BOARD.GetTracks() and GetDrawings() list() their raw container, which no check
+# can stop halfway, and whose iterator fails on SWIG 4.5; reading the raw
+# container avoids both.
 _RAW_COLLECTION = {
     "GetTracks": "Tracks",
     "GetDrawings": "Drawings",
-    "GetFootprints": "Footprints",
 }
 
 # Every collection whose items can sit in a group. The tuning tool makes tracks
@@ -28,9 +26,7 @@ _RAW_COLLECTION = {
 _MEMBER_COLLECTIONS = ("GetTracks", "GetDrawings", "Groups", "GetFootprints", "Zones")
 
 
-def container_items(
-    container: Any, check: Callable[[], None] = unguarded
-) -> tuple[Any, ...]:
+def container_items(container: Any, check: Check = unguarded) -> tuple[Any, ...]:
     """Read a pcbnew container, falling back to indexing when SWIG 4.5 lacks next().
 
     KiCad's own iterator casts each item to its concrete class; indexing does
@@ -43,8 +39,7 @@ def container_items(
         check()
     items = []
     for index in each(range(len(container)), check):
-        item = container[index]
-        check()
+        item = check(container[index])
         cast = getattr(item, "Cast", None)
         items.append(cast() if callable(cast) else item)
     return tuple(items)
@@ -59,7 +54,7 @@ def has_collection(board: Any, method: str) -> bool:
 
 
 def collection_items(
-    board: Any, method: str, check: Callable[[], None] = unguarded
+    board: Any, method: str, check: Check = unguarded
 ) -> tuple[Any, ...]:
     """Read the collection ``method`` names, such as GetTracks or Zones.
 
@@ -90,7 +85,7 @@ class GeneratorItems:
 
 
 def generator_items(
-    board: Any, pcbnew: Any, check: Callable[[], None] = unguarded
+    board: Any, pcbnew: Any, check: Check = unguarded
 ) -> GeneratorItems:
     """Read the board's generators, such as tuning patterns, as BOARD_ITEMs.
 
@@ -121,18 +116,17 @@ def generator_items(
     reached: dict[str, Any] = {}
     climbed: set[str] = set()
     for member in members:
-        group = member.GetParentGroup()
+        group = check(member.GetParentGroup())
         while group is not None:
-            check()
-            item = dialect.group_board_item(pcbnew, group)
-            uuid = str(item.m_Uuid.AsString())
+            item = dialect.group_board_item(pcbnew, group, check)
+            uuid = str(check(check(item.m_Uuid).AsString()))
             # Members of one group share the climb above it.
             if uuid in climbed:
                 break
             climbed.add(uuid)
-            if int(item.Type()) == generator_type:
+            if int(check(item.Type())) == generator_type:
                 reached[uuid] = item
-            group = item.GetParentGroup()
+            group = check(item.GetParentGroup())
         if len(reached) == len(listed):
             break
     items = tuple(reached[uuid] for uuid in sorted(reached))

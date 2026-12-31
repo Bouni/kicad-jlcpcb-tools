@@ -18,6 +18,7 @@ from kicad_backend.swig.read import board_identity
 
 from .test_impedance_controls import harness
 from .test_impedance_native_pairing import PairBoard
+from .test_impedance_pad_perimeters import NativePad, NativePolygon
 from .test_impedance_render import FakeArc, FakeSerializer, FakeTrack, FakeVia, pcbnew
 from .test_impedance_text_context import Footprint, NativeText, Table
 
@@ -25,10 +26,7 @@ __all__ = ["harness"]
 
 
 class _Reads:
-    """List what KiCad is asked, and run something inside one of those reads.
-
-    Reads of one item in a row are one read, as the backend's guard has it.
-    """
+    """List what KiCad is asked, and run something inside one of those reads."""
 
     def __init__(self) -> None:
         self.start(0, lambda: None)
@@ -43,10 +41,9 @@ class _Reads:
 
     def add(self, name: str) -> None:
         """Note one read."""
-        if not self.names or self.names[-1] != name:
-            self.names.append(name)
-            if len(self.names) == self._stop:
-                self._action()
+        self.names.append(name)
+        if len(self.names) == self._stop:
+            self._action()
         if self._fails and 0 < self._stop <= len(self.names):
             raise RuntimeError("The board is gone.")
 
@@ -57,17 +54,27 @@ class _Reads:
             yield item
 
 
-def _watched(item: Any, reads: _Reads, name: str, each_getter: bool = False) -> Any:
+def _watched(item: Any, reads: _Reads, name: str) -> Any:
     """Have ``item`` note what KiCad is asked of it, under ``name``."""
     kind = type(item)
 
     class Watched(kind):  # type: ignore[misc, valid-type]
-        """The double itself, whose native names are noted as they are read."""
+        """The double itself, which notes a getter's call and a member's read."""
 
         def __getattribute__(self, attribute: str) -> Any:
             value = kind.__getattribute__(self, attribute)
-            if attribute[0].isupper() or attribute in _NATIVE_ATTRIBUTES:
-                reads.add(f"{name}.{attribute}" if each_getter else name)
+            asked = f"{name}.{attribute}"
+            if attribute in _NATIVE_MEMBERS:
+                reads.add(asked)
+                if attribute == "m_Uuid":
+                    return _watched(_Uuid(value.AsString()), reads, asked)
+            elif attribute[0].isupper() and callable(value):
+
+                def getter(*arguments: Any) -> Any:
+                    reads.add(asked)
+                    return value(*arguments)
+
+                return getter
             return value
 
     Watched.__name__ = kind.__name__
@@ -75,9 +82,20 @@ def _watched(item: Any, reads: _Reads, name: str, each_getter: bool = False) -> 
     return item
 
 
-# What KiCad's own names do not start with a capital for, and the text its
-# formatter makes of an item.
-_NATIVE_ATTRIBUTES = {"this", "m_Uuid", "m_NetSettings", "serialized"}
+# What the bindings give without a call, and the text the formatter makes of an
+# item, which it asks the item for.
+_NATIVE_MEMBERS = {"this", "m_Uuid", "m_NetSettings", "serialized"}
+
+
+class _Uuid:
+    """An item's own identifier, which is a part of the item."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def AsString(self) -> str:
+        """Return the identifier as text."""
+        return self._text
 
 
 class _Uncast:
@@ -95,8 +113,8 @@ class _Uncast:
 class _Container:
     """One of KiCad's own collections, which it is asked for each item of.
 
-    KiCad casts the items of some as it iterates them, which SWIG 4.5 breaks:
-    ``by_index`` has one that can only be indexed.
+    KiCad casts the items of some as it iterates them, which SWIG 4.5 breaks
+    once the iterator is made: ``by_index`` has one that can only be indexed.
     """
 
     def __init__(
@@ -107,6 +125,7 @@ class _Container:
 
     def __iter__(self) -> Iterator[Any]:
         if self._by_index:
+            self._reads.add(f"{self._name} iterator")
             raise AttributeError("'SwigPyIterator' object has no attribute 'next'")
         return self._reads.each(self._name, self._items)
 
@@ -135,18 +154,40 @@ class _Native:
             setattr(self, name, value)
 
 
-def _pad(uuid: str) -> _Native:
-    """Return a rectangular pad on the front."""
-    return _Native(
-        uuid,
-        GetNetname=lambda: "USB_D+",
-        GetNumber=lambda: "1",
-        FlashLayer=lambda layer: layer == 0,
-        GetSize=lambda _layer: SimpleNamespace(x=500_000, y=700_000),
-        ShapePos=lambda _layer: SimpleNamespace(x=0, y=0),
-        GetShape=lambda _layer: 1,
-        GetOrientationDegrees=lambda: 0.0,
-    )
+_ROUNDRECT, _CUSTOM = 3, 6
+_OUTLINE = (((0, 0), (500_000, 0), (0, 500_000)),)
+
+
+def _pad(uuid: str, old: bool) -> NativePad:
+    """Return a pad on all layers: one with round corners, or of any other shape.
+
+    ``old`` bindings give its orientation only as an angle.
+    """
+    pad = NativePad(_ROUNDRECT if uuid.endswith("a") else _CUSTOM, (_OUTLINE,))
+    pad.m_Uuid = SimpleNamespace(AsString=lambda: uuid)
+    pad.GetNumber = lambda: "1"
+    pad.FlashLayer = lambda _layer: True
+    pad.GetRoundRectCornerRadius = lambda _layer: 250_000
+    if old:
+        pad.GetOrientationDegrees = None
+        pad.GetOrientation = lambda: SimpleNamespace(AsDegrees=lambda: 0.0)
+    return pad
+
+
+class _Arc(FakeArc):
+    """An arc that says all KiCad does about one."""
+
+    def GetPosition(self) -> Any:
+        """Return its centre."""
+        return SimpleNamespace(x=0, y=0)
+
+    def GetRadius(self) -> float:
+        """Return its radius."""
+        return 100_000.0
+
+    def TransformShapeToPolygon(self, buffer: Any, *_arguments: Any) -> None:
+        """Fill in its outline."""
+        buffer.polygons = (_OUTLINE,)
 
 
 def _group(uuid: str, reads: _Reads, parent: Any, kind: int = 1) -> Any:
@@ -156,10 +197,15 @@ def _group(uuid: str, reads: _Reads, parent: Any, kind: int = 1) -> Any:
     return _watched(group, reads, f"{uuid} group")
 
 
+def _zone(uuid: str) -> _Native:
+    """Return a zone, or a footprint's rule area."""
+    return _Native(uuid, IsFilled=lambda: True, NeedRefill=lambda: False)
+
+
 class _Part(Footprint):
     """A footprint with two each of pads, fields, graphics and rule areas."""
 
-    def __init__(self, uuid: str, reads: _Reads, by_index: bool) -> None:
+    def __init__(self, uuid: str, reads: _Reads, old: bool) -> None:
         def children(
             kind: str, make: Callable[[str], Any], by_index: bool = False
         ) -> Callable[[], _Container]:
@@ -172,14 +218,14 @@ class _Part(Footprint):
 
         self.m_Uuid = SimpleNamespace(AsString=lambda: uuid)
         self.serialized = f'(footprint "{uuid}" (pad "1" smd rect))'
-        self.Pads = children("pad", _pad)
+        self.Pads = children("pad", lambda name: _pad(name, old))
         self.GetFields = children(
             "field", lambda name: NativeText(name, "R1", "PCB_FIELD")
         )
         self.GraphicalItems = children(
-            "graphic", lambda name: NativeText(name, "4"), by_index
+            "graphic", lambda name: NativeText(name, "4"), old
         )
-        self.Zones = children("area", _Native)
+        self.Zones = children("area", _zone)
 
 
 class _DesignSettings:
@@ -194,10 +240,13 @@ class _DesignSettings:
 
 
 class _Board(PairBoard):
-    """A board with one or more of everything a snapshot is made from."""
+    """A board with one or more of everything a snapshot is made from.
+
+    ``old`` bindings only let its tracks and drawings be read by index.
+    """
 
     def __init__(
-        self, path: str, reads: _Reads, title: str = "", by_index: bool = False
+        self, path: str, reads: _Reads, title: str = "", old: bool = False
     ) -> None:
         super().__init__()
         names = pcbnew().LayerName
@@ -213,7 +262,7 @@ class _Board(PairBoard):
         ) -> Callable[[], _Container]:
             return lambda: _Container(f"{title}{kind}", items, reads, by_index)
 
-        self.path, self.this, self.reads = path, 101, reads
+        self.path, self.this = path, 101
         self.m_Uuid = SimpleNamespace(AsString=lambda: "board")
         net = "USB_D+"
         vias = [FakeVia(net=net, uuid=uuid) for uuid in ("via", "next via")]
@@ -221,22 +270,28 @@ class _Board(PairBoard):
             via.FlashLayer = lambda _layer: True
             via.GetPosition = lambda: SimpleNamespace(x=0, y=0)
             via.GetWidth = lambda _layer: 500_000
-        tracks = FakeTrack(net=net), *vias, FakeArc(net=net, uuid="arc")
-        self.tracks = items(*tracks)
-        self.footprints = items(*(_Part(name, reads, by_index) for name in ("1", "2")))
+        # The arc ends inside the vias, so its outline is read.
+        arc = _Arc(net=net, uuid="arc", end=(100_000, 0))
+        self.tracks = items(FakeTrack(net=net), *vias, arc)
+        self.footprints = items(*(_Part(name, reads, old) for name in ("1", "2")))
         self.texts = items(NativeText("one", "1"), NativeText("two", "2"))
         cells = items(*(NativeText(uuid, "3", "PCB_TABLECELL") for uuid in "ab"))
-        self.table = items(Table(()))[0]
-        self.table.GetCells = container("cells", cells)
-        self.zones = items(_Native("zone", IsFilled=lambda: True), _Native("other"))
+        table = Table((), "(table)")
+        table.GetCells = container("cells", cells)
+        # A text the bindings know only as an item, and one that is no text item.
+        untyped = _Native("5", GetClass=lambda: "PCB_TEXT", Cast=lambda: self.texts[0])
+        other = _Native("6", GetClass=lambda: "PCB_TARGET", GetText=lambda: "6")
+        self.drawings = *self.texts, *items(table, untyped, other)
+        self.zones = items(_zone("zone"), _zone("next zone"))
         self.groups = items(_Native("group"), _Native("next"))
-        self.Tracks = container("tracks", self.tracks, by_index)
-        self.Drawings = container("drawings", (*self.texts, self.table), by_index)
-        self.Footprints = container("footprints", self.footprints)
-        self.Zones = container("zones", self.zones)
-        self.Groups = container("groups", self.groups)
+        self.Tracks = container("tracks", self.tracks, old)
+        self.Drawings = container("drawings", self.drawings, old)
+        # KiCad gives these in one answer.
+        self.GetFootprints = lambda: list(self.footprints)
+        self.Zones = lambda: self.zones
+        self.Groups = lambda: self.groups
         # Pointers the bindings have no class for.
-        self.Generators = container("generators", (object(), object()))
+        self.Generators = lambda: (object(), object())
         self.GetNetsByName = container("nets", tuple(self.nets.values()))
         for item in (*self.tracks, *self.texts):
             item.serialized = f'(item "{item.m_Uuid.AsString()}")'
@@ -244,8 +299,7 @@ class _Board(PairBoard):
             item.GetClass = lambda: "PCB_TRACK"
         for item in (
             *self.tracks,
-            *self.texts,
-            self.table,
+            *self.drawings,
             *self.footprints,
             *self.zones,
             *self.groups,
@@ -264,11 +318,7 @@ class _Board(PairBoard):
             _DesignSettings(self.settings), reads, f"{title}design settings"
         )
         self.GetStandardLayerName = self.GetLayerName = names
-        _watched(self, reads, f"{title}board", each_getter=True)
-
-    def DpCoupledNet(self, native: Any) -> Any:
-        self.reads.add(f"partner of {native.name}")
-        return super().DpCoupledNet(native)
+        _watched(self, reads, f"{title}board")
 
     def GetFileName(self) -> str:
         return self.path
@@ -287,11 +337,8 @@ class _Board(PairBoard):
         return self.design_settings
 
     def GetTracks(self) -> list[Any]:
-        """List them all at once, as KiCad's bindings do for these three."""
+        """List them all at once, as KiCad's bindings do for these two."""
         return list(self.Tracks())
-
-    def GetFootprints(self) -> list[Any]:
-        return list(self.Footprints())
 
     def GetDrawings(self) -> list[Any]:
         return list(self.Drawings())
@@ -323,14 +370,16 @@ class _SettingsBoard:
         self._reads = reads
 
     def __getattr__(self, name: str) -> Callable[..., None]:
-        """Take any setting, and note those that are the open board's own object."""
+        """Take any setting: some are the open board's own object."""
         assert name.startswith("Set")
-        copied = name in {"SetLayerName", "SetLayerType"}
-        return lambda *_values: None if copied else self._reads.add(name)
+        return lambda *_values: self._reads.add(name)
 
 
-def _editor(reads: _Reads) -> SimpleNamespace:
-    """Return a pcbnew module that gives a snapshot everything it asks for."""
+def _editor(reads: _Reads, old: bool) -> SimpleNamespace:
+    """Return a pcbnew module that gives a snapshot everything it asks for.
+
+    ``old`` bindings can't write settings, and have no class for a table's cells.
+    """
 
     class Formatter(FakeSerializer):
         """Write items, and the settings of a board KiCad loaded from a file."""
@@ -340,19 +389,34 @@ def _editor(reads: _Reads) -> SimpleNamespace:
             reads.add("LoadBoard")
             return _SettingsBoard(reads)
 
+        def GetStringOutput(self, clear: bool) -> str:
+            """Return the item last written."""
+            reads.add("GetStringOutput")
+            return super().GetStringOutput(clear)
+
         def FormatBoardToFormatter(self, _output: Any, _board: Any) -> None:
             """Write a board without settings."""
             reads.add("FormatBoardToFormatter")
 
+    def noted(name: str, answer: Callable[..., Any]) -> Callable[..., Any]:
+        """Have a function of the module's own noted as well."""
+        return lambda *arguments: (reads.add(name), answer(*arguments))[1]
+
     module = pcbnew()
+    module.LayerName = noted("LayerName", module.LayerName)
     module.PCB_IO_KICAD_SEXPR = Formatter
-    module.STRING_FORMATTER = lambda: SimpleNamespace(GetString=lambda: "(kicad_pcb)")
     module.BOARD = SimpleNamespace(__swig_destroy__=lambda _board: None)
     module.BOARD_ITEM = type("BOARD_ITEM", (), {})
-    module.Cast_to_BOARD_ITEM = lambda item: item
+    module.Cast_to_BOARD_ITEM = noted("Cast_to_BOARD_ITEM", lambda item: item)
     module.PCB_GENERATOR_T = 21
-    module.PCB_TABLECELL = NativeText
-    module.PAD_SHAPE_RECT = 1
+    if not old:
+        module.PCB_TABLECELL = NativeText
+        module.STRING_FORMATTER = lambda: SimpleNamespace(
+            GetString=noted("GetString", lambda: "(kicad_pcb)")
+        )
+    module.PAD_SHAPE_ROUNDRECT = _ROUNDRECT
+    module.SHAPE_POLY_SET = NativePolygon
+    module.ERROR_INSIDE, module.ERROR_OUTSIDE = "inside", "outside"
     module.GetMajorMinorVersion = lambda: "10.0"
     return module
 
@@ -367,11 +431,11 @@ class _View(SwigBoardView):
 
 
 def _backend(
-    path: str, reads: _Reads, of_view: bool, by_index: bool = False
+    path: str, reads: _Reads, of_view: bool, old: bool = False
 ) -> tuple[SwigBackend, Optional[_View], Any]:
     """Return a backend over a board, a view if ``of_view``, and their pcbnew."""
-    module = _editor(reads)
-    board = _Board(path, reads, by_index=by_index)
+    module = _editor(reads, old)
+    board = _Board(path, reads, old=old)
 
     def get_board() -> Any:
         reads.add("GetBoard")
@@ -380,21 +444,16 @@ def _backend(
     module.GetBoard = get_board
     view = None
     if of_view:
-        copy = _Board(path, reads, "copy's ", by_index)
+        copy = _Board(path, reads, "copy's ", old)
         view = _View(copy, get_board, module)
     return SwigBackend(module), view, module
 
 
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("of_view", [False, True])
-@pytest.mark.parametrize("writes_settings", [False, True])
-@pytest.mark.parametrize("by_index", [False, True])
+@pytest.mark.parametrize("old", [False, True])
 def test_controls_closed_inside_any_read_ask_nothing_more(
-    harness: SimpleNamespace,
-    by_index: bool,
-    writes_settings: bool,
-    of_view: bool,
-    fails: bool,
+    harness: SimpleNamespace, old: bool, of_view: bool, fails: bool
 ) -> None:
     """Neither the open board nor the copy an output is made from is read on.
 
@@ -404,13 +463,11 @@ def test_controls_closed_inside_any_read_ask_nothing_more(
     def read_closing_at(stop: int) -> tuple[Optional[Exception], list[str]]:
         """Close inside one read; return the refusal and what KiCad was asked."""
         reads = _Reads()
-        backend, view, module = _backend(harness.board_path, reads, of_view, by_index)
+        backend, view, module = _backend(harness.board_path, reads, of_view, old)
         harness.parent.pcbnew = module
         controls = harness.integration.ImpedanceControls(
             harness.parent, harness.toolbar, backend
         )
-        if not writes_settings:
-            del module.STRING_FORMATTER
         reads.start(stop, controls.close, fails)
         try:
             snapshot = controls.snapshot_output(view)
@@ -480,11 +537,11 @@ class _Refused(Exception):
     """What a caller's guard raises once the board it reads is gone."""
 
 
-@pytest.mark.parametrize("by_index", [False, True])
+@pytest.mark.parametrize("old", [False, True])
 @pytest.mark.parametrize("of_view", [False, True])
 @pytest.mark.parametrize("read", ["info", "layers", "copper_facts"])
 def test_a_refusal_comes_before_what_a_released_board_answers(
-    read: str, of_view: bool, by_index: bool
+    read: str, of_view: bool, old: bool
 ) -> None:
     """Its errors become no BackendError, nor a part of the facts."""
 
@@ -495,7 +552,7 @@ def test_a_refusal_comes_before_what_a_released_board_answers(
         its refusal came out, and what KiCad was asked.
         """
         reads = _Reads()
-        backend, view, _module = _backend("/board.kicad_pcb", reads, of_view, by_index)
+        backend, view, _module = _backend("/board.kicad_pcb", reads, of_view, old)
         released = stop == 0
         checks: list[int] = []
 
@@ -516,7 +573,7 @@ def test_a_refusal_comes_before_what_a_released_board_answers(
             elif read == "layers":
                 output.layers(guard)
             else:
-                output.copper_facts(frozenset(), lambda _arc, _lands: False, guard)
+                output.copper_facts(frozenset(), lambda _arc, _lands: True, guard)
         except _Refused:
             return checks, True, reads.names
         return checks, False, reads.names
@@ -533,18 +590,37 @@ def test_a_collection_is_not_listed_without_a_check() -> None:
     """KiCad can hand out its own container, which it lists only when asked."""
     calls: list[str] = []
 
+    class Listing:
+        """Note each time it is asked for one more."""
+
+        def __init__(self) -> None:
+            self._items = iter(("first", "second"))
+
+        def __iter__(self) -> Iterator[str]:
+            return self
+
+        def __next__(self) -> str:
+            calls.append("next")
+            return next(self._items)
+
     class Container:
         """Note when it is listed."""
 
         def __iter__(self) -> Iterator[str]:
             calls.append("list")
-            return iter(("first", "second"))
+            return Listing()
 
-    for item in each(Container(), lambda: calls.append("check")):
+    def check(answer: Any = None) -> Any:
+        calls.append("check")
+        return answer
+
+    for item in each(Container(), check):
         calls.append(item)
     assert calls == [
-        *("check", "list", "check", "first"),
-        *("check", "check", "second", "check"),
+        *("check", "list", "check"),
+        *("next", "check", "first", "check"),
+        *("next", "check", "second", "check"),
+        *("next", "check"),
     ]
 
 

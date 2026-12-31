@@ -12,7 +12,7 @@ import math
 from typing import Any, Optional
 
 from .. import BackendError
-from ..guards import each, unguarded
+from ..guards import Check, each, unguarded
 from ..records import CopperFacts, CopperLand, CopperPolygon, CopperTrack, NetClassFacts
 from .board_items import collection_items, has_collection
 from .context_records import read_context_records
@@ -33,20 +33,17 @@ def _canonical_layer_name(layer_id: int, pcbnew: Any) -> str:
     raise BackendError(f"Cannot resolve copper layer {layer_id}.")
 
 
-def copper_layers(
-    board: Any, pcbnew: Any, check: Callable[[], None] = unguarded
-) -> dict[str, int]:
+def copper_layers(board: Any, pcbnew: Any, check: Check = unguarded) -> dict[str, int]:
     """Return enabled copper names in physical stack order using runtime IDs."""
     try:
-        enabled = board.GetEnabledLayers()  # The board's own set, not a copy of it.
-        check()
-        layer_ids = tuple(enabled.CuStack())
+        enabled = check(board.GetEnabledLayers())
+        layer_ids = tuple(check(enabled.CuStack()))
     except AttributeError as error:
         raise BackendError("KiCad cannot enumerate enabled copper layers.") from error
     layers = {}
     for layer_id in layer_ids:
         if hasattr(pcbnew, "LayerName"):
-            name = str(pcbnew.LayerName(layer_id))
+            name = str(check(pcbnew.LayerName(layer_id)))
         else:
             name = _canonical_layer_name(layer_id, pcbnew)
         if not name.endswith(".Cu") or name in layers:
@@ -60,41 +57,43 @@ def _point(value: Any) -> _Point:
     return int(value.x), int(value.y)
 
 
-def _uuid(item: Any) -> str:
+def _uuid(item: Any, check: Check) -> str:
     """Return an item's UUID, or "" for one that has none."""
-    getter = getattr(getattr(item, "m_Uuid", None), "AsString", None)
-    return str(getter()) if callable(getter) else ""
+    getter = getattr(check(getattr(item, "m_Uuid", None)), "AsString", None)
+    return str(check(getter())) if callable(getter) else ""
 
 
-def _net(item: Any) -> str:
+def _net(item: Any, check: Check) -> str:
     """Return the name of an item's net, or "" for none."""
-    return str(item.GetNetname()) if hasattr(item, "GetNetname") else ""
+    return str(check(item.GetNetname())) if hasattr(item, "GetNetname") else ""
 
 
-def _is_via(item: Any, pcbnew: Any) -> bool:
+def _is_via(item: Any, pcbnew: Any, check: Check) -> bool:
     """Exclude vias before inspecting the PCB_TRACK base-class API."""
     via_class = getattr(pcbnew, "PCB_VIA", None)
     if isinstance(via_class, type) and isinstance(item, via_class):
         return True
     class_name = (
-        str(item.GetClass()) if hasattr(item, "GetClass") else type(item).__name__
+        str(check(item.GetClass()))
+        if hasattr(item, "GetClass")
+        else type(item).__name__
     )
     return "VIA" in class_name.upper()
 
 
-def _is_arc(item: Any, pcbnew: Any) -> bool:
+def _is_arc(item: Any, pcbnew: Any, check: Check) -> bool:
     """Recognize native arcs even when bindings omit their midpoint getter."""
     arc_class = getattr(pcbnew, "PCB_ARC", None)
     if isinstance(arc_class, type) and isinstance(item, arc_class):
         return True
     class_getter = getattr(item, "GetClass", None)
     return hasattr(item, "GetMid") or (
-        callable(class_getter) and str(class_getter()).upper() == "PCB_ARC"
+        callable(class_getter) and str(check(class_getter())).upper() == "PCB_ARC"
     )
 
 
 def _polygons(
-    item: Any, layer_id: int, pcbnew: Any, *, outside: bool = False
+    item: Any, layer_id: int, pcbnew: Any, check: Check, *, outside: bool = False
 ) -> tuple[CopperPolygon, ...]:
     """Copy native copper contours, never retaining their owner or SWIG vertices.
 
@@ -105,6 +104,7 @@ def _polygons(
     native = pcbnew.SHAPE_POLY_SET()
     location = pcbnew.ERROR_OUTSIDE if outside else pcbnew.ERROR_INSIDE
     item.TransformShapeToPolygon(native, layer_id, 0, 1, location)
+    check()  # What follows reads the copy.
     polygons: list[CopperPolygon] = []
     for index in range(native.OutlineCount()):
         chains = (native.Outline(index),) + tuple(
@@ -128,7 +128,9 @@ def _polygons(
     return tuple(polygons)
 
 
-def _flashed_layers(item: Any, layers: dict[str, int]) -> list[tuple[str, int]]:
+def _flashed_layers(
+    item: Any, layers: dict[str, int], check: Check
+) -> list[tuple[str, int]]:
     """Return the copper layers KiCad says an item has a land on.
 
     A layer it merely belongs to can have none: KiCad drops unused lands.
@@ -139,21 +141,21 @@ def _flashed_layers(item: Any, layers: dict[str, int]) -> list[tuple[str, int]]:
     flashed = []
     for name, layer_id in layers.items():
         try:
-            if flash(layer_id):
+            if check(flash(layer_id)):
                 flashed.append((name, layer_id))
         except _UNREADABLE:
-            continue
+            check()
     return flashed
 
 
-def _via_lands(via: Any, layers: dict[str, int]) -> list[CopperLand]:
+def _via_lands(via: Any, layers: dict[str, int], check: Check) -> list[CopperLand]:
     """Read a via's land on each copper layer it has one on."""
-    flashed = _flashed_layers(via, layers)
+    flashed = _flashed_layers(via, layers, check)
     if not flashed:
         return []
-    uuid, net = _uuid(via), _net(via)
+    uuid, net = _uuid(via, check), _net(via, check)
     try:
-        center = _point(via.GetPosition())
+        center = _point(check(via.GetPosition()))
     except _UNREADABLE:
         return []
     lands = []
@@ -161,8 +163,9 @@ def _via_lands(via: Any, layers: dict[str, int]) -> list[CopperLand]:
         try:
             # KiCad 10 padstacks may have different diameters on each layer.
             # The inherited no-argument width is not physical-layer evidence.
-            width = int(via.GetWidth(layer_id))
+            width = int(check(via.GetWidth(layer_id)))
         except _UNREADABLE:
+            check()
             continue
         if width > 0:
             lands.append(
@@ -171,13 +174,13 @@ def _via_lands(via: Any, layers: dict[str, int]) -> list[CopperLand]:
     return lands
 
 
-def _rotation_deg(pad: Any) -> float:
+def _rotation_deg(pad: Any, check: Check) -> float:
     """Read pad orientation in degrees for local-frame containment."""
     getter = getattr(pad, "GetOrientationDegrees", None)
     if callable(getter):
-        return float(getter())
+        return float(check(getter()))
     # An angle that does not say it is in degrees could be in any unit.
-    return float(pad.GetOrientation().AsDegrees())
+    return float(check(pad.GetOrientation()).AsDegrees())
 
 
 def _shape_name(shape: Any, pcbnew: Any) -> str:
@@ -190,17 +193,17 @@ def _shape_name(shape: Any, pcbnew: Any) -> str:
 
 
 def _pad_lands(
-    pad: Any, footprint_uuid: str, layers: dict[str, int], pcbnew: Any
+    pad: Any, footprint_uuid: str, layers: dict[str, int], pcbnew: Any, check: Check
 ) -> list[CopperLand]:
     """Read a pad's land on each copper layer it has one on."""
-    flashed = _flashed_layers(pad, layers)
+    flashed = _flashed_layers(pad, layers, check)
     if not flashed:
         return []
-    uuid, net = _uuid(pad), _net(pad)
+    uuid, net = _uuid(pad, check), _net(pad, check)
     number_getter = getattr(pad, "GetNumber", None)
-    number = str(number_getter()) if callable(number_getter) else ""
+    number = str(check(number_getter())) if callable(number_getter) else ""
     try:
-        rotation = _rotation_deg(pad)
+        rotation = _rotation_deg(pad, check)
     except _UNREADABLE:
         return []
     if not math.isfinite(rotation):
@@ -210,17 +213,19 @@ def _pad_lands(
         try:
             # No-argument size/shape are F.Cu compatibility getters.
             # ShapePos includes the native layer offset and its rotation.
-            size = pad.GetSize(layer_id)
-            width, height = int(size.x), int(size.y)
-            center = _point(pad.ShapePos(layer_id))
-            shape = _shape_name(pad.GetShape(layer_id), pcbnew)
+            width, height = _point(check(pad.GetSize(layer_id)))
+            center = _point(check(pad.ShapePos(layer_id)))
+            shape = _shape_name(check(pad.GetShape(layer_id)), pcbnew)
             radius = (
-                int(pad.GetRoundRectCornerRadius(layer_id))
+                int(check(pad.GetRoundRectCornerRadius(layer_id)))
                 if shape == "roundrect"
                 else 0
             )
-            polygons = _polygons(pad, layer_id, pcbnew) if shape == "polygon" else ()
+            polygons = (
+                _polygons(pad, layer_id, pcbnew, check) if shape == "polygon" else ()
+            )
         except _UNREADABLE:
+            check()
             continue
         if width <= 0 or height <= 0 or (shape == "polygon" and not polygons):
             continue
@@ -245,14 +250,15 @@ def _pad_lands(
     return lands
 
 
-def _arc_center(arc: Any) -> tuple[Optional[_Point], Optional[float]]:  # noqa: UP045
+def _arc_center(arc: Any, check: Check) -> tuple[Optional[_Point], Optional[float]]:  # noqa: UP045
     """Return an arc's centre and radius, or None for each KiCad does not give."""
     center_getter = getattr(arc, "GetPosition", None)
     radius_getter = getattr(arc, "GetRadius", None)
     try:
-        center = _point(center_getter()) if callable(center_getter) else None
-        radius = float(radius_getter()) if callable(radius_getter) else math.nan
+        center = _point(check(center_getter())) if callable(center_getter) else None
+        radius = float(check(radius_getter())) if callable(radius_getter) else math.nan
     except _UNREADABLE:
+        check()
         return None, None
     return center, radius if math.isfinite(radius) and radius > 0 else None
 
@@ -263,39 +269,45 @@ def _track(
     lands: Sequence[CopperLand],
     pcbnew: Any,
     wants_outline: _WantsOutline,
+    check: Check,
 ) -> CopperTrack:
     """Read a track segment or an arc."""
-    start, end = _point(item.GetStart()), _point(item.GetEnd())
     track = CopperTrack(
-        _uuid(item), layer, str(item.GetNetname()), int(item.GetWidth()), start, end
+        _uuid(item, check),
+        layer,
+        str(check(item.GetNetname())),
+        int(check(item.GetWidth())),
+        _point(check(item.GetStart())),
+        _point(check(item.GetEnd())),
     )
-    if not _is_arc(item, pcbnew):
+    if not _is_arc(item, pcbnew, check):
         return track
     midpoint = getattr(item, "GetMid", None)
     if not callable(midpoint):
         raise BackendError("KiCad cannot read the native arc midpoint.")
-    center, radius = _arc_center(item)
+    center, radius = _arc_center(item, check)
     arc = replace(
         track,
-        arc_mid_nm=_point(midpoint()),
+        arc_mid_nm=_point(check(midpoint())),
         arc_center_nm=center,
         arc_radius_nm=radius,
     )
     if not wants_outline(arc, lands):
         return arc
     try:
-        outline = _polygons(item, int(item.GetLayer()), pcbnew, outside=True)
+        layer_id = int(check(item.GetLayer()))
+        outline = _polygons(item, layer_id, pcbnew, check, outside=True)
     except _UNREADABLE:
         return arc
     return replace(arc, outline=outline)
 
 
-def _bounds(board: Any) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+def _bounds(board: Any, check: Check) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
     """Return the box around the board's edges, or None for a board without any."""
     getter = getattr(board, "GetBoardEdgesBoundingBox", None)
     if not callable(getter):
         return None
-    box = getter()
+    box = check(getter())
     left, top = int(box.GetX()), int(box.GetY())
     right, bottom = left + int(box.GetWidth()), top + int(box.GetHeight())
     return (left, top, right, bottom) if right > left and bottom > top else None
@@ -306,22 +318,22 @@ def read_lands(
     vias: Iterable[Any],
     layers: dict[str, int],
     pcbnew: Any,
-    check: Callable[[], None] = unguarded,
+    check: Check = unguarded,
 ) -> tuple[CopperLand, ...]:
     """Read every via's and pad's lands, in board order."""
     lands: list[CopperLand] = []
     for via in each(vias, check):
-        lands.extend(_via_lands(via, layers))
+        lands.extend(_via_lands(via, layers, check))
     footprints = (
         collection_items(board, "GetFootprints", check)
         if has_collection(board, "GetFootprints")
         else ()
     )
     for footprint in each(footprints, check):
-        uuid = _uuid(footprint)
+        uuid = _uuid(footprint, check)
         pads = footprint.Pads() if hasattr(footprint, "Pads") else ()
         for pad in each(pads, check):
-            lands.extend(_pad_lands(pad, uuid, layers, pcbnew))
+            lands.extend(_pad_lands(pad, uuid, layers, pcbnew, check))
     return tuple(lands)
 
 
@@ -331,30 +343,29 @@ def read_copper_facts(
     pcbnew: Any,
     unplotted_layers: frozenset[str],
     wants_outline: _WantsOutline,
-    check: Callable[[], None] = unguarded,
+    check: Check = unguarded,
 ) -> CopperFacts:
     """Read ``board``'s copper and what surrounds it, without changing the board.
 
     The caller reads the net classes, which may not be this board's own.
-    ``check`` is called before each of the board's own getters and each item.
+    ``check`` is called before the first thing KiCad is asked and after each.
     """
     check()
     layers = copper_layers(board, pcbnew, check)
     names = {layer_id: name for name, layer_id in layers.items()}
     vias, routed = [], []
-    check()
     for item in each(collection_items(board, "GetTracks", check), check):
-        (vias if _is_via(item, pcbnew) else routed).append(item)
+        (vias if _is_via(item, pcbnew, check) else routed).append(item)
     lands = read_lands(board, vias, layers, pcbnew, check)
-    tracks = tuple(
-        _track(item, names[int(item.GetLayer())], lands, pcbnew, wants_outline)
-        for item in each(routed, check)
-        if int(item.GetLayer()) in names
-    )
-    bounds = _bounds(board)
+    tracks = []
+    for item in each(routed, check):
+        layer = names.get(int(check(item.GetLayer())))
+        if layer is not None:
+            tracks.append(_track(item, layer, lands, pcbnew, wants_outline, check))
+    bounds = _bounds(board, check)
     return CopperFacts(
         tuple(layers),
-        tracks,
+        tuple(tracks),
         lands,
         bounds,
         net_classes,

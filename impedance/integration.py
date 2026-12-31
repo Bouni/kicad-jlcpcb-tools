@@ -44,10 +44,10 @@ from .service import (
 from .source_reader import SourceSnapshotChanged, SourceSnapshotReader
 from .stackup_model import WidthResult
 
-try:
+if "." in __package__:
     from ..kicad_backend import Unsupported
     from ..kicad_backend.guards import guarded
-except ImportError:  # impedance loaded on its own, as the tests and tools do
+else:  # impedance loaded on its own, as the tests and tools do
     from kicad_backend import Unsupported
     from kicad_backend.guards import guarded
 
