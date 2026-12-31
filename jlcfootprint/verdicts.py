@@ -9,10 +9,12 @@ connection, so the worker thread may write while the main thread reads.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 import time
 from typing import Optional
@@ -25,7 +27,7 @@ from .resolver import APPLIED_STATUSES, Verdict
 CONNECT_TIMEOUT_S = 5.0
 
 
-def verdict_key(pads: list[Pad]) -> str:
+def verdict_key(pads: Sequence[Pad]) -> str:
     """Return the key a verdict is stored under: the pad geometry plus the pin functions.
 
     Two footprints with the same pads but swapped K/A functions need opposite
@@ -87,12 +89,15 @@ CREATE TABLE IF NOT EXISTS footprint_verdict (
 );
 """
 
+# What the check says of a part it has no verdict for yet: its data has not
+# arrived, or could not be had, with the reason in ``notes``.  Neither is stored.
 PENDING = "pending"
+FAILED = "failed"
 
 
-@dataclass
+@dataclass(frozen=True)
 class StoredVerdict:
-    """One row of ``footprint_verdict``."""
+    """One row of ``footprint_verdict``, or the state of a part still without a verdict."""
 
     lcsc: str
     footprint_hash: str
@@ -123,7 +128,7 @@ class StoredVerdict:
 
     @property
     def source(self) -> str:
-        """Return where the emitted rotation comes from: ``override``, ``derived`` or ``raw``."""
+        """Return where the emitted rotation comes from: ``override`` or ``derived``, or ``raw`` for none."""
         if self.override_rotation is not None:
             return "override"
         if self.rotation is not None and self.status in APPLIED_STATUSES:
@@ -134,7 +139,7 @@ class StoredVerdict:
     def emitted_rotation(self) -> Optional[int]:
         """Return the correction the CPL applies: the override, else a green or yellow rotation.
 
-        None leaves the part at its raw angle.
+        None leaves the part to the correction rules.
         """
         if self.override_rotation is not None:
             return self.override_rotation
@@ -146,25 +151,24 @@ class StoredVerdict:
     def origin(self) -> Optional[tuple[float, float]]:
         """Return the package origin the CPL may place this part at, or None.
 
-        Only a green or yellow row has one.  An override changes the rotation only,
-        so an overridden green or yellow row keeps its origin.  A row marked pending
-        keeps the two columns but reports no origin until it is resolved again and
-        they are rewritten, so a part waiting for its data goes out at the CPL's
-        own pad-box centre, not at an origin it may no longer have.
+        Only a green or yellow verdict has one.  It belongs to the derived rotation:
+        with an override that turns the part differently the pads would miss, so
+        such a part is placed by the middle of its pads.
         """
         if self.status not in APPLIED_STATUSES:
+            return None
+        if self.override_rotation not in (None, self.rotation):
             return None
         if self.origin_dx_mm is None or self.origin_dy_mm is None:
             return None
         return (self.origin_dx_mm, self.origin_dy_mm)
 
     @property
-    def display_text(self) -> str:
-        """Return the emitted rotation as text, or "raw" when the CPL keeps the raw angle.
+    def display_text(self) -> Optional[str]:
+        """Return the emitted rotation as text, None for none.
 
         A derived green rotation reads "180°", a yellow one "90° !" and an override
-        "270° set".  A pending row reads "raw", which is what the CPL emits for it
-        until it is resolved.
+        "270° set".  A part still waiting for its verdict reads "pending".
         """
         if self.override_rotation is not None:
             return f"{self.override_rotation}° set"
@@ -174,7 +178,7 @@ class StoredVerdict:
                 if self.status == "yellow"
                 else f"{self.rotation}°"
             )
-        return "raw"
+        return PENDING if self.status == PENDING else None
 
 
 _COLUMNS = tuple(field.name for field in fields(StoredVerdict))
@@ -185,6 +189,7 @@ class VerdictStore:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = str(db_path)
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as con, con:
             con.executescript(SCHEMA)
 
@@ -201,10 +206,15 @@ class VerdictStore:
     def get(self, lcsc: str, footprint_hash: str) -> Optional[StoredVerdict]:
         """Return the stored verdict for one part on one pad geometry, or None."""
         with closing(self.connect()) as con:
-            row = con.execute(
-                "SELECT * FROM footprint_verdict WHERE lcsc = ? AND footprint_hash = ?",
-                (lcsc, footprint_hash),
-            ).fetchone()
+            return self._read(con, lcsc, footprint_hash)
+
+    def _read(
+        self, con: sqlite3.Connection, lcsc: str, footprint_hash: str
+    ) -> Optional[StoredVerdict]:
+        row = con.execute(
+            "SELECT * FROM footprint_verdict WHERE lcsc = ? AND footprint_hash = ?",
+            (lcsc, footprint_hash),
+        ).fetchone()
         return None if row is None else self._from_row(row)
 
     def all(self) -> list[StoredVerdict]:
@@ -215,35 +225,6 @@ class VerdictStore:
             ).fetchall()
         return [self._from_row(row) for row in rows]
 
-    def mark_pending(
-        self,
-        lcsc: str,
-        footprint_hash: str,
-        footprint_name: str,
-        now: Optional[float] = None,
-    ) -> None:
-        """Record that a part is waiting for its EasyEDA data.
-
-        A new row is created pending.  An existing row turns pending with its
-        rotation, method, fit and notes cleared; its override, its origin columns
-        and its other measurements stay until the next ``save``.
-        """
-        with closing(self.connect()) as con, con:
-            con.execute(
-                "INSERT INTO footprint_verdict (lcsc, footprint_hash, footprint_name, status,"
-                " resolved_at) VALUES (?, ?, ?, ?, ?)"
-                " ON CONFLICT(lcsc, footprint_hash) DO UPDATE SET status = excluded.status,"
-                " footprint_name = excluded.footprint_name, rotation = NULL, method = NULL,"
-                " fit = NULL, notes = NULL, resolved_at = excluded.resolved_at",
-                (
-                    lcsc,
-                    footprint_hash,
-                    footprint_name,
-                    PENDING,
-                    int(time.time() if now is None else now),
-                ),
-            )
-
     def save(
         self,
         lcsc: str,
@@ -253,7 +234,10 @@ class VerdictStore:
         verdict: Verdict,
         now: Optional[float] = None,
     ) -> StoredVerdict:
-        """Store a resolver verdict, keeping any override already on the row.
+        """Store a resolver verdict, keeping any override already on the row, and return the row.
+
+        A verdict equal to the row's leaves the row alone, its time included, so
+        judging a whole board again writes only what changed.
 
         The origin columns follow the verdict's own rule: a green or yellow verdict
         writes JLC's package origin, everything else writes NULL, so a part that
@@ -288,17 +272,20 @@ class VerdictStore:
         columns = [column for column in _COLUMNS if column not in kept]
         updates = ",".join(f"{column} = excluded.{column}" for column in columns[2:])
         with closing(self.connect()) as con, con:
+            held = self._read(con, lcsc, footprint_hash)
+            if held is not None:
+                stored = replace(
+                    stored, **{column: getattr(held, column) for column in kept}
+                )
+                if replace(stored, resolved_at=held.resolved_at) == held:
+                    return held
             con.execute(
                 f"INSERT INTO footprint_verdict ({','.join(columns)})"
                 f" VALUES ({','.join('?' for _ in columns)})"
                 f" ON CONFLICT(lcsc, footprint_hash) DO UPDATE SET {updates}",
                 tuple(getattr(stored, column) for column in columns),
             )
-            row = con.execute(
-                "SELECT * FROM footprint_verdict WHERE lcsc = ? AND footprint_hash = ?",
-                (lcsc, footprint_hash),
-            ).fetchone()
-        return self._from_row(row)
+        return stored
 
     def set_override(
         self, lcsc: str, footprint_hash: str, rotation: Optional[int], note: str = ""
@@ -312,11 +299,7 @@ class VerdictStore:
             )
 
     def delete(self, lcsc: str, footprint_hash: str) -> None:
-        """Drop one verdict row outright, its override included.
-
-        ``mark_pending`` keeps the row and its override; this removes both, so the
-        part's next verdict starts with no override.
-        """
+        """Drop one verdict row outright, its override included."""
         with closing(self.connect()) as con, con:
             con.execute(
                 "DELETE FROM footprint_verdict WHERE lcsc = ? AND footprint_hash = ?",

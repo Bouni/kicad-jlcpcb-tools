@@ -21,7 +21,12 @@ from .correction_data import AnyCorrection
 from .fabrication import Fabrication, FabricationInputs
 from .fabrication_archive import ArchiveEntry
 from .generate_hooks import format_hook_error
-from .generation_review import Finding, Severity, needs_review
+from .generation_review import (
+    Finding,
+    Severity,
+    command_line_not_checked_finding,
+    needs_review,
+)
 from .impedance.integration import ImpedanceExport
 from .lcsc import Lcsc
 from .legacy_part_migration import missing_legacy_assignments
@@ -182,7 +187,12 @@ def generate_board(args: Namespace, settings: dict[str, Any]) -> None:
         )
         backend = stack.enter_context(open_board(args.board))
         session = PluginSession(backend, _Console(), _Catalog(catalog))
-        session.settings = settings if args.run_hooks else {**settings, "hooks": {}}
+        # The footprint check asks EasyEDA and keeps the answers in the editor's data
+        # folder. A command-line run works offline and without that folder, so the
+        # placement corrections decide.
+        session.settings = {**settings, "jlcfootprint": {}}
+        if not args.run_hooks:
+            session.settings["hooks"] = {}
         project, variants = _open_project(session, args)
         db = Path(session.store.dbfile)
 
@@ -230,6 +240,8 @@ def generate_board(args: Namespace, settings: dict[str, Any]) -> None:
         run.check()
         legacy = _legacy_findings(session, variants)
         run.findings.extend(legacy)
+        if settings["jlcfootprint"].get("enabled"):
+            run.findings.append(command_line_not_checked_finding())
         plan = impedance.preflight(args.layers)
         if args.require_impedance and plan is None:
             raise RuntimeError(

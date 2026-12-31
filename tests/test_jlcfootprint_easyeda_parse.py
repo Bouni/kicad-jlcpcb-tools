@@ -81,18 +81,15 @@ def test_parse_symbol_pins_reads_number_and_label():
         "P~show~0~1~25~0~0~gge27~0^^25~0^^M 25 0 h -10~#880000^^0~12~3~0~A~end~~~#0000FF"
         "^^0~18~-1~0~1~start~~~#0000FF^^0~18~0^^0~M 15 -3 L 12 0 L 15 3"
     )
-    pins, skipped = parse_symbol_pins(
-        [shape, "PL~-2 -5~#880000~1~0~none~gge41~0", "P~show"]
-    )
-    assert (pins, skipped) == ([SymbolPin("1", "A")], 1)
+    pins = parse_symbol_pins([shape, "PL~-2 -5~#880000~1~0~none~gge41~0", "P~show"])
+    assert pins == [SymbolPin("1", "A")]
 
 
-def test_a_classic_pin_without_a_number_is_skipped_and_counted_as_pro_ones_are():
+def test_a_classic_pin_without_a_number_is_skipped_as_pro_ones_are():
     """A pin that cannot be matched to a pad is left out; the numbered pins are unaffected."""
     numbered = "P~show~0~1~25~0~0~gge27~0^^25~0^^M 25 0 h -10~#880000^^0~12~3~0~A~end~~~#0000FF"
     unnumbered = "P~show~0~~25~10~0~gge28~0^^25~10^^M 25 10 h -10~#880000^^0~12~13~0~~end~~~#0000FF"
-    pins, skipped = parse_symbol_pins([numbered, unnumbered])
-    assert ([(pin.number, pin.label) for pin in pins], skipped) == ([("1", "A")], 1)
+    assert parse_symbol_pins([numbered, unnumbered]) == [SymbolPin("1", "A")]
 
 
 @pytest.mark.parametrize(
@@ -182,7 +179,7 @@ def test_malformed_bodies_never_raise(body):
 _PADLESS_FOOTPRINT = {"head": {"x": 0, "y": 0}, "shape": ["TRACK~1~3~~0 0 10 0~gge1~0"]}
 
 
-def test_a_classic_answer_without_a_readable_footprint_is_an_error():
+def test_a_classic_answer_without_a_footprint_that_has_pads_is_an_error():
     """It is asked again, as the per-uuid parser asks again for a footprint without pads."""
     padless = {
         "success": True,
@@ -194,7 +191,7 @@ def test_a_classic_answer_without_a_readable_footprint_is_an_error():
     record = parse_component_response(padless, "C1")
     assert (record.status, record.error, record.pads) == (
         "error",
-        "packageDetail without readable pads",
+        "packageDetail without pads",
         [],
     )
     as_document = {"success": True, "result": {"dataStr": _PADLESS_FOOTPRINT}}
@@ -205,6 +202,32 @@ def test_a_classic_answer_without_a_readable_footprint_is_an_error():
         "error",
         "no packageDetail in the response",
     )
+
+
+@pytest.mark.parametrize("first", [0, "z"], ids=["some", "all"])
+def test_a_classic_footprint_counts_the_pads_it_could_not_read(first):
+    """Both answers that carry one do; a symbol's pin without a number is not a pad."""
+    pad = "PAD~RECT~{}~0~4~2~1~~{}~0~~0~gge1~0~~Y"
+    footprint = {
+        "head": {"x": 0, "y": 0},
+        "shape": [pad.format(first, 1), pad.format("x", 2), pad.format("y", 3)],
+    }
+    read = int(first == 0)
+    unnumbered = "P~show~0~~10~0~0~gge2~0^^10~0^^M 10 0 h 5^^1~0~0~0~A~start"
+    body = {
+        "success": True,
+        "result": {
+            "dataStr": {"head": {"puuid": "p"}, "shape": [unnumbered]},
+            "packageDetail": {"dataStr": footprint},
+        },
+    }
+    as_document = {"success": True, "result": {"dataStr": footprint}}
+    for record in (
+        parse_component_response(body, "C1"),
+        parse_puuid_response(as_document, "p"),
+    ):
+        assert record.status == "ok"
+        assert (len(record.pads), record.skipped_pads) == (read, 3 - read)
 
 
 # EasyEDA's answers for a part (C999999999) and a footprint uuid (all zeros) it does

@@ -13,6 +13,7 @@ from jlcfootprint.polarity import (
     part_kind,
 )
 from jlcfootprint.resolver import (
+    CONTRADICTED_NOTE,
     SHARED_CENTRE_NOTE,
     SINGLE_NUMBER_NOTE,
     YELLOW_NOTE,
@@ -405,6 +406,60 @@ def test_pads_that_share_no_name_pair_by_function():
     )
     assert (blind.status, blind.fit) == ("unknown", "no_data")
     assert "fewer than two matching pad names" in blind.note_text
+
+
+def _square(numbers, functions=("", "", "", "")):
+    """Return four like pads in a square, from the top left round against the clock."""
+    corners = ((-1, -1), (-1, 1), (1, 1), (1, -1))
+    return [
+        Pad(number, x, y, 0.8, 0.8, 0.0, function)
+        for (x, y), number, function in zip(corners, numbers, functions)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("functions", "expected"),
+    [
+        (("VDD", "DOUT", "GND", "DIN"), ("unknown", None)),
+        (("GND_1", "DIN_2", "VDD_3", "DOUT_4"), ("green", 0)),
+        (("", "", "", ""), ("green", 0)),
+        # Only two names pair, and one pad each is left over that no name places.
+        (("VDD", "X", "GND", "Y"), ("green", 0)),
+    ],
+    ids=["the other way", "the same", "none", "too few"],
+)
+def test_numbers_and_functions_that_fit_different_ways_leave_the_part_unknown(
+    functions, expected
+):
+    """JLC numbers some SK6812 LEDs from the opposite corner, and both turns land every pad."""
+    pins = [
+        SymbolPin(number, label)
+        for number, label in zip("1234", ("GND", "DIN", "VDD", "DOUT"))
+    ]
+    verdict = resolve(
+        _square("1234", functions),
+        "LED_SMD:LED_SK6812_PLCC4_5.0x5.0mm_P3.2mm",
+        "ok",
+        "LED-SMD_4P-L5.4-W5.0_SK6112-RG",
+        _square("1234"),
+        pins,
+    )
+    assert (verdict.status, verdict.rotation) == expected
+    assert (CONTRADICTED_NOTE in verdict.notes) is (verdict.status == "unknown")
+
+
+def test_functions_that_fit_no_way_round_leave_the_numbers_alone():
+    """A symbol with B and E traded would need a mirrored part, which nothing can place."""
+    kicad = [
+        Pad("1", -0.95, 1.0, 0.6, 1.0, 0.0, "B"),
+        Pad("2", 0.95, 1.0, 0.6, 1.0, 0.0, "E"),
+        Pad("3", 0.0, -1.0, 0.6, 1.0, 0.0, "C"),
+    ]
+    pins = [SymbolPin("1", "E"), SymbolPin("2", "B"), SymbolPin("3", "C")]
+    verdict = resolve(
+        kicad, "Package_TO_SOT_SMD:SOT-23", "ok", "SOT-23-3_L2.9-W1.6", kicad, pins
+    )
+    assert (verdict.status, verdict.rotation) == ("green", 0)
 
 
 # --- pin functions that say "not connected" -------------------------------

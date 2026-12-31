@@ -128,7 +128,7 @@ def test_indicator_state_clears_on_lcsc_reassignment_and_row_reset(
 ) -> None:
     """Discard stale classification state when rows or assignments change."""
     model = PartListDataModel(scale_factor=1.0)
-    model.AddEntry(_row("R1"))
+    model.ReplaceAll([(_row("R1"), {"key": "a"}, False)])
     model.set_standard_only_refs({"R1"})
     model.set_assembly_metadata(
         "R1", {"lcsc": "C1", "component_product_type": 2, "assembly_process": "SMT"}
@@ -137,7 +137,7 @@ def test_indicator_state_clears_on_lcsc_reassignment_and_row_reset(
     column = model.columns["STANDARD_ONLY_COL"]
 
     if action == "reassign":
-        model.set_lcsc("R1", "C2", "Basic", "50", "new params")
+        model.set_lcsc("a", "C2", "Basic", "50", "new params")
     elif action == "remove":
         model.remove_lcsc_number(item)
     else:
@@ -237,8 +237,8 @@ def test_pending_completes_per_row_without_waiting_for_other_rows() -> None:
 def test_old_assignment_metadata_cannot_repopulate_a_reassigned_row() -> None:
     """Ignore a result belonging to the previous LCSC assignment."""
     model = PartListDataModel(scale_factor=1.0)
-    model.AddEntry(_row("R1"))
-    model.set_lcsc("R1", "C2", "Basic", "50", "")
+    model.ReplaceAll([(_row("R1"), {"key": "a"}, False)])
+    model.set_lcsc("a", "C2", "Basic", "50", "")
 
     model.set_assembly_metadata(
         "R1", {"lcsc": "C1", "component_product_type": 2, "assembly_process": "SMT"}
@@ -326,11 +326,11 @@ def test_order_note_joins_the_row_help() -> None:
 def test_order_note_hides_after_reassignment() -> None:
     """A note for the old code never shows on a reassigned row."""
     model = PartListDataModel(scale_factor=1.0)
-    model.AddEntry(_row("R1"))
+    model.ReplaceAll([(_row("R1"), {"key": "a"}, False)])
     item = model.ObjectToItem(model.data[0])
     model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
 
-    model.set_lcsc("R1", "C2", "Basic", "50", "")
+    model.set_lcsc("a", "C2", "Basic", "50", "")
 
     assert "JLC order" not in model.get_assembly_tooltip(item)
 
@@ -352,12 +352,12 @@ def test_order_note_hides_after_board_rebuild() -> None:
     model.AddEntry(_row("R1"))
     model.set_order_note("R1", "C1", "JLC order for C1: 20 pcs (2 needed)")
 
-    model.ReplaceAll([(_row("R1", "C2"), {}, False)])
+    model.ReplaceAll([(_row("R1", "C2"), {"key": "a"}, False)])
     assert "JLC order" not in model.get_assembly_tooltip(
         model.ObjectToItem(model.data[0])
     )
 
-    model.ReplaceAll([(_row("R1", "C1"), {}, False)])
+    model.ReplaceAll([(_row("R1", "C1"), {"key": "a"}, False)])
     assert "JLC order" not in model.get_assembly_tooltip(
         model.ObjectToItem(model.data[0])
     )

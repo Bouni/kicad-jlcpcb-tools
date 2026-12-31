@@ -212,11 +212,12 @@ def make_window(mainwindow: types.ModuleType, tmp_path: Path) -> Callable[..., A
             rows.update({part["reference"]: part for part in window.store.read_all()})
 
         def set_lcsc(
-            ref: str, lcsc: str, part_type: str, stock: Any, params: str
+            key: str, lcsc: str, part_type: str, stock: Any, params: str
         ) -> None:
             # The real model tolerates startup assignments before population.
-            if ref in rows:
-                rows[ref].update(lcsc=lcsc, type=part_type, stock=stock, params=params)
+            for row in rows.values():
+                if row["key"] == key:
+                    row.update(lcsc=lcsc, type=part_type, stock=stock, params=params)
 
         model.get_reference.side_effect = lambda ref: ref
         model.get_footprint.side_effect = lambda ref: rows[ref]["footprint"]

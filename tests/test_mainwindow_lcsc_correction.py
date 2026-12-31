@@ -14,7 +14,6 @@ from tests.test_mainwindow_correction_recovery import (
     _population_window,
     runtime as correction_runtime,
 )
-from tests.test_standard_only_indicator import PartListDataModel, _row
 
 runtime = correction_runtime
 
@@ -135,7 +134,9 @@ def test_assigning_a_part_refreshes_its_correction_cell(
     )
 
     assert part.field.GetText() == "C12345"
-    window.partlist_data_model.set_correction.assert_called_once_with("U1", PART_RULE)
+    window.partlist_data_model.set_correction.assert_called_once_with(
+        part.uuid, PART_RULE
+    )
     window.partlist_data_model.ReplaceAll.assert_not_called()
 
 
@@ -149,7 +150,9 @@ def test_removing_a_part_number_refreshes_its_correction_cell(
     window.remove_lcsc_number()
 
     assert part.field.GetText() == ""
-    window.partlist_data_model.set_correction.assert_called_once_with("U1", FAMILY_RULE)
+    window.partlist_data_model.set_correction.assert_called_once_with(
+        part.uuid, FAMILY_RULE
+    )
 
 
 def test_pasting_a_part_number_refreshes_its_correction_cell(
@@ -176,7 +179,9 @@ def test_pasting_a_part_number_refreshes_its_correction_cell(
     window.paste_part_lcsc()
 
     assert part.field.GetText() == "C12345"
-    window.partlist_data_model.set_correction.assert_called_once_with("U1", PART_RULE)
+    window.partlist_data_model.set_correction.assert_called_once_with(
+        part.uuid, PART_RULE
+    )
 
 
 def test_an_applied_part_preference_refreshes_its_correction_cell(
@@ -190,7 +195,9 @@ def test_an_applied_part_preference_refreshes_its_correction_cell(
     window.apply_selected_part_preferences()
 
     assert part.field.GetText() == "C12345"
-    window.partlist_data_model.set_correction.assert_called_once_with("U1", PART_RULE)
+    window.partlist_data_model.set_correction.assert_called_once_with(
+        part.uuid, PART_RULE
+    )
 
 
 def test_refresh_shows_unresolved_and_the_status_when_storage_needs_repair(
@@ -199,28 +206,13 @@ def test_refresh_shows_unresolved_and_the_status_when_storage_needs_repair(
     """A refreshed cell never shows a partial correction set as valid."""
     _seed_rules(runtime)
     seed_raw(runtime.library, [("R1", "47u", 0, 0)])
-    window, _part = _window_with_part(runtime, "")
+    window, part = _window_with_part(runtime, "")
 
     window.assign_parts(
         SimpleNamespace(lcsc="C12345", references=["U1"], type="Basic", stock=1)
     )
 
     window.partlist_data_model.set_correction.assert_called_once_with(
-        "U1", "Unresolved"
+        part.uuid, "Unresolved"
     )
     assert window.correction_status.IsShown()
-
-
-def test_set_correction_changes_only_that_rows_cell() -> None:
-    """The data model updates one Correction cell in place, or nothing."""
-    model = PartListDataModel(scale_factor=1.0)
-    model.AddEntry(_row("R1"))
-    model.AddEntry(_row("R2"))
-    model.ItemChanged = MagicMock()
-    column = model.columns["ROT_COL"]
-
-    model.set_correction("R2", PART_RULE)
-    model.set_correction("R9", FAMILY_RULE)
-
-    assert [row[column] for row in model.data] == ["0", PART_RULE]
-    model.ItemChanged.assert_called_once()

@@ -3,6 +3,7 @@
 from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import closing, nullcontext
+import csv
 import json
 from pathlib import Path
 import sqlite3
@@ -203,6 +204,44 @@ def test_default_variant_respects_a_real_name(project: SimpleNamespace) -> None:
     project.backend.variants = (project.fake.VariantDefinition("Default", "Default"),)
     assert project.generate("--variant", "Default") == 0
     assert named.exists()
+
+
+@pytest.mark.parametrize("variants", [False, True])
+def test_footprint_check_setting_leaves_the_correction_rules(
+    project: SimpleNamespace,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    variants: bool,
+) -> None:
+    """The editor's settings file works here, and the log says what has no effect."""
+    caplog.set_level("INFO")
+    project.backend.order_number_placeholders = 1
+    if variants:
+        project.backend.variants = (project.fake.VariantDefinition("Lite", "Lite"),)
+    db = Path(project.store.dbfile)
+    db.parent.mkdir()
+    with closing(sqlite3.connect(db)) as con, con:
+        con.execute("CREATE TABLE correction (regex, rotation, offset_x, offset_y)")
+        con.execute("INSERT INTO correction VALUES ('Footprint', 90, 0, 0)")
+    saved = db.read_bytes()
+    cpl = project.output / "CPL-board.csv"
+    note = "The command line does not use JLC's footprints"
+    assert project.generate() == 0
+    without = cpl.read_bytes()
+    (row,) = csv.DictReader(cpl.read_text("utf-8-sig").splitlines())
+    assert (row["Designator"], float(row["Rotation"])) == ("R1", 90)
+    assert note not in caplog.text
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps({"jlcfootprint": {"enabled": True, "exact_origin": True}}),
+        encoding="utf-8",
+    )
+    assert project.generate("--settings", str(settings)) == 0
+    assert cpl.read_bytes() == without
+    assert caplog.text.count("Use JLC footprint data for rotations") == 1
+    assert note in caplog.text
+    assert db.read_bytes() == saved and list(db.parent.iterdir()) == [db]
+    assert sorted(project.board.parent.iterdir()) == sorted([project.board, db.parent])
 
 
 def test_cli_store_reads_and_holds_the_same_saved_board(

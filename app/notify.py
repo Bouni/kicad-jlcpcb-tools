@@ -52,3 +52,11 @@ class Notifier(Protocol):
     def progress(self, text: str) -> None:
         """Show how far a long operation is."""
         ...
+
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
+        """Show the footprint check's verdict on the footprints with these keys.
+
+        This one is mostly called on the check's own thread, which waits for
+        it, so it must only pass the keys on to the view's thread.
+        """
+        ...

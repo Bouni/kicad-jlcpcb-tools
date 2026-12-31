@@ -1149,6 +1149,30 @@ def test_incomplete_main_constructor_closes_without_overwriting_saved_layout(
     window.Destroy.assert_called_once()
 
 
+def test_a_window_that_cannot_read_its_board_leaves_no_footprint_check_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check has a thread of its own, which would outlive the failed window."""
+    window = _open_main(monkeypatch, {})
+    session = window.session
+    check = MagicMock()
+
+    def fail(window: Any) -> None:
+        window.session.footprints.check = check
+        raise OSError("the board is gone")
+
+    monkeypatch.setattr(mainwindow.JLCPCBTools, "init_data", fail)
+    provider = MagicMock()
+    provider.get_pcbnew().GetBoard().GetFileName.return_value = str(_board_path)
+    provider.get_pcbnew().GetMajorMinorVersion.return_value = "10.0"
+    window = object.__new__(mainwindow.JLCPCBTools)
+    with pytest.raises(OSError, match="the board is gone"):
+        mainwindow.JLCPCBTools.__init__(window, None, provider)
+    assert window.session is not session
+    check.stop.assert_called_once_with()
+    window.Destroy.assert_called_once()
+
+
 def test_older_wx_preserves_widths_and_size_without_dip_methods(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

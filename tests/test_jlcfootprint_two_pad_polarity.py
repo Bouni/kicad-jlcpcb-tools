@@ -29,7 +29,7 @@ from jlcfootprint.polarity import (
     part_kind,
     terminal_of,
 )
-from jlcfootprint.resolver import SHAPE_NOTE, YELLOW_NOTE, resolve
+from jlcfootprint.resolver import CONTRADICTED_NOTE, SHAPE_NOTE, YELLOW_NOTE, resolve
 from jlcfootprint.resolving import resolve_record
 
 from .jlcfootprint_support import recorded_document
@@ -296,8 +296,8 @@ def test_a_drawn_plus_sends_an_unclassified_two_pad_part_to_the_meaning_path(mar
     assert not verdict.non_polar
 
 
-def test_without_a_drawn_plus_the_same_part_keeps_the_axis_rule():
-    """No mark, no token, no family: the part is non-polar and 180 degrees stays irrelevant."""
+def test_without_a_drawn_plus_the_same_part_goes_by_its_numbers():
+    """No mark, no token, no family: the part is non-polar and its pads pair by number."""
     assert part_kind("CONN-TH_2P", "Custom:Part", PLAIN_KICAD, NUMBERED_PINS) is OTHER
     verdict = resolve(
         PLAIN_KICAD,
@@ -308,7 +308,7 @@ def test_without_a_drawn_plus_the_same_part_keeps_the_axis_rule():
         NUMBERED_PINS,
         marks=DrawingMarks(),
     )
-    assert (verdict.status, verdict.rotation, verdict.method) == ("green", 0, "axis")
+    assert (verdict.status, verdict.rotation, verdict.method) == ("green", 0, "number")
     assert verdict.non_polar
 
 
@@ -428,13 +428,17 @@ def test_a_non_polar_part_whose_listed_pairing_alone_fits_takes_its_full_turn():
     )
 
 
-def test_symmetric_pads_keep_the_axis_result_modulo_180():
-    """Mirror-symmetric pads fit both pairings alike, so 180 degrees stays irrelevant."""
+def test_symmetric_pads_are_paired_by_number():
+    """Mirror-symmetric pads fit both pairings alike, so their numbers decide."""
     turned = [PLAIN_JLC[0]._replace(number="2"), PLAIN_JLC[1]._replace(number="1")]
     verdict = resolve(
         PLAIN_KICAD, "Custom:Part", "ok", "CONN-SMD_2P", turned, NUMBERED_PINS
     )
-    assert (verdict.status, verdict.rotation, verdict.method) == ("green", 0, "axis")
+    assert (verdict.status, verdict.rotation, verdict.method) == (
+        "green",
+        180,
+        "number",
+    )
     assert verdict.notes == []
 
 
@@ -481,6 +485,37 @@ def test_a_meaning_aligned_part_whose_own_pairing_misses_stays_red():
     )
     # The note says the polarity and the shapes disagree, not only that a pad misses.
     assert any("pad shapes fit the other way round" in note for note in verdict.notes)
+
+
+# Pads that fit both ways round, one way clearly better.
+TALL, WIDE = Pad("1", -2.0, 0.0, 1.0, 1.5), Pad("2", 2.0, 0.0, 1.5, 1.0)
+
+
+@pytest.mark.parametrize("numbers", ["12", "21", "AB", "BA"])
+@pytest.mark.parametrize(
+    ("drawn", "functions", "expected"),
+    [
+        ((TALL, WIDE), ("VIN", "GND"), ("green", 0, [SHAPE_NOTE])),
+        ((TALL, WIDE), ("GND", "VIN"), ("unknown", None, [CONTRADICTED_NOTE])),
+        ((TALL_LEFT, WIDE_RIGHT), ("VIN", "GND"), ("green", 0, [SHAPE_NOTE])),
+        (
+            (TALL_LEFT, WIDE_RIGHT),
+            ("GND", "VIN"),
+            ("yellow", 0, [SHAPE_NOTE, CONTRADICTED_NOTE]),
+        ),
+    ],
+)
+def test_pin_functions_are_held_against_the_pads_shapes(
+    numbers, drawn, functions, expected
+):
+    """With VIN at the other end there is no turn, unless the pads fit one way round only."""
+    kicad = [
+        pad._replace(number=number, pin_function=function)
+        for pad, number, function in zip(drawn, numbers, functions)
+    ]
+    pins = [SymbolPin("1", "VIN"), SymbolPin("2", "GND")]
+    verdict = resolve(kicad, "Custom:Part", "ok", "CONN-SMD_2P", list(drawn), pins)
+    assert (verdict.status, verdict.rotation, verdict.notes) == expected
 
 
 def test_a_meaning_aligned_part_whose_swapped_pairing_misses_stays_green():

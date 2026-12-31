@@ -16,6 +16,7 @@ from jlcfootprint.worker import (
     Buckets,
     FetchWorker,
     TokenBucket,
+    describe_seconds,
     estimate_seconds,
 )
 
@@ -79,6 +80,12 @@ def test_default_paces_chunk_size_and_estimate():
     # A queued code is its chunk plus up to two documents.
     assert estimate_seconds(1, 25) == LOOKUP_INTERVAL_S + 27 * DOCUMENT_INTERVAL_S
     assert estimate_seconds(201, 0) == 2 * LOOKUP_INTERVAL_S + 402 * DOCUMENT_INTERVAL_S
+
+
+def test_an_estimate_is_told_in_whole_seconds_or_minutes():
+    """The user reads it in the log and in the dialog that waits."""
+    told = [describe_seconds(seconds) for seconds in (0.0, 7.6, 59.4, 59.6, 402.0)]
+    assert told == ["0 s", "8 s", "59 s", "1 min", "7 min"]
 
 
 def _worker(lookup=None, fetch=None, on_lookup=None, on_document=None, on_tripped=None):
@@ -194,7 +201,7 @@ def test_breaker_trips_after_three_transient_failures_across_both_queues():
     assert worker.tripped, "s2 was the third failure in a row"
     assert worker.pending_documents() == {(SYMBOL, "s3")}
     assert len(messages) == 1
-    assert "3 fetches from EasyEDA failed in a row" in messages[0]
+    assert "3 requests to EasyEDA failed in a row" in messages[0]
     assert "the 1 part lookup(s) and drawing(s) still queued" in messages[0]
     assert worker.consecutive_failures == MAX_CONSECUTIVE_FAILURES
     assert worker.enqueue_lookups(["C7"]) == 1

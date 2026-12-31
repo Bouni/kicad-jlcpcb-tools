@@ -44,9 +44,10 @@ def test_assign_parts_skips_stale_refs_and_continues_live_refs(
 
     assert removed.field.text == "C100"
     assert live.field.text == "C12345"
-    assert window.store.get_part("R2")["lcsc"] == "C12345"
+    part = window.store.get_part("R2")
+    assert part["lcsc"] == "C12345"
     assert window.partlist_data_model.set_lcsc.call_args_list == [
-        call("R2", "C12345", "Basic", "27", "10k resistor")
+        call(part["key"], "C12345", "Basic", "27", "10k resistor")
     ]
     window.start_assembly_enrichment.assert_called_once_with(["R2"])
 

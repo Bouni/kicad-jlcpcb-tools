@@ -47,7 +47,6 @@ def test_pro_symbols_carry_the_same_pins_as_the_classic_responses():
         record = parse_symbol_response(recorded_document("symbol", uuid), uuid)
         assert record.status == "ok", (lcsc, record.error)
         assert record.uuid == uuid
-        assert record.skipped_pins == 0
         assert record.shapes[0] == '["DOCTYPE","SYMBOL","1.1"]'
         assert sorted((p.number, p.label) for p in record.pins) == _classic_pins(lcsc)
     assert (
@@ -71,9 +70,10 @@ def test_parse_pro_pins_reads_attributes_by_pin_id_in_record_order():
         "not json",
         '["ATTR"]',
     ]
-    pins, skipped = parse_pro_pins(lines)
-    assert pins == [SymbolPin(number="1", label="K"), SymbolPin(number="2", label="")]
-    assert skipped == 1
+    assert parse_pro_pins(lines) == [
+        SymbolPin(number="1", label="K"),
+        SymbolPin(number="2", label=""),
+    ]
     assert pro_doctype(lines) == "SYMBOL"
     assert pro_doctype(lines[1:]) == ""
 
@@ -223,7 +223,7 @@ def test_the_recorded_batches_are_the_gate_boards_and_the_misses():
     ]
 
 
-def test_the_joined_record_keeps_the_footprint_s_error_and_unreadable_shapes():
+def test_the_joined_record_keeps_the_footprint_s_error_and_unreadable_pads():
     """A refused footprint's reason and a footprint's skipped pads reach the record; a failed symbol leaves no pins."""
     hit = DeviceHit("C1", "s1", "f1", "0603")
     refused = parse_puuid_response(
@@ -244,7 +244,7 @@ def test_the_joined_record_keeps_the_footprint_s_error_and_unreadable_shapes():
     )
     symbol = parse_symbol_response({"success": False, "code": 500}, "s1")
     record = assemble_record("C1", hit, one_unreadable, symbol)
-    assert (record.status, record.skipped_shapes) == ("ok", 1)
+    assert (record.status, record.skipped_pads) == ("ok", 1)
     assert (record.error, record.symbol_pins) == ("", [])
 
 
@@ -255,7 +255,7 @@ def test_polygon_pads_take_their_bounding_box():
     footprint = parse_puuid_response(
         recorded_document("footprint", hit.puuid), hit.puuid
     )
-    assert footprint.status == "ok" and footprint.skipped_shapes == 0
+    assert footprint.status == "ok" and footprint.skipped_pads == 0
     by_number = {pad["number"]: pad for pad in footprint.pads}
     assert len(by_number) == 16
     merged = by_number["A1B12"]
@@ -277,6 +277,5 @@ def test_pro_pin_numbers_lose_their_leading_zeros_like_classic_ones():
         '["PIN","e7",1,null,-10,0,10,0,null,0,0,1]',
         '["ATTR","e9","e7","NUMBER","A02",false,false,-6,0,0,"st4",0]',
     ]
-    pins, skipped = parse_pro_pins(lines)
-    assert (skipped, [pin.number for pin in pins]) == (0, ["1", "A02"])
+    assert [pin.number for pin in parse_pro_pins(lines)] == ["1", "A02"]
     assert pro_pin_records(lines)[0] == ("1", "K", 10.0, 20.0)

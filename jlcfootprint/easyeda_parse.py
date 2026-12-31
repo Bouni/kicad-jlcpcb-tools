@@ -42,7 +42,7 @@ class ComponentRecord:
     )  # raw canvas units, origin subtracted
     footprint_shapes: list[str] = field(default_factory=list)
     footprint_source: str = ""  # 'component' | 'puuid-endpoint' | ''
-    skipped_shapes: int = 0  # PAD~/P~ shapes that could not be read
+    skipped_pads: int = 0  # the footprint's pads that could not be read
     # The classic drawing's head x/y, subtracted from its pads; (0, 0) for Pro text,
     # whose coordinates are already about the footprint origin.
     footprint_origin: tuple[float, float] = (0.0, 0.0)
@@ -89,35 +89,38 @@ def classic_pin_records(shapes: list[Any]) -> list[tuple[str, str, float, float]
 
 def _numbered_pins(
     records: list[tuple[str, str, float, float]],
-) -> tuple[list[SymbolPin], int]:
-    """Return the pins of ``(number, label, x, y)`` records, plus the count without a number.
+) -> list[SymbolPin]:
+    """Return the pins of ``(number, label, x, y)`` records that have a number.
 
-    A pin the symbol leaves unnumbered is skipped on purpose and counted instead: it
-    cannot be matched to a pad, and the numbered pins of the symbol are unaffected.
-    Both formats' pin readers keep this one rule.
+    A pin the symbol leaves unnumbered is skipped on purpose: it cannot be matched
+    to a pad, and the numbered pins of the symbol are unaffected.  Both formats' pin
+    readers keep this one rule.
     """
-    pins: list[SymbolPin] = []
-    skipped = 0
-    for number, label, _x, _y in records:
-        if not number:
-            skipped += 1
-            continue
-        pins.append(SymbolPin(number=number, label=label))
-    return pins, skipped
+    return [
+        SymbolPin(number=number, label=label)
+        for number, label, _x, _y in records
+        if number
+    ]
 
 
-def parse_symbol_pins(shapes: list[Any]) -> tuple[list[SymbolPin], int]:
-    """Return the symbol's pins from its ``P~`` shape strings, plus the count of skipped ones.
+def parse_symbol_pins(shapes: list[Any]) -> list[SymbolPin]:
+    """Return the symbol's pins from its ``P~`` shape strings.
 
     A pin is skipped when its shape cannot be read or when it has no number
     (:func:`_numbered_pins`).
     """
-    readable = classic_pin_records(shapes)
-    unreadable = sum(
-        1 for s in shapes if isinstance(s, str) and s.startswith("P~")
-    ) - len(readable)
-    pins, unnumbered = _numbered_pins(readable)
-    return pins, unreadable + unnumbered
+    return _numbered_pins(classic_pin_records(shapes))
+
+
+def _is_bare_hole(number: str, hole: object, plated: object) -> bool:
+    """Return True for a hole that is no pad: a locating peg's, without a number or plating.
+
+    KiCad draws one as an NPTH hole, which its readers leave out too.  A number
+    makes it a pin's: some connectors have all of their pins drawn unplated.
+    ``plated`` is ``N`` in the classic format and 0 in Pro, whose surface-mounted
+    pads can say 0 as well, so it only counts for a hole.
+    """
+    return not number and bool(hole) and plated in ("N", 0)
 
 
 def parse_footprint_pads(
@@ -137,6 +140,15 @@ def parse_footprint_pads(
         if len(parts) < 9:
             skipped += 1
             continue
+        number = normal_number(parts[8].strip())
+        hole = 0.0
+        if len(parts) > 9 and parts[9]:
+            try:
+                hole = float(parts[9])
+            except ValueError:
+                hole = 0.0
+        if _is_bare_hole(number, hole, parts[15] if len(parts) > 15 else None):
+            continue
         try:
             x, y, w, h = (float(parts[i]) for i in (2, 3, 4, 5))
         except ValueError:
@@ -149,15 +161,9 @@ def parse_footprint_pads(
             except ValueError:
                 skipped += 1
                 continue
-        hole = 0.0
-        if len(parts) > 9 and parts[9]:
-            try:
-                hole = float(parts[9])
-            except ValueError:
-                hole = 0.0
         pads.append(
             {
-                "number": normal_number(parts[8].strip()),
+                "number": number,
                 "x": x - origin_x,
                 "y": y - origin_y,
                 "w": w,
@@ -304,8 +310,7 @@ def parse_component_response(body: Any, lcsc: str) -> ComponentRecord:
         symbol_shapes=_shape_list(data_str),
         puuid=str(head.get("puuid") or ""),
     )
-    record.symbol_pins, skipped_pins = parse_symbol_pins(record.symbol_shapes)
-    record.skipped_shapes += skipped_pins
+    record.symbol_pins = parse_symbol_pins(record.symbol_shapes)
 
     package = _dict(result.get("packageDetail"))
     package_data = _decode_data_str(package.get("dataStr"))
@@ -325,16 +330,15 @@ def parse_component_response(body: Any, lcsc: str) -> ComponentRecord:
             record.status = "error"
             record.error = record.error or _NO_ORIGIN
         elif origin is not None:
-            record.pads, skipped_pads = parse_footprint_pads(
+            record.pads, record.skipped_pads = parse_footprint_pads(
                 record.footprint_shapes, *origin
             )
             record.footprint_origin = origin
-            record.skipped_shapes += skipped_pads
-        if not record.pads:
-            # The footprint is there but cannot be read: asked again, as the per-uuid
-            # parser treats a footprint without readable pads.
+        if not record.pads and not record.skipped_pads:
+            # The footprint is there but holds no pad: asked again, as the per-uuid
+            # parser treats one.
             record.status = "error"
-            record.error = record.error or "packageDetail without readable pads"
+            record.error = record.error or "packageDetail without pads"
     else:
         record.package_name = str(c_para.get("package") or "")
         record.status = "error"
@@ -372,7 +376,7 @@ class FootprintRecord:
     pads: list[dict] = field(default_factory=list)
     footprint_shapes: list[str] = field(default_factory=list)
     footprint_source: str = "puuid-endpoint"
-    skipped_shapes: int = 0
+    skipped_pads: int = 0  # those that could not be read
     footprint_origin: tuple[float, float] = (
         0.0,
         0.0,
@@ -383,6 +387,9 @@ def pro_shape_lines(text: str) -> list[str]:
     """Split Pro footprint text into its non-empty record lines."""
     return [line.strip() for line in text.split("\n") if line.strip()]
 
+
+# The pad shapes a Pro record gives a width and a height for.
+PRO_SIZED_SHAPES = ("RECT", "ELLIPSE", "OVAL")
 
 # The commands that open an arc in a Pro point list.
 PRO_ARC_TOKENS = ("A", "CA", "ARC")
@@ -433,10 +440,12 @@ def parse_pro_pads(lines: list[str]) -> tuple[list[dict], int]:
     width, height, ...], ...]`` in mils with Y up.  A ``POLY`` shape carries its
     outline as absolute points instead of a size; its bounding box stands in for
     the size (a merged connector pad, for instance) with no rotation of its own.
+    A pad of a shape not known here is unreadable: its numbers can mean anything.
     The result is in classic canvas units with Y down, the form
     :func:`jlcfootprint.geometry.easyeda_pads_to_mm` converts; the hole is kept as
     a radius like the classic ``PAD~`` field, and the pad number has its leading
-    zeros stripped like a classic one's.
+    zeros stripped like a classic one's.  A bare hole is left out, as it is there,
+    and need not be readable.
     """
     pads: list[dict] = []
     skipped = 0
@@ -446,16 +455,20 @@ def parse_pro_pads(lines: list[str]) -> tuple[list[dict], int]:
         try:
             parts = json.loads(line)
             number = normal_number(str(parts[5]).strip())
+            hole = parts[9]
+            if _is_bare_hole(number, hole, parts[15] if len(parts) > 15 else None):
+                continue
             x = float(parts[6]) / PRO_MILS_PER_CANVAS_UNIT
             y = -float(parts[7]) / PRO_MILS_PER_CANVAS_UNIT
             rotation = float(parts[8] or 0.0)
             layer = str(parts[4])
-            hole = parts[9]
             shape = parts[10]
             shape_name = str(shape[0])
             if shape_name.upper() == "POLY":
                 width, height = _poly_extent(shape[1])
                 rotation = 0.0
+            elif shape_name.upper() not in PRO_SIZED_SHAPES:
+                raise ValueError(f"unknown pad shape {shape_name}")
             else:
                 width = float(shape[1]) / PRO_MILS_PER_CANVAS_UNIT
                 height = float(shape[2]) / PRO_MILS_PER_CANVAS_UNIT
@@ -490,6 +503,8 @@ def parse_puuid_response(body: Any, puuid: str) -> FootprintRecord:
     The endpoint answers with ``result.dataStr`` as Pro text (newline-delimited JSON
     arrays) or, for older footprints, as the classic dict with ``head`` and ``shape``.
     Status rules follow :func:`parse_component_response`; malformed input never raises.
+    A footprint whose pads all are unreadable is ``ok`` like one with some: it is there,
+    and ``skipped_pads`` keeps it from being compared.
     """
     record = FootprintRecord(puuid=puuid)
     status, error, result = _classify_body(body)
@@ -507,7 +522,7 @@ def parse_puuid_response(body: Any, puuid: str) -> FootprintRecord:
     record.package_name = str(result.get("display_title") or result.get("title") or "")
     if isinstance(data_str, str) and data_str.lstrip().startswith("["):
         record.footprint_shapes = pro_shape_lines(data_str)
-        record.pads, record.skipped_shapes = parse_pro_pads(record.footprint_shapes)
+        record.pads, record.skipped_pads = parse_pro_pads(record.footprint_shapes)
     else:
         package_data = _decode_data_str(data_str)
         head = _dict(package_data.get("head"))
@@ -520,12 +535,12 @@ def parse_puuid_response(body: Any, puuid: str) -> FootprintRecord:
             record.error = _NO_ORIGIN
             return record
         if origin is not None:
-            record.pads, record.skipped_shapes = parse_footprint_pads(
+            record.pads, record.skipped_pads = parse_footprint_pads(
                 record.footprint_shapes, *origin
             )
             record.footprint_origin = origin
-    if not record.pads:
-        record.error = record.error or "no readable pads in the footprint"
+    if not record.pads and not record.skipped_pads:
+        record.error = record.error or "no pads in the footprint"
         return record
     record.status = "ok"
     return record
@@ -613,7 +628,6 @@ class SymbolRecord:
     title: str = ""
     pins: list[SymbolPin] = field(default_factory=list)
     shapes: list[str] = field(default_factory=list)  # the Pro record lines
-    skipped_pins: int = 0  # PIN records without a displayed number
 
 
 def pro_doctype(lines: list[str]) -> str:
@@ -676,11 +690,11 @@ def pro_pin_records(lines: list[Any]) -> list[tuple[str, str, float, float]]:
     ]
 
 
-def parse_pro_pins(lines: list[str]) -> tuple[list[SymbolPin], int]:
-    """Return the pins of Pro symbol text, plus the count of pins without a number.
+def parse_pro_pins(lines: list[str]) -> list[SymbolPin]:
+    """Return the pins of Pro symbol text, in record order.
 
-    Pins come out in record order; see :func:`pro_pin_records` for the records and
-    :func:`_numbered_pins` for the pins without a number.
+    See :func:`pro_pin_records` for the records and :func:`_numbered_pins` for the
+    pins without a number.
     """
     return _numbered_pins(pro_pin_records(lines))
 
@@ -714,7 +728,7 @@ def parse_symbol_response(body: Any, uuid: str) -> SymbolRecord:
     if doctype and doctype != DOCTYPE_SYMBOL:
         record.error = f"uuid names a {doctype.lower()}, not a symbol"
         return record
-    record.pins, record.skipped_pins = parse_pro_pins(record.shapes)
+    record.pins = parse_pro_pins(record.shapes)
     if not record.pins:
         record.error = "no readable pins in the symbol"
         return record
@@ -733,7 +747,7 @@ def assemble_record(
     It is the same join whether the three came from the network or from recorded
     answers.  ``hit`` names the uuids and the batch lookup's package name.
     ``footprint`` is the parsed per-uuid footprint document, and the record takes
-    its status, its error text and its count of unreadable shapes, whatever they
+    its status, its error text and its count of unreadable pads, whatever they
     are: a caller that only wants an ``ok`` part checks that itself.  ``symbol`` is
     the parsed per-uuid symbol document, or None when the part names no symbol
     uuid or none was fetched for it; a symbol whose own status is not ``ok``
@@ -750,7 +764,7 @@ def assemble_record(
         footprint_shapes=footprint.footprint_shapes,
         footprint_source="puuid-endpoint",
         footprint_origin=footprint.footprint_origin,
-        skipped_shapes=footprint.skipped_shapes,
+        skipped_pads=footprint.skipped_pads,
     )
     if symbol is not None and symbol.status == "ok":
         record.symbol_pins = symbol.pins

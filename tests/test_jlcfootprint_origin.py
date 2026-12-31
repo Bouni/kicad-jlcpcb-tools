@@ -547,10 +547,10 @@ def test_an_axis_aligned_part_reports_the_origin_of_the_rotation_it_emits(
 ):
     """JLC's pad at its origin must land on a KiCad pad at the emitted rotation, not at 180 more.
 
-    The pairing by number solves at 180 or 270 here; the axis rotation is folded under
-    180, and the origin must come from the pairing that gives the folded turn.
+    The pairing in list order solves at 180 or 270 here; the axis rotation is folded
+    under 180, and the origin must come from the pairing that gives the folded turn.
     """
-    kicad = [Pad("1", -1, 0, 0.8, 0.9), Pad("2", 1, 0, 0.8, 0.9)]
+    kicad = [Pad("A", -1, 0, 0.8, 0.9), Pad("B", 1, 0, 0.8, 0.9)]
     verdict = resolve(kicad, "Resistor_SMD:R_0603_1608Metric", "ok", "R0603", jlc, [])
     assert (verdict.status, verdict.method, verdict.rotation) == (
         "green",
@@ -558,7 +558,7 @@ def test_an_axis_aligned_part_reports_the_origin_of_the_rotation_it_emits(
         rotation,
     )
     # JLC's pad 2 is drawn at JLC's origin, so wherever the turn takes the rest of
-    # the drawing, the origin itself is where that pad lands: on KiCad's pad 1, the
+    # the drawing, the origin itself is where that pad lands: on KiCad's pad A, the
     # other KiCad pad being where pad 1's drawing at (2, 0) or (0, 2) turns to.
     assert verdict.origin == pytest.approx((-1.0, 0.0), abs=1e-9)
 

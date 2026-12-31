@@ -252,7 +252,8 @@ def test_reassignment_and_stale_callbacks_cannot_restore_old_classification(
     window.start_assembly_enrichment(["R1"])
     run_worker(workflow)
     workflow.board.footprints["R1"].SetField("LCSC", "C300")
-    window.partlist_data_model.set_lcsc("R1", "C300", "Basic", 100, "")
+    key = window.store.get_part("R1")["key"]
+    window.partlist_data_model.set_lcsc(key, "C300", "Basic", 100, "")
     assert cell(workflow) == "?"
     drain_delivery(workflow)
     assert cell(workflow) == "?"
@@ -324,7 +325,8 @@ def test_late_supplier_result_is_cached_by_code_without_changing_current_assignm
     run_worker(workflow)
     footprint = workflow.board.footprints["R1"]
     footprint.SetField("LCSC", "C300")
-    window.partlist_data_model.set_lcsc("R1", "C300", "Basic", 100, "")
+    key = window.store.get_part("R1")["key"]
+    window.partlist_data_model.set_lcsc(key, "C300", "Basic", 100, "")
 
     drain_delivery(workflow)
 

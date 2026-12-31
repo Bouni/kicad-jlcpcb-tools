@@ -7,10 +7,13 @@ import pytest
 
 from jlcfootprint.easyeda_parse import (
     parse_component_response,
+    parse_footprint_pads,
     parse_pro_pads,
     parse_puuid_response,
     pro_shape_lines,
 )
+from jlcfootprint.geometry import easyeda_pads_to_mm
+from jlcfootprint.resolver import resolve
 
 from .test_jlcfootprint_easyeda_parse import UNHASHABLE_CODE_REFUSALS, WITHOUT_SUCCESS
 
@@ -82,6 +85,51 @@ def test_a_polygon_pad_with_any_command_but_l_is_unreadable(command):
     assert (skipped, pad["w"], pad["h"]) == (0, 1.0, 1.0)
 
 
+@pytest.mark.parametrize(
+    ("number", "hole", "plated", "is_pad"),
+    [
+        ("", 60, False, False),
+        ("", 60, True, True),
+        ("", 0, False, True),
+        ("7", 60, False, True),
+    ],
+    ids=["locating hole", "plated tab", "surface tab", "numbered pin"],
+)
+def test_a_locating_hole_is_no_pad_in_either_format(number, hole, plated, is_pad):
+    """KiCad's is an NPTH hole, left out too, so JLC's must not be asked to land on copper."""
+    drill = ["SLOT", 2 * hole, hole] if hole else None
+    shape = ["OVAL", 60, 120]
+    pro = ["PAD", "e24", 0, "", 12, number, 200, -540, 20, drill, shape, [], 0, 0]
+    pro += [90, int(plated), 0, None, None, None, None, 0]
+    radius = hole / 20
+    classic = f"PAD~OVAL~20~54~6~12~11~~{number}~{radius}~~20~gge24~12~~{'NY'[plated]}"
+    for pads, skipped in (
+        parse_pro_pads([json.dumps(pro)]),
+        parse_footprint_pads([classic], 0.0, 0.0),
+    ):
+        assert ([pad["number"] for pad in pads], skipped) == ([number] * is_pad, 0)
+
+
+def test_a_part_with_locating_holes_fits_a_footprint_whose_holes_are_npth():
+    """An encoder's three pegs go through bare holes, which neither side's pads hold."""
+    drawn = [
+        (number, x, y, 1)
+        for number, x, y in (("A", -100, -728), ("B", 100, -728), ("C", 118, 728))
+    ]
+    holes = [("", 200, -542, 0), ("", -544, -199, 0), ("", -198, 544, 0)]
+    lines = [
+        json.dumps(
+            ["PAD", f"e{i}", 0, "", 12, number, x, y, 0, ["ROUND", 51, 51]]
+            + [["ELLIPSE", 79, 79], [], 0, 0, 0, plated, 0, None, None, None, None, 0]
+        )
+        for i, (number, x, y, plated) in enumerate(drawn + holes)
+    ]
+    kicad = easyeda_pads_to_mm(parse_pro_pads(lines[:3])[0])
+    jlc = easyeda_pads_to_mm(parse_pro_pads(lines)[0])
+    verdict = resolve(kicad, "Encoder", "ok", "SW-TH_EC35AH240403", jlc, [])
+    assert (verdict.status, verdict.rotation) == ("green", 0)
+
+
 def test_pro_pads_skip_unreadable_records_and_other_shapes():
     """Non-PAD lines are ignored silently; a PAD record that cannot be read is counted."""
     lines = [
@@ -103,6 +151,30 @@ def test_a_polygon_pad_drawn_with_an_arc_is_unreadable():
     pads, skipped = parse_pro_pads([straight, arced])
     assert [(pad["number"], pad["w"], pad["h"]) for pad in pads] == [("1", 2.0, 2.0)]
     assert skipped == 1
+
+
+def test_a_pad_of_an_unknown_shape_is_unreadable():
+    """Its first two numbers need not be a width and a height."""
+    record = '["PAD","e1",0,"",1,"1",0,0,0,null,["NGON",60,8],[]]'
+    assert parse_pro_pads([record]) == ([], 1)
+
+
+def test_a_footprint_whose_pads_all_are_unreadable_is_there():
+    """Nothing says that EasyEDA has none, so its part must not read as unknown to JLC."""
+    text = """["DOCTYPE","FOOTPRINT","1.8"]
+["PAD","e1",0,"",1,"1",0,0,0,null,["NGON",60,8],[]]
+["PAD","e2",0,"",1,"2",0,0,0,null,["POLY",[0,0,"ARC",90,9,9]],[]]"""
+    record = parse_puuid_response({"success": True, "result": {"dataStr": text}}, "u")
+    assert (record.status, record.pads, record.skipped_pads) == ("ok", [], 2)
+
+
+def test_a_locating_hole_counts_as_no_pad_however_it_is_drawn():
+    """It is left out anyway, so a shape or size that cannot be read is no loss."""
+    pro = ["PAD", "e24", 0, "", 12, "", 0, 0, 0, ["ROUND", 60, 60], ["NGON", 60, 8]]
+    pro += [[], 0, 0, 90, 0, 0]
+    assert parse_pro_pads([json.dumps(pro)]) == ([], 0)
+    classic = "PAD~OVAL~0~0~~12~11~~~3~~20~gge24~12~~N"
+    assert parse_footprint_pads([classic], 0.0, 0.0) == ([], 0)
 
 
 def test_pro_shape_lines_drop_blank_lines():
@@ -158,7 +230,7 @@ def test_puuid_response_statuses():
     assert parse_puuid_response("junk", "u").status == "error"
     empty = parse_puuid_response({"success": True, "result": {"title": "T"}}, "u")
     assert empty.status == "error"
-    assert "no readable pads" in empty.error
+    assert "no pads" in empty.error
     assert empty.package_name == "T"
 
 

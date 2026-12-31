@@ -204,6 +204,7 @@ def evaluate_footprints(
                         record.footprint_origin,
                     ),
                     kicad_courtyard=courtyard,
+                    skipped_pads=record.skipped_pads,
                 )
         rows.append(row)
     return rows
@@ -385,9 +386,15 @@ def compare(
         expected = expected_cpl_rotation(row["placed"], row["bottom"], verdict.rotation)
         # A part aligned by its axis, or a marked inductor whose token only places
         # JLC's cosmetic pin-1 dot, has no polarity to get wrong, so it is compared
-        # modulo 180 degrees.  A part aligned by pad shape is non-polar too, but its
-        # pads fit one way round only, so a half turn is a misplacement.
-        modulus = 180 if verdict.non_polar and verdict.method != "shape" else 360
+        # modulo 180 degrees.  A part aligned by pin function, pad shape or number is
+        # non-polar too, but its pads say which way round it goes, so a half turn is
+        # a misplacement.
+        modulus = (
+            180
+            if verdict.non_polar
+            and verdict.method not in ("function", "shape", "number")
+            else 360
+        )
         apart = (expected - observed_angle) % modulus
         if min(apart, modulus - apart) > ANGLE_TOLERANCE_DEG:
             failures.append((row, f"would emit {expected:g}, JLC shows {observed}"))
