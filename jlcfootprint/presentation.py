@@ -31,7 +31,7 @@ GOOD = Sign(5, "✓", "good")
 OVERRIDE = Sign(6, "✓", "chosen")
 BLANK = Sign(7, "", "")
 
-ASK_AGAIN = "Generate asks EasyEDA again."
+ASK_AGAIN = "'Re-fetch data' in the right-click menu asks EasyEDA again."
 
 
 def sign_of(

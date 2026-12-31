@@ -572,6 +572,10 @@ class PartListDataModel(_StockDataModel):
         """Get tall items."""
         return self.data
 
+    def get_key(self, item: Any) -> str:
+        """Return the key of an item's footprint, which no other row has."""
+        return str(self._keys.get(id(self.ItemToObject(item)), ""))
+
     def get_reference(self, item):
         """Get the reference of an item."""
         return self.ItemToObject(item)[self.columns["REF_COL"]]

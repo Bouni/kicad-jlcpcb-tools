@@ -170,3 +170,4 @@ def test_rows_that_share_a_reference_have_a_sign_each(listed: SimpleNamespace) -
     model.ReplaceAll(entries("other", "one"), {**shown, "one": signs.GOOD})
     assert _glyphs(listed) == ["✗", "✓"]
     assert model.notifications == [("changed", (row,)) for row in model.data]
+    assert [model.get_key(row) for row in model.data] == ["other", "one"]

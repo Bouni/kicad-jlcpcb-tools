@@ -102,6 +102,7 @@ from .events import (
 )
 from .fabrication import Fabrication
 from .fabrication_archive import ArchiveEntry
+from .footprint_menu import append_footprint_menu
 from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
@@ -4264,8 +4265,26 @@ class JLCPCBTools(wx.Frame):
             wx.EVT_MENU, self.save_selected_part_preferences, save_part_preferences
         )
 
+        if self.session.footprints.wanted:
+            append_footprint_menu(
+                right_click_menu,
+                self,
+                self.session.footprints,
+                self._selected_with_lcsc(),
+                self._log_messages,
+            )
+
         self.footprint_list.PopupMenu(right_click_menu)
         right_click_menu.Destroy()  # destroy to avoid memory leak
+
+    def _selected_with_lcsc(self) -> list[str]:
+        """Return the keys of the selected parts that have an LCSC number."""
+        model = self.partlist_data_model
+        return [
+            model.get_key(item)
+            for item in self.footprint_list.GetSelections()
+            if model.get_lcsc(item)
+        ]
 
     def init_logger(self):
         """Initialize logger to log into textbox."""

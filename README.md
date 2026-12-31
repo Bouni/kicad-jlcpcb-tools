@@ -497,6 +497,7 @@ The setting **Use JLC footprint data for rotations** turns the parts by a compar
   | green ✓ | The part is turned to match JLCPCB's footprint |
   | blue ✓ | The part is turned as you set it |
 
+- **The right-click menu** has a *JLC footprint* submenu. *Re-fetch data* gets JLCPCB's footprints of the selected parts again. *Re-check board* compares every part once more, and fetches only what is missing. *Refresh board data* fetches the whole board's footprints again, and *Clear cache* first deletes those kept for all your projects.
 - **When you generate**, the plugin waits for footprints that have not arrived. *Skip* goes on without them, *Cancel* stops. The log lists how every part is placed.
 - **Your correction rules** still place every part the comparison can't tell: JLCPCB may have no footprint for it, or one that doesn't match yours. The review before generating names these parts and what the rule did, and opens by itself when a wrong angle could matter, for a polarized part for instance. A rule for the LCSC number (*Add Correction by LCSC*) counts as your answer for that part. Where the comparison does tell, no rule is applied, and the log says where one would have turned the part differently.
 - **Place parts at JLC's package origin** gives each compared part's position as the origin of JLCPCB's footprint instead of the middle of its pads.

@@ -226,7 +226,7 @@ def test_a_damaged_cache_is_fetched_anew_once_its_file_is_gone(
     assert session.footprints.text("Q1") == "Unresolved"
     with pytest.raises(RuntimeError, match="can't run") as caught:
         session.footprints.gather()
-    assert f"delete {file} and" in str(caught.value)
+    assert f"the file is {file}." in str(caught.value)
 
     file.unlink()
     _refresh(session)
@@ -368,6 +368,24 @@ def test_a_part_the_check_does_not_cover_takes_no_override(
         f"Unable to set the rotation of {name}: the footprint check does not cover it"
     ]
     assert session.notices.checked == []
+
+
+def test_the_view_hears_of_every_row_when_the_check_ends_or_starts_again(
+    checking: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It can have read the board for one of them. A check that goes on is no news."""
+    session = checking.session(checking.part(sot23("Q1")), checking.part(led("D1")))
+    _refresh(session)
+    _refresh(session)
+    assert session.notices.checked == []
+
+    def fails(*_args: Any, **_options: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(checking.checks[0], "refresh", fails)
+    for heard in (1, 2, 2):  # it fails, a new one starts, and that goes on
+        _refresh(session)
+        assert session.notices.checked == [("Q1", "D1")] * heard
 
 
 def test_parts_are_fetched_again_on_request(checking: SimpleNamespace) -> None:

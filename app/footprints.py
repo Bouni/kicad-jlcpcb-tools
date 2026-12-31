@@ -46,9 +46,10 @@ logger = logging.getLogger(__name__)
 _BUCKETS = Buckets.default()
 
 _CANNOT_RUN = (
-    "The JLC footprint check can't run: {}. If its cache is damaged, delete {} and "
-    "the footprints are fetched again. To place the parts by your correction rules "
-    "instead, turn off 'Use JLC footprint data for rotations' in Settings."
+    "The JLC footprint check can't run: {}. If its cache is damaged, 'Clear cache' in "
+    "the right-click menu deletes it and has the footprints fetched again; the file is "
+    "{}. To place the parts by your correction rules instead, turn off 'Use JLC "
+    "footprint data for rotations' in Settings."
 )
 
 
