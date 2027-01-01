@@ -115,6 +115,7 @@ def test_the_user_sets_a_turn_and_takes_it_back(opened: Callable[..., None]) -> 
         assert dialog.summary.GetLabel().startswith("✓ Turned 180° to match")
         assert dialog.angle.GetValue() == "180"
         assert "Q2" in dialog.scope.GetLabel()
+        assert "Q2" in dialog.scope.GetToolTipText()
         assert not dialog.clear_button.IsEnabled()
 
         for text in ("", "quarter", "22.5"):

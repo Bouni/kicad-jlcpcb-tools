@@ -237,6 +237,11 @@ def test_the_scope_names_the_parts_that_turn_as_well(
         "It is kept in this project, and turns Q2, Q3 too: "
         "the same part number on the same pads."
     )
+    many = details(
+        part, record, others=[sot23(f"Q{number}") for number in range(2, 10)]
+    )
+    assert "and turns Q2, Q3, Q4, Q5, Q6, Q7 and 2 more too: " in scope(many)
+    assert "and turns Q2, Q3, Q4, Q5, Q6, Q7, Q8, Q9 too: " in scope(many, whole=True)
     copies = [replace(sot23(name), key=f"{name} again") for name in ("Q2", "Q1")]
     panel = details(part, record, others=[others[0], *copies])
     assert "and turns Q2, the other Q1 too: " in scope(panel)

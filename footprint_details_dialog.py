@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import textwrap
 from typing import TYPE_CHECKING, Any, Optional
 
 # pyright: reportMissingImports=false, reportMissingModuleSource=false
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 SIZE = (1180, 760)
 SMALLEST = (960, 560)
 BORDER = 8
+TIP_WIDTH = 80  # the letters in a line of a tip that can name many parts
 
 _LAYER_NAMES = {
     YOURS: "Your pads (outlined)",
@@ -203,7 +205,7 @@ class FootprintDetailsDialog(wx.Dialog):
             self._offer(self.angle, str(detail.turn))
             self._offer(self.note, (verdict and verdict.override_note) or "")
             self.set_button.Enable(parse_turn(self.angle.GetValue()) is not None)
-            self.scope.SetLabel(self._failure or scope(detail))
+            self._show_scope()
             self.facts_panel.FitInside()
             self.Layout()
             self.canvas.Refresh()
@@ -216,6 +218,14 @@ class FootprintDetailsDialog(wx.Dialog):
             field.ChangeValue(value)
             # macOS reports this as typing once a combo box has had the focus.
             self._typed.discard(field)
+
+    def _show_scope(self) -> None:
+        """Say what the user's turn covers, or that the last action has not worked.
+
+        The line can be too short for all the parts; its tip names each of them.
+        """
+        self.scope.SetLabel(self._failure or scope(self.detail))
+        self.scope.SetToolTip(textwrap.fill(scope(self.detail, whole=True), TIP_WIDTH))
 
     def _show_legend(self, event: Any = None) -> None:
         """Say what the drawing shows now. How wide its grid is depends on its size."""
@@ -346,7 +356,7 @@ class FootprintDetailsDialog(wx.Dialog):
         self._failure = (
             "" if outcome.ok else "That did not work: the plugin's log says why."
         )
-        self.scope.SetLabel(self._failure or scope(self.detail))
+        self._show_scope()
         return outcome.ok
 
     # Its layout

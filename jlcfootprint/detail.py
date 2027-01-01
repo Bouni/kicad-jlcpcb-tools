@@ -95,8 +95,8 @@ def _in_the_cpl(detail: PartDetail) -> str:
     return f"In the CPL: {angle:g}° ({kicad}{added}), placed {place}."
 
 
-def scope(detail: PartDetail) -> str:
-    """Say which parts the user's own turn covers."""
+def scope(detail: PartDetail, *, whole: bool = False) -> str:
+    """Say which parts the user's own turn covers, each of a long list if ``whole``."""
     part = detail.part
     names = dict.fromkeys(
         other.reference for other in detail.sharing if other.key != part.key
@@ -105,8 +105,9 @@ def scope(detail: PartDetail) -> str:
     others = [f"the other {name}" if name == part.reference else name for name in names]
     if not others:
         return "It is kept in this project."
+    named = ", ".join(others) if whole else some_of(others)
     return (
-        f"It is kept in this project, and turns {some_of(others)} too: "
+        f"It is kept in this project, and turns {named} too: "
         "the same part number on the same pads."
     )
 
