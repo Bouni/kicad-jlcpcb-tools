@@ -63,15 +63,9 @@ def parse_drc_report(report_path: str) -> tuple[int, list[str]]:
     with open(report_path, encoding="utf-8") as report_file:
         report_text = report_file.read()
 
-    section_match = re.search(
-        r"\*\* Found \d+ DRC violations \*\*(.*?)(?:\n\*\* Found \d+ unconnected pads \*\*|\n\*\* End of Report \*\*)",
-        report_text,
-        flags=re.DOTALL,
-    )
-    violations_section = section_match.group(1) if section_match else report_text
-
+    # KiCad lists unconnected items apart from the other violations, so read it all.
     header_matches = list(
-        re.finditer(r"(?m)^\[(?P<code>[^\]]+)\]:\s*(?P<message>.*)$", violations_section)
+        re.finditer(r"(?m)^\[(?P<code>[^\]]+)\]:\s*(?P<message>.*)$", report_text)
     )
 
     if header_matches:
@@ -84,9 +78,9 @@ def parse_drc_report(report_path: str) -> tuple[int, list[str]]:
             end = (
                 header_matches[index + 1].start()
                 if index + 1 < len(header_matches)
-                else len(violations_section)
+                else len(report_text)
             )
-            block = violations_section[start:end]
+            block = report_text[start:end]
             # KiCad 7 writes "; Severity: error"; KiCad 8 and later write "; error".
             severity_match = re.search(
                 r";\s*(?:Severity:\s*)?(error|warning)\b", block, flags=re.IGNORECASE
@@ -100,6 +94,10 @@ def parse_drc_report(report_path: str) -> tuple[int, list[str]]:
             if severity in ("error", "unknown"):
                 code = header.group("code").strip()
                 message = header.group("message").strip()
+                if code == "unconnected_items":
+                    # KiCad's message is always the same; the items name the net.
+                    items = re.findall(r"(?m)^ +@\(.*?\): (.*)$", block)
+                    message = f"{message}: {' and '.join(items)}"
                 error_messages.append(f"[{code}]: {message}")
             elif severity == "warning":
                 warning_count += 1
@@ -113,15 +111,15 @@ def parse_drc_report(report_path: str) -> tuple[int, list[str]]:
         )
         return len(error_messages), error_messages
 
-    match = re.search(r"\*\* Found (\d+) DRC violations \*\*", report_text)
-    if not match:
+    totals = re.findall(r"(?m)^\*\* Found (\d+) ", report_text)
+    if not totals:
         raise RuntimeError("Could not parse DRC violation count from report")
 
     logger.warning(
         "DRC report did not contain per-item severity fields; falling back to total violations count"
     )
 
-    return int(match.group(1)), []
+    return sum(map(int, totals)), []
 
 
 class DRCViolationCounter:

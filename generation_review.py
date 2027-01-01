@@ -281,7 +281,11 @@ def drc_findings(count: int, messages: Sequence[str]) -> list[Finding]:
     if count <= 0:
         return []
     noun = "violation" if count == 1 else "violations"
-    detail = "Resolve or exclude DRC errors before manufacturing whenever possible."
+    # WriteDRCReport, the DRC the window runs, doesn't apply KiCad's exclusions.
+    detail = (
+        "Resolve DRC errors before manufacturing whenever possible. Errors you "
+        "excluded in KiCad are listed too."
+    )
     if messages:
         detail += "\n\n" + "\n".join(messages)
     return [Finding(Severity.ERROR, "DRC", f"DRC found {count} error {noun}", detail)]
