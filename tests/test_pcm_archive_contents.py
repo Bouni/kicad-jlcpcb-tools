@@ -49,6 +49,7 @@ def pcm_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "impedance",
         "grid_helpers",
         "app",
+        "jlcfootprint",
     ):
         shutil.copytree(
             _ROOT / directory,
@@ -143,6 +144,7 @@ def test_pcm_archive_retains_runtime_resources_and_licenses(pcm_archive: Path) -
         "kicad_backend/__init__.py",
         "kicad_backend/swig/read.py",
         "app/session.py",
+        "jlcfootprint/resolver.py",
         "impedance/jlcpcb_calculator.py",
         "impedance/_vendor/__init__.py",
         "grid_helpers/__init__.py",

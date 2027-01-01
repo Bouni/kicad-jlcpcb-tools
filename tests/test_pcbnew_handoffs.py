@@ -27,9 +27,16 @@ from .test_pcbnew_imports import (
 # Where pcbnew and live boards belong.
 _BACKEND = "kicad_backend/swig/"
 # A parameter or annotated attribute of these names is live, unless its annotation
-# names only plain types: the backend's records, or str for a footprint's name.
+# names only plain types: the backend's records, EasyEDA's record of a footprint,
+# or str for a footprint's name.
 _LIVE_OBJECTS = ("board", "footprint")
-_PLAIN_TYPES = {"BoardSnapshot", "BoardInfo", "ComponentRecord", "str"}
+_PLAIN_TYPES = {
+    "BoardSnapshot",
+    "BoardInfo",
+    "ComponentRecord",
+    "FootprintRecord",
+    "str",
+}
 # Whatever its name, one annotated with this has a live board.
 _LIVE_TYPE = "BoardView"
 # What gives live objects: pcbnew itself, the window's accessors for code still

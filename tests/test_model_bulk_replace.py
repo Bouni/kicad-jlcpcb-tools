@@ -11,9 +11,19 @@ import pytest
 from .stock_test_support import board_row, selector_row, stock_modules
 
 PARTS = {
-    "R1": {"lcsc": "C1", "component_product_type": 2, "assembly_process": "SMT"},
-    "R2": {"lcsc": "C1", "component_product_type": 1, "assembly_process": "SMT"},
-    "R3": {"lcsc": ""},
+    "R1": {
+        "key": "a",
+        "lcsc": "C1",
+        "component_product_type": 2,
+        "assembly_process": "SMT",
+    },
+    "R2": {
+        "key": "b",
+        "lcsc": "C1",
+        "component_product_type": 1,
+        "assembly_process": "SMT",
+    },
+    "R3": {"key": "c", "lcsc": ""},
 }
 
 
@@ -165,8 +175,50 @@ def test_board_replace_all_resets_when_the_references_differ(
         model.notifications.clear()
 
         model.ReplaceAll(
-            [(board_row(ref, "7260"), {"lcsc": "C1"}, False) for ref in references]
+            [
+                (board_row(ref, "7260"), {"key": ref, "lcsc": "C1"}, False)
+                for ref in references
+            ]
         )
 
         assert [row[0] for row in model.data] == references
         assert model.notifications == [("cleared", ())]
+
+
+def _copies(*keys: str) -> list:
+    """Return the entries of footprints with these keys that all are D1."""
+    return [
+        (board_row("D1", "7260"), {"key": key, "lcsc": "C1"}, False) for key in keys
+    ]
+
+
+@pytest.mark.parametrize(
+    "refill", [("b", "a"), ("b", "c", "a")], ids=["in place", "reset"]
+)
+def test_a_turn_and_a_number_go_to_their_footprints_own_row(
+    refill: tuple[str, ...],
+) -> None:
+    """Copies of a reference keep a row each, also after a refill lists them otherwise."""
+    with stock_modules() as modules:
+        model = _filled(modules, _copies("a", "b"))
+        column = model.columns["ROT_COL"]
+        blank = model.data[0][column]
+        model.notifications.clear()
+
+        model.set_correction("b", "180°")
+        model.set_correction("gone", "90°")
+        assert [row[column] for row in model.data] == [blank, "180°"]
+        assert model.notifications == [("changed", (model.data[1],))]
+
+        model.set_lcsc("a", "C2", "Basic", "50", "")
+        model.set_lcsc("gone", "C3", "Basic", "50", "")
+        assert [row[model.columns["LCSC_COL"]] for row in model.data] == ["C2", "C1"]
+
+        model.ReplaceAll(_copies(*refill))
+        model.set_correction("b", "180°")
+        assert [row[column] for row in model.data] == [
+            "180°" if key == "b" else blank for key in refill
+        ]
+        model.RemoveAll()
+        model.set_correction("b", "180°")
+        assert model.data == []

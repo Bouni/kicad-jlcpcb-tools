@@ -163,14 +163,18 @@ def test_pads_carry_pin_functions_and_relative_rotation():
 
 
 def test_a_zero_padded_pad_number_reads_as_easyeda_s_does():
-    """Leading zeros go on both sides, so a footprint numbered 01, 02 still pairs with EasyEDA's."""
+    """Leading zeros go on both sides, and from the number KiCad ends a pin function with."""
     text = """(kicad_pcb (footprint "Lib:Part" (layer "F.Cu") (at 0 0)
-  (pad "01" smd rect (at -1 0) (size 0.6 0.6) (layers "F.Cu"))
-  (pad "02" smd rect (at 1 0) (size 0.6 0.6) (layers "F.Cu"))
+  (pad "01" smd rect (at -1 0) (size 0.6 0.6) (layers "F.Cu") (pinfunction "GND_01"))
+  (pad "02" smd rect (at 1 0) (size 0.6 0.6) (layers "F.Cu") (pinfunction "VIN_02"))
   (pad "A01" smd rect (at 0 1) (size 0.6 0.6) (layers "F.Cu"))
 ))"""
     (footprint,) = parse_kicad_pcb_text(text)
-    assert [pad.number for pad in footprint_pads(footprint)] == ["1", "2", "A01"]
+    assert [(pad.number, pad.pin_function) for pad in footprint_pads(footprint)] == [
+        ("1", "GND_1"),
+        ("2", "VIN_2"),
+        ("A01", ""),
+    ]
 
 
 def test_a_library_footprint_file_s_text_parses_without_a_board_around_it():

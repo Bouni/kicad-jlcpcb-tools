@@ -22,6 +22,7 @@ from ..kicad_backend import (
 )
 from ..lcsc import Lcsc
 from .assignments import Assignments, Outcome, TypedPart
+from .footprints import Footprints
 from .notify import Notice, Notifier
 from .preferences import Preferences
 
@@ -59,6 +60,10 @@ class Catalog(Protocol):
 
         Raise sqlite3.Error or OSError when the catalog cannot be read.
         """
+        ...
+
+    def data_folder(self) -> str:
+        """Return the folder that holds the library's databases."""
         ...
 
     def part_preference(self, footprint: str, value: str) -> Optional[str]:  # noqa: UP045
@@ -107,6 +112,7 @@ class PluginSession:
         self._check = check
         self.assignments = Assignments(self)
         self.preferences = Preferences(self)
+        self.footprints = Footprints(self)
 
     @property
     def lock(self) -> BoardLock:

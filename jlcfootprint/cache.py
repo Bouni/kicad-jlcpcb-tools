@@ -4,6 +4,8 @@ Symbol data is keyed per LCSC because pin meaning is a per-part fact; footprint
 data is keyed per footprint uuid because footprints are shared.  Pads are stored
 in the parser's raw form (classic canvas units) and converted to millimetres when
 a part is judged, so a change to the frame convention never invalidates the cache.
+The pads the parser could not read are counted beside them, since a part is not
+judged by the rest.
 A classic drawing's own origin (its head x/y, which its pads have already had
 subtracted) is stored with it, because the body outline and the marks in the
 stored drawing are read against it; it is (0, 0) for Pro text.
@@ -33,7 +35,7 @@ import zlib
 from .easyeda_parse import ComponentRecord, FootprintRecord, SymbolPin, SymbolRecord
 
 FILENAME = "jlcfootprint-cache.db"
-SCHEMA_VERSION = "5"
+SCHEMA_VERSION = "6"
 NONE_RETRY_S = 30 * 24 * 3600
 CONNECT_TIMEOUT_S = 5.0
 
@@ -54,6 +56,7 @@ CREATE TABLE IF NOT EXISTS package (
   puuid            TEXT PRIMARY KEY,
   package_name     TEXT NOT NULL,
   pads_json        TEXT NOT NULL,
+  skipped_pads     INTEGER NOT NULL,
   footprint_blob   BLOB,
   footprint_source TEXT,
   origin_x         REAL NOT NULL,
@@ -80,6 +83,7 @@ _PACKAGE_COLUMNS = (
     "puuid",
     "package_name",
     "pads_json",
+    "skipped_pads",
     "footprint_blob",
     "footprint_source",
     "origin_x",
@@ -246,6 +250,7 @@ class Cache:
         if package is not None:
             record.package_name = str(package["package_name"]) or record.package_name
             record.pads = json.loads(package["pads_json"])
+            record.skipped_pads = int(package["skipped_pads"])
             record.footprint_shapes = decompress(package["footprint_blob"])
             record.footprint_source = str(package["footprint_source"] or "")
             record.footprint_origin = (
@@ -303,7 +308,7 @@ class Cache:
         }
         with closing(self.connect()) as con, con:
             _upsert(con, "lcsc_map", _LCSC_COLUMNS, row)
-            if record.puuid and record.pads:
+            if record.puuid and (record.pads or record.skipped_pads):
                 _upsert(
                     con,
                     "package",
@@ -312,6 +317,7 @@ class Cache:
                         record.puuid,
                         record.package_name,
                         record.pads,
+                        record.skipped_pads,
                         record.footprint_shapes,
                         record.footprint_source or "component",
                         record.footprint_origin,
@@ -399,7 +405,7 @@ class Cache:
     def store_footprint(
         self, footprint: FootprintRecord, now: Optional[float] = None
     ) -> None:
-        """Store one footprint fetched by uuid; one without pads is not stored.
+        """Store one footprint fetched by uuid; one that has no pads at all is not stored.
 
         A footprint EasyEDA has nothing for (``none``), or one it served that
         cannot be read (the client's ``Document.unreadable``), leaves nothing to
@@ -407,7 +413,7 @@ class Cache:
         (``store_lookup_miss``), which the 30-day rule then governs; otherwise
         ``needs`` would ask for the footprint again at every check.
         """
-        if not footprint.pads:
+        if not footprint.pads and not footprint.skipped_pads:
             return
         fetched_at = int(time.time() if now is None else now)
         with closing(self.connect()) as con, con:
@@ -419,6 +425,7 @@ class Cache:
                     footprint.puuid,
                     footprint.package_name,
                     footprint.pads,
+                    footprint.skipped_pads,
                     footprint.footprint_shapes,
                     footprint.footprint_source,
                     footprint.footprint_origin,
@@ -431,6 +438,7 @@ class Cache:
         puuid: str,
         package_name: str,
         pads: list[dict],
+        skipped_pads: int,
         shapes: list[str],
         footprint_source: str,
         origin: tuple[float, float],
@@ -446,6 +454,7 @@ class Cache:
             "puuid": puuid,
             "package_name": package_name,
             "pads_json": json.dumps(pads, separators=(",", ":")),
+            "skipped_pads": skipped_pads,
             "footprint_blob": compress(shapes),
             "footprint_source": footprint_source,
             "origin_x": float(origin[0]),

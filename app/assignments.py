@@ -28,12 +28,14 @@ if TYPE_CHECKING:
 class PartUpdate:
     """One parts-list row an operation changed, with its facts afterwards.
 
-    An assignment gives the number and the catalog's type, stock and
-    parameters. An exclusion change gives the two flags as the board now
-    holds them.
+    ``key`` is that of the footprint the operation edited, which tells its row
+    from those of others with the same reference. An assignment gives the number
+    and the catalog's type, stock and parameters. An exclusion change gives the
+    two flags as the board now holds them.
     """
 
     reference: str
+    key: str
     lcsc: str = ""
     part_type: str = ""
     stock: Any = ""
@@ -255,6 +257,7 @@ class Assignments:
             stock = row.get("stock")
             update = PartUpdate(
                 reference,
+                footprint.key,
                 lcsc,
                 row.get("type", ""),
                 stock if stock is not None else "",
@@ -342,7 +345,9 @@ class Assignments:
             [assignment_edit(footprint, "") for _reference, footprint in targets],
         ):
             return Outcome(False, messages=tuple(skipped))
-        updates = tuple(PartUpdate(reference) for reference, _footprint in targets)
+        updates = tuple(
+            PartUpdate(reference, footprint.key) for reference, footprint in targets
+        )
         forgotten = Outcome()
         if self._remembers():
             # Assignment fields that disagree each held a number, as did
@@ -436,6 +441,7 @@ class Assignments:
         updates = tuple(
             PartUpdate(
                 reference,
+                footprint.key,
                 exclude_from_bom=flags.get(
                     "exclude_from_bom", footprint.default.exclude_from_bom
                 ),

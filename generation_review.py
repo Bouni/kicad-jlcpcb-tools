@@ -16,6 +16,8 @@ from typing import Optional
 
 from .bom_csv import BomGroup
 from .copper_zones import EmptyCopperZone
+from .jlcfootprint.report import OWN_RULE, CplPlacement
+from .jlcfootprint.verdicts import FAILED, PENDING, StoredVerdict
 from .value_normalize import (
     CAPACITANCE,
     INDUCTANCE,
@@ -295,6 +297,117 @@ def drc_failed_finding(reason: str) -> Finding:
         "The forced DRC check did not run, so this board has not been checked."
         + (f"\n\n{reason.strip()}" if lines else ""),
     )
+
+
+# The name the footprint check's findings carry.
+JLC_CHECK = "JLC footprints"
+
+
+def jlc_placement_findings(
+    groups: Mapping[CplPlacement, tuple[str, ...]],
+) -> list[Finding]:
+    """Report what the user should know of the parts JLC's footprints placed.
+
+    There is at most one finding for each group of parts placed alike: that the
+    check left them to the correction rules, or that they will look odd in JLC's
+    preview.
+    """
+    findings = []
+    for placement, references in groups.items():
+        verdict = placement.verdict
+        if verdict is None:
+            # JLC places nothing without a part number.
+            continue
+        if placement.problem:
+            severity = _fallback_severity(verdict, placement)
+            title = f"{placement.problem}; {placement.fallback}"
+            detail = _fallback_detail(verdict, placement)
+        elif placement.caveat:
+            severity = Severity.INFO
+            title = placement.caveat
+            detail = f"{_part(placement)}: {verdict.notes or title}."
+        else:
+            continue
+        findings.append(
+            Finding(
+                severity,
+                JLC_CHECK,
+                f"{_few(references)}: {title}",
+                detail,
+                references,
+            )
+        )
+    return findings
+
+
+def variants_not_checked_finding() -> Finding:
+    """Report that the footprint check is on for a board it doesn't cover."""
+    return Finding(
+        Severity.INFO,
+        JLC_CHECK,
+        "Your correction rules place the parts, since this board has variants",
+        "The setting 'Use JLC footprint data for rotations' has no effect on a "
+        "board with variants.",
+    )
+
+
+def command_line_not_checked_finding() -> Finding:
+    """Report that the footprint check is on in the settings of a command-line run."""
+    return Finding(
+        Severity.INFO,
+        JLC_CHECK,
+        "The command line does not use JLC's footprints",
+        "The setting 'Use JLC footprint data for rotations' has no effect here. "
+        "The placement corrections apply as they do without it.",
+    )
+
+
+def _few(references: Sequence[str]) -> str:
+    """Name a few references, so that a title says what it is about before it is cut off."""
+    if len(references) <= 4:
+        return ", ".join(references)
+    return f"{', '.join(references[:3])} and {len(references) - 3} more"
+
+
+def _part(placement: CplPlacement) -> str:
+    """Name a placed part by its number, if it has one, and its footprint."""
+    return " on ".join(filter(None, (placement.lcsc, placement.footprint_name)))
+
+
+def _fallback_severity(verdict: StoredVerdict, placement: CplPlacement) -> Severity:
+    """Rate a part the check gives no turn by what a wrong one could cost.
+
+    A rule turns a part, but does not make its footprint fit. One for the part
+    number was made for this very part, and settles its angle; one for a name
+    covers parts that JLC draws differently.
+    """
+    if placement.misfit:
+        return Severity.ERROR
+    if placement.rule is not None and placement.rule.source == OWN_RULE:
+        return Severity.INFO
+    if verdict.status in ("red", PENDING, FAILED):
+        return Severity.ERROR
+    return Severity.WARNING if placement.turn_matters else Severity.INFO
+
+
+def _fallback_detail(verdict: StoredVerdict, placement: CplPlacement) -> str:
+    """Explain a part the check gives no turn, and what to do about it."""
+    reason = (verdict.notes or placement.problem).rstrip(".")
+    done = placement.fallback[0].upper() + placement.fallback[1:]
+    detail = f"{_part(placement)}: {reason}. {done}.\n\n"
+    if verdict.status in (PENDING, FAILED):
+        return detail + "Cancel and generate again to ask EasyEDA for what's missing."
+    if verdict.status == "unknown" and not verdict.puuid:
+        detail += "JLC's placement preview may have no drawing to check the angle by."
+    else:
+        detail += "Check these parts in JLC's placement preview before ordering."
+    if placement.rule is None or placement.rule.source != OWN_RULE:
+        detail += (
+            " Once you know the right angle, 'Add Correction by LCSC' in the parts "
+            "list saves it for the part number"
+        )
+        detail += ", but these parts stay listed here." if placement.misfit else "."
+    return detail
 
 
 def needs_review(findings: Sequence[Finding]) -> bool:

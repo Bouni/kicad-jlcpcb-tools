@@ -480,6 +480,19 @@ You can download Matthews file from GitHub and manage your own corrections in th
 See [Importing and repairing corrections](CORRECTIONS.md) for supported CSV
 formats, validation rules, and recovery of invalid records from older versions.
 
+### Rotations from JLC's own footprints
+
+The setting **Use JLC footprint data for rotations** turns the parts by a comparison instead of by the correction rules: the plugin fetches the footprint JLCPCB has for each part's LCSC number, finds out how it is turned against the footprint on your board, and writes the placement file (CPL) to match. It is off by default.
+
+- **In the parts list** the *Correction* column becomes *Rotation*. It shows how each part is turned, for example `90°`, and `pending` until JLCPCB's footprint has arrived. A part the comparison can't tell shows its correction rule as before, for example `270°, 0.0/0.0 (fpt)`.
+- **When you generate**, the plugin waits for footprints that have not arrived. *Skip* goes on without them, *Cancel* stops. The log lists how every part is placed.
+- **Your correction rules** still place every part the comparison can't tell: JLCPCB may have no footprint for it, or one that doesn't match yours. The review before generating names these parts and what the rule did, and opens by itself when a wrong angle could matter, for a polarized part for instance. A rule for the LCSC number (*Add Correction by LCSC*) counts as your answer for that part. Where the comparison does tell, no rule is applied, and the log says where one would have turned the part differently.
+- **Place parts at JLC's package origin** gives each compared part's position as the origin of JLCPCB's footprint instead of the middle of its pads.
+- **Network**: the LCSC numbers on your board are sent to EasyEDA, JLCPCB's design tool, at a slow pace. The answers are kept beside the parts library, so each part is fetched once.
+- **Boards with KiCad variants** still use the correction rules, and so does the [command line](docs/cli-data.md#placement-corrections).
+
+[jlcfootprint/README.md](jlcfootprint/README.md) explains how the footprints are compared.
+
 ## Icons
 
 This plugin makes use of a lot of icons from the excellent [Material Design Icons](https://materialdesignicons.com/)

@@ -21,12 +21,14 @@ from .wx_harness import load_siblings, module
 class Notices(list):
     """The view's notifier: every notice the session sends, in order.
 
-    ``steps`` lists the progress it reports, without the times.
+    ``steps`` lists the progress it reports, without the times, and
+    ``checked`` the keys of the footprints each answer to the check settled.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.steps: list[str] = []
+        self.checked: list[tuple[str, ...]] = []
 
     def notice(self, notice: Any) -> None:
         """Record a notice."""
@@ -35,6 +37,10 @@ class Notices(list):
     def progress(self, text: str) -> None:
         """Record a step that starts or ends."""
         self.steps.append(re.sub(r" done \(\d+\.\ds\)$", " done", text))
+
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
+        """Record footprints whose verdict is in."""
+        self.checked.append(keys)
 
     @property
     def texts(self) -> list[str]:
@@ -62,6 +68,7 @@ class Catalog:
         self.save_failure: Optional[BaseException] = None  # noqa: UP045
         self.saved: list[list[tuple[str, str, str]]] = []
         self.reads: list[str] = []
+        self.folder = ""
 
     def available(self) -> bool:
         """Return whether the catalog is ready."""
@@ -77,6 +84,10 @@ class Catalog:
         if self.failure is not None:
             raise self.failure
         return dict(self.parts.get(str(part), {}))
+
+    def data_folder(self) -> str:
+        """Return the folder of the library's databases, which a test sets."""
+        return self.folder
 
     def part_preference(self, footprint: str, value: str) -> Optional[str]:  # noqa: UP045
         """Return the remembered part for a footprint and value."""

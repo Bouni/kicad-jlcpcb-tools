@@ -95,6 +95,7 @@ def open_window(
         window = layout_support._open_main(monkeypatch, {})
         parts = [
             {
+                "key": reference,
                 "reference": reference,
                 "value": "10k",
                 "footprint": "R_0603",

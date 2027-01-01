@@ -335,6 +335,38 @@ class SettingsDialog(wx.Dialog):
         )
         self.stock_concern_setting.Bind(wx.EVT_CHECKBOX, self.update_settings)
 
+        self.jlcfootprint_enabled_setting = wx.CheckBox(
+            self,
+            label="Use JLC footprint data for rotations",
+            name="jlcfootprint.enabled",
+        )
+        self.jlcfootprint_enabled_setting.SetToolTip(
+            wx.ToolTip(
+                "Compare each part's footprint with the one JLCPCB has for its "
+                "LCSC number, and turn the part in the CPL to match. Your "
+                "correction rules then place only the parts this can't tell. The "
+                "LCSC numbers of the board are sent to EasyEDA to fetch JLCPCB's "
+                "footprints. Has no effect on boards with variants."
+            )
+        )
+        self.jlcfootprint_enabled_setting.Bind(wx.EVT_CHECKBOX, self.update_settings)
+
+        self.jlcfootprint_exact_origin_setting = wx.CheckBox(
+            self,
+            label="Place parts at JLC's package origin",
+            name="jlcfootprint.exact_origin",
+        )
+        self.jlcfootprint_exact_origin_setting.SetToolTip(
+            wx.ToolTip(
+                "Give each part's position in the CPL as the origin of JLCPCB's "
+                "footprint. Without it, and for parts whose footprint could not be "
+                "compared, the position is the middle of the part's pads."
+            )
+        )
+        self.jlcfootprint_exact_origin_setting.Bind(
+            wx.EVT_CHECKBOX, self.update_settings
+        )
+
         ##### Library Selection #####
 
         library_label = wx.StaticText(
@@ -684,6 +716,10 @@ class SettingsDialog(wx.Dialog):
         self._add_setting_row(settings_grid, None, self.highlight_matches_setting)
         self._add_setting_row(settings_grid, None, self.simplify_stock_setting)
         self._add_setting_row(settings_grid, None, self.stock_concern_setting)
+        self._add_setting_row(settings_grid, None, self.jlcfootprint_enabled_setting)
+        self._add_setting_row(
+            settings_grid, None, self.jlcfootprint_exact_origin_setting
+        )
         self._add_setting_row(
             settings_grid,
             self.bom_estimator_show_image,
@@ -826,6 +862,15 @@ class SettingsDialog(wx.Dialog):
         """Reflect the independent stock concern preference in its checkbox."""
         self.stock_concern_setting.SetValue(bool(enabled))
 
+    def update_jlcfootprint_enabled(self, enabled: bool) -> None:
+        """Reflect the footprint check in its checkbox; the origin is of use only with it."""
+        self.jlcfootprint_enabled_setting.SetValue(bool(enabled))
+        self.jlcfootprint_exact_origin_setting.Enable(bool(enabled))
+
+    def update_jlcfootprint_exact_origin(self, enabled: bool) -> None:
+        """Reflect the placement at JLC's package origin in its checkbox."""
+        self.jlcfootprint_exact_origin_setting.SetValue(bool(enabled))
+
     def update_bom_estimator_show(self, show):
         """Update settings dialog according to the BOM estimator visibility setting."""
         self.bom_estimator_show_setting.SetValue(bool(show))
@@ -885,6 +930,12 @@ class SettingsDialog(wx.Dialog):
         )
         self.update_stock_concern(
             self.parent.settings.get("highlighting", {}).get("stock_concern", True)
+        )
+        self.update_jlcfootprint_enabled(
+            self.parent.settings.get("jlcfootprint", {}).get("enabled", False)
+        )
+        self.update_jlcfootprint_exact_origin(
+            self.parent.settings.get("jlcfootprint", {}).get("exact_origin", False)
         )
         self.update_bom_estimator_show(
             self.parent.settings.get("general", {}).get("bom_estimator_show", True)
