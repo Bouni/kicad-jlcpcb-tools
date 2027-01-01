@@ -121,7 +121,6 @@ def test_the_details_of_a_part_are_of_the_board_and_the_rules_given(
     rule = checking.app.load("correction_data").LcscCorrection("C404", 90, (0, 0))
     detail = footprints.detail("Q1", (rule,))
     assert (detail.part.reference, detail.turn) == ("Q1", 180)
-    assert detail.is_aligned
     assert [each.reference for each in detail.sharing] == ["Q1", "Q2"]
     assert len(detail.comparison.pads) == 3
     assert detail.comparison.fetched_at == int(checking.clock())
@@ -221,7 +220,7 @@ def test_a_cache_that_cannot_be_read_leaves_the_rest_of_the_details(
     checking.checks[-1].cache.path = str(checking.folder)
     detail = session.footprints.detail("Q1", ())
     assert detail.turn == 180
-    assert not detail.is_aligned
+    assert detail.comparison.solved is None
     assert detail.comparison.problem == "unable to open database file"
     assert not session.notices
 

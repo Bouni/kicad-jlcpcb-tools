@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 import time
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -117,12 +117,12 @@ def test_the_facts_name_both_footprints(
     assert theirs["Footprint"] == "SOT-23-3_L2.9-W1.6-P1.90-LS2.8-BR"
     assert theirs["Pins"] == "1 = B, 2 = E, 3 = C"
     assert theirs["Marked +"] == "nothing"
-    assert theirs["Origin"] == "0.10 mm right from the middle of your pads"
     assert theirs["Fetched"] == "1970-01-01 00:16"
     compared = dict(comparison_facts(detail))
     assert compared["Turn"] == "180° by the pads' positions"
     assert compared["Confidence"] == "high"
     assert compared["Turn by JLC's name"] == "180°"
+    assert compared["Best fit at"] == "0.10 mm right from the middle of your pads"
     assert compared["Overlap"].endswith("at worst")
     bottom = details(
         replace(sot23("Q1", is_bottom=True), courtyard=(-1.0, -2.0, 1.0, 2.5)),
@@ -143,13 +143,13 @@ def test_where_your_origin_lies(details: Callable[..., Any]) -> None:
 
 
 @pytest.mark.parametrize("middle", [(0.0, 0.0), (-0.47, 0.0)])
-def test_an_origin_lies_where_the_drawing_has_it(
+def test_an_origin_is_told_from_the_middle_of_the_footprint(
     details: Callable[..., Any], middle: tuple[float, float]
 ) -> None:
     """A part at 45 degrees has another middle on the board, and the same footprint."""
     detail = replace(details(sot23("Q1"), recorded("C2132")), middle=middle)
     assert dict(your_facts(detail))["Origin"] == "the middle of your pads"
-    assert dict(jlc_facts(detail))["Origin"] == (
+    assert dict(comparison_facts(detail))["Best fit at"] == (
         "0.10 mm right from the middle of your pads"
     )
 
@@ -160,30 +160,25 @@ def test_a_footprint_without_pads_has_no_middle(details: Callable[..., Any]) -> 
     assert dict(your_facts(detail))["Origin"] == "your footprint has no pads"
 
 
-def test_where_jlcs_origin_lies(details: Callable[..., Any]) -> None:
-    """In the directions of the drawing, whose Y points down."""
-    detail = details(sod323("D1", "KA"), recorded("C7502694"))
-    assert dict(jlc_facts(detail))["Origin"] == "the middle of your pads"
-    solved = detail.comparison.solved
-    moved = replace(solved.placement, offset_x=0.2, offset_y=-0.3)
-    comparison = detail.comparison._replace(solved=replace(solved, placement=moved))
-    assert dict(jlc_facts(replace(detail, comparison=comparison)))["Origin"] == (
-        "0.20 mm left, 0.30 mm down from the middle of your pads"
-    )
-
-
-def test_jlcs_origin_lies_where_the_cpl_puts_it(details: Callable[..., Any]) -> None:
-    """A part that JLC's pads do not turn is placed by the middle of its own."""
-    part, record = sot23("Q1"), recorded("C2132")
-    set_by_hand = details(part, record, turn=90)
-    assert dict(jlc_facts(set_by_hand))["Origin"] == "the middle of your pads"
+def test_where_jlcs_origin_fits_best(details: Callable[..., Any]) -> None:
+    """In the directions of the drawing, whose Y points down, whatever the CPL does."""
+    part, record = sod323("D1", "KA"), recorded("C7502694")
     detail = details(part, record)
     solved = detail.comparison.solved
-    unsure = replace(solved, placement=replace(solved.placement, centreless_pairs=1))
-    comparison = detail.comparison._replace(solved=unsure)
-    assert dict(jlc_facts(replace(detail, comparison=comparison)))["Origin"] == (
-        "not known"
+
+    def best_fit(**changes: Any) -> Optional[str]:
+        """Return what is said once the pads lie on each other in another way."""
+        moved = replace(solved, placement=replace(solved.placement, **changes))
+        comparison = detail.comparison._replace(solved=moved)
+        facts = comparison_facts(replace(detail, comparison=comparison))
+        return dict(facts).get("Best fit at")
+
+    assert best_fit() == "the middle of your pads"
+    assert best_fit(offset_x=0.2, offset_y=-0.3) == (
+        "0.20 mm left, 0.30 mm down from the middle of your pads"
     )
+    # Worked out from pads without a known middle, it is not JLC's for sure.
+    assert best_fit(centreless_pairs=1) is None
 
 
 def test_a_part_whose_pads_all_miss_says_how_far(details: Callable[..., Any]) -> None:

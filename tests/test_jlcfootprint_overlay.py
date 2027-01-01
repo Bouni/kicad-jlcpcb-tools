@@ -93,9 +93,10 @@ def _gate_parts(board: str) -> list[BoardPart]:
     return parts
 
 
+@pytest.mark.parametrize("exact_origin", [False, True])
 @pytest.mark.parametrize("board", ["corner_case", "pin_functions_and_marks"])
 def test_the_pads_of_every_turned_part_lie_on_each_other(
-    details: Callable[..., Any], board: str
+    details: Callable[..., Any], board: str, exact_origin: bool
 ) -> None:
     """At every turn and on both sides of the board, on the scale of the pads."""
     index = load_pro_index(PRO_FIXTURES)
@@ -104,7 +105,7 @@ def test_the_pads_of_every_turned_part_lie_on_each_other(
         record = load_pro_record(PRO_FIXTURES, index, part.lcsc)
         if record is None:
             continue
-        detail = details(part, record)
+        detail = details(part, record, exact_origin=exact_origin)
         if detail.placement.turn is None:
             continue
         turns.add(detail.turn)
@@ -119,6 +120,23 @@ def test_the_pads_of_every_turned_part_lie_on_each_other(
     # The turns by 180 look the same in both directions; a quarter turn does not.
     assert turns == {0, 180, 270}
     assert sides == {False, True}
+
+
+@pytest.mark.parametrize(("exact_origin", "off"), [(False, 0.0), (True, 0.099)])
+def test_jlcs_pads_lie_where_the_cpl_puts_them(
+    details: Callable[..., Any], exact_origin: bool, off: float
+) -> None:
+    """Its origin is in the middle of yours unless the parts are placed at it.
+
+    So a part that JLC's preview shows beside its pads is beside them here too.
+    """
+    detail = details(sot23("Q1"), recorded("C2132"), exact_origin=exact_origin)
+    pads = _pads(detail, YOURS)
+    a_pad = max(pads[0].at[::2]) - min(pads[0].at[::2])
+    left = min(min(pad.at[::2]) for pad in pads)
+    right = max(max(pad.at[::2]) for pad in pads)
+    x, _y = _middle_of(_marks(detail, "origin", JLC))
+    assert (x - (left + right) / 2) / a_pad * 1.475 == pytest.approx(off, abs=0.001)
 
 
 def test_a_part_the_user_turns_is_drawn_that_way(
@@ -188,7 +206,7 @@ def test_the_marks_tell_the_two_ends_of_a_part_apart(
     details: Callable[..., Any],
 ) -> None:
     """A dot and a ring for pin 1, a plus above your pad and one below JLC's."""
-    lying = details(sot23("Q1"), recorded("C2132"))
+    lying = details(sot23("Q1"), recorded("C2132"), exact_origin=True)
     ((x, y, dot),) = _marks(lying, "pin1", YOURS)
     ((ring_x, ring_y, ring),) = _marks(lying, "pin1", JLC)
     assert (ring_x, ring_y) == pytest.approx((x, y), abs=50)
@@ -213,7 +231,7 @@ def test_the_marks_tell_the_two_ends_of_a_part_apart(
 
 def test_both_origins_show_where_they_meet(details: Callable[..., Any]) -> None:
     """KiCad's is the thin one on top; JLC's lies 0.1 mm beside it on this SOT-23."""
-    detail = details(sot23("Q1"), recorded("C2132"))
+    detail = details(sot23("Q1"), recorded("C2132"), exact_origin=True)
     shapes = overlay(detail, SIZE).shapes
     layers = [each.layer for each in shapes if each.role == "origin"]
     assert layers == [JLC, JLC, YOURS, YOURS]
@@ -271,10 +289,6 @@ def test_a_pad_of_a_free_shape_is_only_a_box(details: Callable[..., Any]) -> Non
     assert "A pad of a free shape is drawn as a box, which can lie off its copper." in (
         legend
     )
-    # An origin worked out from such pads is not JLC's for sure.
-    assert detail.turn == 180
-    assert _marks(detail, "origin", JLC) == []
-    assert "Origin: yours a thin ×." in legend
 
 
 @pytest.mark.parametrize(

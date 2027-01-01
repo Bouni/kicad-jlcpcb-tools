@@ -8,7 +8,6 @@ import time
 from typing import Optional
 
 from .controller import Comparison
-from .fit import package_origin
 from .geometry import Pad, named_pads, pad_box_centre, pad_pitch
 from .kicad_adapter import BoardPart
 from .presentation import explanation, sentence
@@ -46,31 +45,16 @@ class PartDetail:
         return 0 if self.placement.rule is None else self.placement.rule.turn
 
     @property
-    def is_aligned(self) -> bool:
-        """Return whether the CPL turns the part as the comparison does."""
-        solved = self.comparison.solved
-        return (
-            self.placement.turn is not None
-            and solved is not None
-            and solved.placement is not None
-            and solved.rotation == self.placement.turn
-        )
-
-    @property
     def origin(self) -> Point:
-        """Return where JLC's origin is drawn, in the footprint's frame (mm)."""
-        if self.is_aligned:
-            return package_origin(self.comparison.solved.placement)
+        """Return where the CPL puts JLC's origin, in the footprint's frame (mm)."""
+        placement = self.placement
+        if placement.at_origin:
+            return placement.verdict.origin
         x, y = self.middle
-        if self.placement.turn is None and self.placement.rule is not None:
-            right, down = self.placement.rule.offset
+        if placement.turn is None and placement.rule is not None:
+            right, down = placement.rule.offset
             return x + right, y + down
         return x, y
-
-    @property
-    def is_origin_sure(self) -> bool:
-        """Return False where the pads lie on each other by a pad without a known middle."""
-        return not self.is_aligned or self.comparison.solved.origin is not None
 
 
 def title(detail: PartDetail) -> str:
@@ -180,12 +164,6 @@ def jlc_facts(detail: PartDetail) -> Facts:
         pitch,
         ("Pins", _pins((pin.number, pin.label) for pin in record.symbol_pins)),
         ("Marked +", _marked(known)),
-        (
-            "Origin",
-            _from_the_middle(detail.part, detail.origin)
-            if detail.is_origin_sure
-            else "not known",
-        ),
         ("EasyEDA ID", record.puuid),
         fetched,
     ]
@@ -205,6 +183,8 @@ def comparison_facts(detail: PartDetail) -> Facts:
     if verdict.name_rotation is not None:
         facts.append(("Turn by JLC's name", f"{verdict.name_rotation}°"))
     solved = detail.comparison.solved
+    if solved is not None and solved.origin is not None:
+        facts.append(("Best fit at", _from_the_middle(detail.part, solved.origin)))
     if solved is not None and solved.polarity_source:
         source = solved.polarity_source
         facts.append(("Polarity from", _POLARITY_SOURCES.get(source, source)))
@@ -273,7 +253,7 @@ def _marked(known: Comparison) -> str:
 
 
 def _from_the_middle(part: BoardPart, origin: Point) -> str:
-    """Say where an origin lies on your footprint, as the drawing shows it.
+    """Say where an origin lies on your footprint, in the directions of the drawing.
 
     That is the footprint's own middle, whatever the part's angle on the board, where
     the CPL takes the middle of the box around the pads of the turned part.

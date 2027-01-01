@@ -4,10 +4,10 @@
 gives them colours.
 
 Everything is drawn in the frame of the KiCad footprint, in mm with Y down, so a part
-on the bottom is seen from there.  JLC's pads are turned as the CPL turns the part.
-With the turn the comparison found they lie where it fits them best.  With another one,
-the user's own or a correction rule's, they lie where the CPL puts them: JLC's origin is
-in the middle of your pads, moved by the rule.
+on the bottom is seen from there.  JLC's pads are turned as the CPL turns the part, and
+they lie where it puts them: JLC's origin is in the middle of your pads, moved by the
+correction rule that places the part, or where the comparison found it when the parts are
+placed at JLC's package origin.
 """
 
 from __future__ import annotations
@@ -133,7 +133,7 @@ def overlay(
         YOURS: _yours(detail.part),
     }
     origins = {YOURS: KICAD_ORIGIN}
-    if theirs and detail.is_origin_sure:
+    if theirs:
         origins[JLC] = origin
     points = [
         point for each in pads.values() for pad in each for point in _outline(pad)
