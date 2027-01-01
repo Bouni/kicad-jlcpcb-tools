@@ -46,8 +46,8 @@ COALESCE_S = 0.5
 MAX_CONSECUTIVE_FAILURES = 3
 LOOKUP = "lookup"
 BREAKER_MESSAGE = (
-    "{failures} fetches from EasyEDA failed in a row; the {pending} part lookup(s) and "
-    "drawing(s) still queued wait until the plugin is reopened."
+    "{failures} requests to EasyEDA failed in a row, so the {pending} part lookup(s) and "
+    "drawing(s) still queued are dropped. Generate asks again."
 )
 
 
@@ -166,6 +166,13 @@ def estimate_seconds(lookups: int, documents: int) -> float:
         math.ceil(lookups / BATCH_SIZE) * LOOKUP_INTERVAL_S
         + (documents + 2 * lookups) * DOCUMENT_INTERVAL_S
     )
+
+
+def describe_seconds(seconds: float) -> str:
+    """Render an estimate for the user, in seconds under a minute and in minutes from there."""
+    if seconds < 59.5:
+        return f"{round(seconds)} s"
+    return f"{round(seconds / 60)} min"
 
 
 class FetchWorker:
@@ -452,7 +459,7 @@ class FetchWorker:
             message = BREAKER_MESSAGE.format(
                 failures=self.consecutive_failures, pending=sum(counts.values())
             )
-            logger.warning("jlcfootprint: %s", message)
+            logger.warning("JLC footprint check: %s", message)
             if self.on_tripped is not None:
                 try:
                     self.on_tripped(message)

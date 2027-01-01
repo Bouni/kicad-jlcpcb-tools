@@ -142,7 +142,12 @@ def wx_stubs(
     """Return ``{name: module}`` for a fake ``wx`` and the requested submodules."""
     wx = FakeWxModule(
         "wx",
-        **{"NOT_FOUND": -1, "MessageDialog": MagicMock(), **symbols},
+        **{
+            "NOT_FOUND": -1,
+            "MessageDialog": MagicMock(),
+            "Dialog": object,
+            **symbols,
+        },
     )
     wx.__path__ = []
     stubs = {"wx": wx}
@@ -399,6 +404,8 @@ def attach_session(window: Any, backend: Any = None) -> Any:
         mainwindow["_WindowCatalog"](window),
         check=window._check_variants,
     )
+    # The list's one column whose title follows a setting.
+    window.correction_column = MagicMock()
     return window
 
 

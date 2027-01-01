@@ -227,6 +227,8 @@ _BOOLEAN_SETTINGS = {
     "simplify_stock_setting": ("general", "simplify_stock"),
     "stock_concern_setting": ("highlighting", "stock_concern"),
     "highlight_matches_setting": ("highlighting", "matches"),
+    "jlcfootprint_enabled_setting": ("jlcfootprint", "enabled"),
+    "jlcfootprint_exact_origin_setting": ("jlcfootprint", "exact_origin"),
     "bom_estimator_show_setting": ("general", "bom_estimator_show"),
     "part_preferences_remember_lcsc_assignments_setting": (
         "part_preferences",
@@ -254,6 +256,8 @@ _EXPECTED_LABELS = {
     "highlight_matches_setting": "Highlight search matches",
     "simplify_stock_setting": "Simplify stock",
     "stock_concern_setting": "Highlight stock concern",
+    "jlcfootprint_enabled_setting": "Use JLC footprint data for rotations",
+    "jlcfootprint_exact_origin_setting": "Place parts at JLC's package origin",
     "bom_estimator_show_setting": "Show BOM cost estimator",
     "part_preferences_remember_lcsc_assignments_setting": "Remember my part preferences",
     "part_preferences_fill_empty_lcsc_assignments_on_open_setting": (
@@ -275,6 +279,7 @@ def _settings(flag: bool) -> dict[str, dict[str, Any]]:
         "general": {},
         "highlighting": {},
         "impedance": {},
+        "jlcfootprint": {},
         "part_preferences": {},
         "library": {"selected_library": "current-parts", "data_path": ""},
         "hooks": {"pre_script": "", "post_script": "", "timeout_seconds": 30},
@@ -411,9 +416,40 @@ def test_settings_grid_includes_stub_review_and_final_half_row(
         ("lcsc_bom_cpl_setting", "order_number_setting"),
         ("bom_manufacturer_columns_setting", "highlight_matches_setting"),
         ("simplify_stock_setting", "stock_concern_setting"),
+        ("jlcfootprint_enabled_setting", "jlcfootprint_exact_origin_setting"),
         ("sizer", "sizer"),
         ("sizer", "empty"),
     ]
+
+
+def test_the_package_origin_can_only_be_chosen_with_the_footprint_check() -> None:
+    """Its box follows the check's, and keeps its own choice while it is greyed out."""
+    settings_dict = _settings(True)
+    settings_dict["jlcfootprint"]["enabled"] = False
+    dialog = _dialog(settings_dict)
+    origin = dialog.jlcfootprint_exact_origin_setting
+    assert (origin.GetValue(), origin.IsEnabled()) == (True, False)
+
+    dialog.jlcfootprint_enabled_setting.SetValue(True)
+    _fire(dialog.jlcfootprint_enabled_setting)
+    assert (origin.GetValue(), origin.IsEnabled()) == (True, True)
+
+
+def test_the_footprint_check_ships_turned_off() -> None:
+    """A new installation places parts by the correction rules until the user chooses."""
+    assert shipped_defaults()["jlcfootprint"] == {
+        "enabled": False,
+        "exact_origin": False,
+    }
+
+
+def test_the_footprint_check_is_off_in_older_settings() -> None:
+    """Settings saved before it existed turn nothing on."""
+    settings_dict = _settings(True)
+    del settings_dict["jlcfootprint"]
+    dialog = _dialog(settings_dict)
+    assert not dialog.jlcfootprint_enabled_setting.GetValue()
+    assert not dialog.jlcfootprint_exact_origin_setting.GetValue()
 
 
 def test_force_drc_forces_and_disables_fill_zones():

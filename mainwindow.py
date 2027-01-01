@@ -59,6 +59,7 @@ from .bom_estimation.assembly_mode import (
 from .bom_estimation.help_text import show_bom_estimator_help
 from .board_parts import (
     find_components,
+    part_facts,
     repeated_field_names,
 )
 from .bom_widget import BomEstimatorController, BomEstimatorWidget
@@ -101,6 +102,7 @@ from .events import (
 )
 from .fabrication import Fabrication
 from .fabrication_archive import ArchiveEntry
+from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
     Finding,
@@ -280,6 +282,10 @@ class _WindowCatalog:
     def part_details(self, part: Lcsc) -> dict[str, Any]:
         """Return the catalog's facts for a part, raising when it cannot be read."""
         return self._window._catalog_get_part_details(part, strict=True)
+
+    def data_folder(self) -> str:
+        """Return the folder that holds the library's databases."""
+        return self._window.library.datadir
 
     def part_preference(self, footprint: str, value: str) -> Optional[str]:
         """Return the part remembered for a footprint and value."""
@@ -766,7 +772,7 @@ class JLCPCBTools(wx.Frame):
             mode=dv.DATAVIEW_CELL_INERT,
             align=wx.ALIGN_CENTER,
         )
-        correction = self.footprint_list.AppendTextColumn(
+        self.correction_column = self.footprint_list.AppendTextColumn(
             "Correction",
             9,
             width=120,
@@ -798,7 +804,7 @@ class JLCPCBTools(wx.Frame):
         bom.SetSortable(True)
         pos.SetSortable(False)
         dnp.SetSortable(True)
-        correction.SetSortable(True)
+        self.correction_column.SetSortable(True)
         side.SetSortable(True)
         params.SetSortable(True)
         trailing_spacer.SetSortable(False)
@@ -974,6 +980,7 @@ class JLCPCBTools(wx.Frame):
         try:
             self.init_data()
         except Exception:
+            self.session.footprints.stop()
             root = logging.getLogger()
             for name in ("logging_handler1", "logging_handler2"):
                 handler = getattr(self, name, None)
@@ -1017,6 +1024,29 @@ class JLCPCBTools(wx.Frame):
             self._set_project_storage_error(notice.error or BoardChanged(notice.text))
         else:
             self.logger.warning(notice.text)
+
+    def footprints_checked(self, keys: tuple[str, ...]) -> None:
+        """Show the footprint check's verdicts, which arrive on its own thread."""
+        wx.CallAfter(self._show_checked_footprints, keys)
+
+    def _show_checked_footprints(self, keys: Iterable[str]) -> None:
+        """Show what the CPL does with parts whose JLC footprint has arrived."""
+        # The window can have closed since, or lost its board and with it the check.
+        # A check that failed is gone too, and that shows in every row.
+        if not self or self._closing:
+            return
+        footprints = self.session.footprints
+        if not (footprints.running or footprints.problem):
+            return
+        text = self._correction_text(self.library.read_correction_data().corrections)
+        # The board as last read: asking KiCad for it here could find another
+        # one open, which locks the window, with nothing done by the user.
+        wanted = set(keys)
+        for component in self.session.board.components:
+            if component.key in wanted:
+                self.partlist_data_model.set_correction(
+                    component.key, text(part_facts(component))
+                )
 
     def _log_messages(self, messages: Iterable[Message]) -> None:
         """Log the lines an operation returned, at their own level."""
@@ -1387,6 +1417,7 @@ class JLCPCBTools(wx.Frame):
                 return
         if lookup := getattr(self, "assembly_lookup", None):
             lookup.close()
+        self.session.footprints.stop()
         tooltip = getattr(self, "_type_cell_tooltip", None)
         if tooltip is not None:
             tooltip.stop()
@@ -1974,6 +2005,7 @@ class JLCPCBTools(wx.Frame):
         if unavailable:
             self.logger.warning("Part assignments are unavailable: %s", error)
             self.store = None
+            self.session.footprints.stop()
             tooltip = getattr(self, "_type_cell_tooltip", None)
             if tooltip is not None:
                 tooltip.dismiss()
@@ -2167,7 +2199,7 @@ class JLCPCBTools(wx.Frame):
                 self._set_project_storage_error(error)
                 return []
             self.partlist_data_model.set_lcsc(
-                update.reference,
+                update.key,
                 update.lcsc,
                 update.part_type,
                 update.stock,
@@ -2458,29 +2490,55 @@ class JLCPCBTools(wx.Frame):
     def refresh_corrections(self, references: Iterable[str]) -> None:
         """Recompute the Correction cells of parts whose LCSC number changed.
 
-        The rule selected for a part depends on its part number as well as
-        its reference, value and footprint, so the cell has to follow the
-        store whenever the number is assigned, pasted, applied from a part
-        preference or removed. Only the affected rows change; the list is
-        not repopulated.
+        The cell depends on the part number, through the rule selected for the
+        part or JLC's footprint of it, so it has to follow the store whenever
+        the number is assigned, pasted, applied from a part preference or
+        removed. Only the affected rows change; the list is not repopulated.
         """
         if self.store is None:
             return
         references = list(references)
         if not references:
             return
+        board = self.session.held_board()
+        correction_text = self._correction_texts(board)
+        for reference in references:
+            for component in board.by_reference(reference):
+                self.partlist_data_model.set_correction(
+                    component.key, correction_text(part_facts(component))
+                )
+
+    def _correction_texts(
+        self, board: BoardSnapshot
+    ) -> Callable[[dict[str, Any]], str]:
+        """Return what gives the Correction cell of a part on this board.
+
+        The column is called Rotation while the footprint check is on.
+        """
+        checked = self.session.footprints.refresh(board)
+        self.correction_column.SetTitle("Rotation" if checked else "Correction")
         snapshot = self.library.read_correction_data()
         self.update_correction_status(snapshot)
-        for reference in references:
-            part = self.store.get_part(reference)
-            if not part:
-                continue
-            self.partlist_data_model.set_correction(
-                reference,
-                str(self.get_correction(part, snapshot.corrections))
-                if snapshot.corrections is not None
-                else "Unresolved",
-            )
+        return self._correction_text(snapshot.corrections)
+
+    def _correction_text(
+        self, corrections: Optional[Sequence[Correction]]
+    ) -> Callable[[dict[str, Any]], str]:
+        """Return what gives the text of a part's Correction cell under these rules.
+
+        It is the turn the footprint check gives the part, or else its rule.
+        """
+        footprints = self.session.footprints
+
+        def text(part: dict[str, Any]) -> str:
+            turn = footprints.text(part["key"])
+            if turn is not None:
+                return turn
+            if corrections is None:
+                return "Unresolved"
+            return self.get_correction(part, corrections)
+
+        return text
 
     def update_correction_status(self, snapshot: CorrectionSnapshot) -> None:
         """Show aggregate readiness; detailed repair diagnostics stay in the manager."""
@@ -2546,10 +2604,9 @@ class JLCPCBTools(wx.Frame):
 
     def _populate_footprint_rows(self) -> None:
         """Read a complete project view, allowing the caller to recover storage errors."""
-        parts = self.store.rows(self._read_board())
-        snapshot = self.library.read_correction_data()
-        self.update_correction_status(snapshot)
-        corrections = snapshot.corrections
+        board = self._read_board()
+        parts = self.store.rows(board)
+        correction_text = self._correction_texts(board)
         entries = []
         for part in parts:
             # Warm all live assignments before view filters, for every stock consumer.
@@ -2571,11 +2628,7 @@ class JLCPCBTools(wx.Frame):
                 part["exclude_from_bom"],
                 part["exclude_from_pos"],
                 int(part["is_dnp"]),
-                (
-                    str(self.get_correction(part, corrections))
-                    if corrections is not None
-                    else "Unresolved"
-                ),
+                correction_text(part),
                 # The model shows layer "0" as TOP and any other as BOT. B.Cu
                 # is 2 from KiCad 9 on (31 before), but only the zero matters.
                 "0" if part["side"] == "top" else "2",
@@ -2983,6 +3036,10 @@ class JLCPCBTools(wx.Frame):
 
         if e.section == "library" and e.setting in ["selected_library", "data_path"]:
             self._apply_library_settings()
+        elif e.section == "jlcfootprint" and e.setting == "enabled":
+            # The rows start, show or end the check. The variant table has none.
+            if not self._variant_mode:
+                self.populate_footprint_list()
 
     def _apply_library_settings(self) -> None:
         """Switch catalogs after any active download has released its source paths."""
@@ -3312,9 +3369,19 @@ class JLCPCBTools(wx.Frame):
         Return whether it finished; False means that the user stopped it.
         """
         step = run.steps.run
-        run.begin(
-            step("Validating corrections", self.read_valid_corrections_for_generation)
+        corrections = step(
+            "Validating corrections", self.read_valid_corrections_for_generation
         )
+        skip = False
+        if run.uses_footprints:
+            run.gather_footprints()
+            with _interactive_cursor():
+                result = wait_for_footprints(self, run.waiting_for_footprints)
+            if result is WaitResult.CANCELLED:
+                self.progress("Cancelled while waiting for JLC's footprints")
+                return False
+            skip = result is WaitResult.SKIPPED
+        run.begin(corrections, skip_footprints=skip)
         if controller:
             controller.generation_started()
         layer_selection = self.layer_selection.GetSelection()
@@ -3493,16 +3560,11 @@ class JLCPCBTools(wx.Frame):
         log_findings(self.logger, findings)
         if not needs_review(findings):
             return True
-        # The pane is interactive, so it gets the ordinary cursor.
-        busy = wx.IsBusy()
-        if busy:
-            wx.EndBusyCursor()
-        try:
-            with GenerationReviewDialog(self, findings) as dialog:
-                generate = dialog.ShowModal() == wx.ID_OK
-        finally:
-            if busy:
-                wx.BeginBusyCursor()
+        with (
+            _interactive_cursor(),
+            GenerationReviewDialog(self, findings) as dialog,
+        ):
+            generate = dialog.ShowModal() == wx.ID_OK
         self.logger.warning(
             "Review before generating: user chose %s",
             "Generate anyway" if generate else "Cancel",

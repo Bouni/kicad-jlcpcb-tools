@@ -7,6 +7,7 @@ raw pads are converted exactly once, by :func:`easyeda_pads_to_mm`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
 import json
 import math
@@ -52,6 +53,19 @@ def normal_number(number: str) -> str:
     return (number.lstrip("0") or "0") if number.isdigit() else number
 
 
+def normal_function(function: str, number: str) -> str:
+    """Return a KiCad pad's pin function with the number it ends in normalised like the pad's.
+
+    KiCad writes ``GND_01`` for GND on pad ``01``.  The pad is read as ``1``, and
+    ``fit.signal_name`` tells the signal by the pad's number, so it has to see
+    ``GND_1``.  ``number`` is the pad's as KiCad has it.
+    """
+    normal = normal_number(number)
+    if normal != number and function.endswith(f"_{number}"):
+        return function[: -len(number)] + normal
+    return function
+
+
 def named_pads(pads: list[Pad]) -> list[Pad]:
     """Return the pads that carry a name, the only pads that can be paired.
 
@@ -59,7 +73,8 @@ def named_pads(pads: list[Pad]) -> list[Pad]:
     lettered pads (A1, B12) pair too, and a pad with no name has nothing to pair
     by: an NPTH hole, paste-only copper, or an unnumbered soldered pad such as a
     thermal or shield tab.  Leaving a pad out here keeps it out of the pairing
-    only; :func:`pad_box_centre` still counts an unnumbered soldered pad.
+    only: the fit still asks where an unnumbered soldered pad lands, and
+    :func:`pad_box_centre` still counts it.
     """
     return [pad for pad in pads if pad.number]
 
@@ -69,7 +84,7 @@ def _quantised(value: float) -> float:
     return round(float(value), 3) + 0.0
 
 
-def pad_hash(pads: list[Pad]) -> str:
+def pad_hash(pads: Sequence[Pad]) -> str:
     """Return a 16-hex-character fingerprint of the pads' names, positions and effective sizes.
 
     The effective size is the pad's box after its own 90-degree rotation, so

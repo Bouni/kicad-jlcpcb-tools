@@ -129,6 +129,7 @@ class Store:
         metadata = self._assembly_metadata.get(code, {})
         return {
             **record,
+            "key": footprint.uuid,
             "lcsc": code,
             "stock": None,
             "assembly_process": metadata.get("assembly_process", ""),
@@ -283,7 +284,7 @@ def test_an_excluded_logo_hides_no_stock_concern_of_its_references_part(
     window = workflow.make_window([part("R1")], {"C1": 0}, live)
     logo.pads = []
     live["jack"].reference = "R1"
-    window.store.rows = lambda _snapshot: [part("R1", side="top")]
+    window.store.rows = lambda _snapshot: [part("R1", key="jack", side="top")]
     window.populate_footprint_list()
     workflow.drain()
     assert window.partlist_data_model.stock_concern_refs == {"R1"}

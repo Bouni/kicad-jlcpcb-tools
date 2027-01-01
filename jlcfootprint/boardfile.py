@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Optional
 
-from .geometry import Pad, normal_number
+from .geometry import Pad, normal_function, normal_number
 
 # The plugin's part-number field names (part_assignments.is_assignment_alias): LCSC,
 # JLC or JLCPCB, then optionally Part, Part Number, Part Num, Part No, Part Nr, PN,
@@ -235,8 +235,8 @@ def _is_soldered(pad_node: list[object]) -> bool:
     This is the rule the plugin applies when it reads a board through pcbnew, so a
     board file and the live board give the same set of pads: a numbered NPTH hole
     and a paste-only aperture are left out, and an unnumbered copper pad (a
-    thermal or shield tab) is kept.  Its number is then ``""``, and the alignment,
-    which pairs pads by name, leaves it out; the pad-box centre counts it.  That
+    thermal or shield tab) is kept.  Its number is then ``""``, and nothing pairs
+    with it; the fit takes it as copper, and the pad-box centre counts it.  That
     centre is taken from each pad's position and size, so it is the centre of
     pcbnew's pad bounding box except where the copper is not the pad's size at its
     position: a custom pad's extra primitives, copper offset from its drill, or a
@@ -277,9 +277,6 @@ def _parse_pad(pad_node: list[object], layer: str = "F.Cu") -> Optional[KiCadPad
     number = pad_node[1]
     if not isinstance(number, str) or not _is_soldered(pad_node):
         return None
-    # Leading zeros go as they do from EasyEDA's pad numbers, so 01 on both sides pairs.
-    number = normal_number(number)
-
     at_node = _find_direct(pad_node, "at")
     if at_node is None:
         return None
@@ -312,13 +309,14 @@ def _parse_pad(pad_node: list[object], layer: str = "F.Cu") -> Optional[KiCadPad
     if land is not None:
         shape = _str_arg(_find_direct(land, "shape")) or shape
     return KiCadPad(
-        number=number,
+        # Leading zeros go as they do from EasyEDA's pad numbers, so 01 on both sides pairs.
+        number=normal_number(number),
         x=px,
         y=py,
         width=pw,
         height=ph,
         rotation=rotation,
-        pin_function=pin_function,
+        pin_function=normal_function(pin_function, number),
         shape=shape,
     )
 

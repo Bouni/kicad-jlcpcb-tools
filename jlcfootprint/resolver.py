@@ -9,8 +9,11 @@ There are three alignment paths:
   the KiCad side's reference pad comes from its pin functions or pad 1, and the
   EasyEDA side's from a vote of the package name's token, the symbol's pin-1 label
   and the drawings' ``+`` marks;
-- a non-polar part with two pads on each side aligns by axis, or by the one
-  pairing its pad shapes fit (``shape``);
+- a non-polar part with two pads on each side aligns by the one pairing its pad
+  shapes fit (``shape``), else by pad number, else by pin function, and is unknown
+  when its pin functions contradict the others or nothing says which end is which;
+  a chip resistor, capacitor or inductor and a bidirectional part go either way
+  round, so their axis is enough;
 - every other part aligns by pad name (``geometry``), or by pin function when the
   numbers do not line up.
 
@@ -26,6 +29,7 @@ from typing import Optional
 
 from .fit import (
     FitReport,
+    FunctionPairing,
     Placement,
     align,
     anchor,
@@ -64,10 +68,24 @@ YELLOW_NOTE = (
 # A non-polar two-pad part whose pads fit one pairing clearly better than the other
 # takes that pairing, a full turn and method ``shape``.
 SHAPE_NOTE = "pads fit one way round only"
+# Why a two-pad part that fits either way round is unknown.
+NO_END_NOTE = (
+    "the two footprints number their pads differently, and neither the pads' shapes "
+    "nor the pin functions say which end is which"
+)
+CONTRADICTED_NOTE = (
+    "the pin functions put the part the other way round than its pads do"
+)
+# EasyEDA's names for a chip resistor, capacitor and inductor (R0603): the two-pad
+# parts without a polarity that go either way round.
+EITHER_WAY_FAMILIES = ("R", "C", "L")
 # A side with fewer than two named pads (a test point, a one-pad shield or spring)
 # gives no alignment, so the part is unknown with this note and no derived rotation.
 SINGLE_PAD_NOTE = "fewer than two named pads on one side"
 NO_VOTE_NOTE = "polarity unknown; check in JLC preview"
+# The pads that can be read may align another way round than all of them would: a
+# connector's two pins do once its mounting tabs are missing.
+SKIPPED_PADS_NOTE = "JLC's footprint has pads that could not be read"
 NON_POLAR_TOKEN_NOTE = (
     "orientation token on a non-polar part: KiCad pad 1 goes where the token puts pin 1, "
     "which need not be JLC's pad 1"
@@ -104,12 +122,14 @@ class Verdict:
     status: str = "unknown"  # green | yellow | red | unknown
     fit: str = "no_data"  # fits | fits_larger_pads | fits_tight | count | pitch | numbering | mirror | no_data
     rotation: Optional[int] = None
-    method: str = "none"  # geometry | polarity | axis | shape | none
+    # geometry | polarity | shape | number | function | axis | none
+    method: str = "none"
     confidence: str = "none"  # high | medium | low | none
     name_rotation: Optional[int] = None
     polarity_light: Optional[str] = None  # green | yellow | unknown; None for non-polar
     polarity_source: str = ""  # token | label | drawing | ""
-    non_polar: bool = False  # True when nothing names a polarity (axis, shape, marked)
+    # True when nothing names a polarity (shape, number, function, axis, marked)
+    non_polar: bool = False
     pad_count_kicad: int = 0
     pad_count_jlc: int = 0
     matched_pads: int = 0
@@ -229,6 +249,41 @@ def _fits_with_caveat(verdict: Verdict) -> bool:
     return verdict.missing_central_pad or verdict.fit == "fits_tight"
 
 
+def _function_note(pairing: FunctionPairing) -> str:
+    """Say which pads the pin functions paired across different numbers."""
+    differences = ", ".join(
+        f"JLC pin {jlc_number} ({function}) is pad {kicad_number} on the footprint"
+        for function, kicad_number, jlc_number in pairing.differences
+    )
+    note = "pin numbers differ from JLC's part; paired by pin function"
+    return f"{note}: {differences}" if differences else note
+
+
+def _function_alignment(
+    kicad_pads: list[Pad],
+    jlc_pads: list[Pad],
+    verdict: Verdict,
+    symbol_pins: list[SymbolPin],
+) -> Optional[tuple[FunctionPairing, Placement, FitReport]]:
+    """Return the alignment by pin function, or None when nothing pairs or the pads miss."""
+    pairing = pair_by_function(kicad_pads, jlc_pads, symbol_pins)
+    if pairing is None:
+        return None
+    placement = align(pairing.kicad, pairing.jlc, kicad_pads, jlc_pads)
+    if placement.is_underdetermined or placement.is_mirrored:
+        return None
+    report = assess_fit(
+        pairing.kicad,
+        pairing.jlc,
+        kicad_pads,
+        pairing.leftovers,
+        placement,
+        verdict.pad_count_kicad,
+        verdict.pad_count_jlc,
+    )
+    return (pairing, placement, report) if fits(report) else None
+
+
 def _resolve_by_function(
     kicad_pads: list[Pad],
     jlc_pads: list[Pad],
@@ -241,33 +296,14 @@ def _resolve_by_function(
     it 3: the numbers differ but the schematic's ``D`` and the symbol's ``D`` are the
     same physical pin, so the part fits once the pads pair by function.
     """
-    pairing = pair_by_function(kicad_pads, jlc_pads, symbol_pins)
-    if pairing is None:
+    aligned = _function_alignment(kicad_pads, jlc_pads, verdict, symbol_pins)
+    if aligned is None:
         return None
-    placement = align(pairing.kicad, pairing.jlc, kicad_pads, jlc_pads)
-    if placement.is_underdetermined or placement.is_mirrored:
-        return None
-    report = assess_fit(
-        pairing.kicad,
-        pairing.jlc,
-        named_pads(kicad_pads),
-        pairing.leftovers,
-        placement,
-        verdict.pad_count_kicad,
-        verdict.pad_count_jlc,
-    )
-    if report.fit in ("count", "pitch"):
-        return None
+    pairing, placement, report = aligned
     verdict.take_placement(placement)
     verdict.take_fit(report)
     verdict.confidence = "medium"
-    differences = ", ".join(
-        f"JLC pin {jlc_number} ({function}) is pad {kicad_number} on the footprint"
-        for function, kicad_number, jlc_number in pairing.differences
-    )
-    note = "pin numbers differ from JLC's part; paired by pin function"
-    if differences:
-        note += f": {differences}"
+    note = _function_note(pairing)
     if pairing.eliminated is not None:
         jlc_number, kicad_number = pairing.eliminated
         note += f"; JLC pin {jlc_number} and pad {kicad_number} paired by elimination"
@@ -283,7 +319,12 @@ def _resolve_multi_pin(
     verdict: Verdict,
     symbol_pins: list[SymbolPin],
 ) -> Verdict:
-    """Align by pad name, or by pin function when the names fail."""
+    """Align by pad name, or by pin function when the names fail.
+
+    A part that fits by its names can fit by its functions as well, turned another
+    way: JLC numbers some SK6812 LEDs from the opposite corner.  Nothing then says
+    which of the two is right, so the part is unknown.
+    """
     if min(verdict.pad_count_kicad, verdict.pad_count_jlc) < 2:
         return verdict.unresolved("unknown", "no_data", SINGLE_NUMBER_NOTE)
     kicad, jlc, jlc_rest = pair_by_name(kicad_pads, jlc_pads)
@@ -312,27 +353,29 @@ def _resolve_multi_pin(
     report = assess_fit(
         kicad,
         jlc,
-        named_pads(kicad_pads),
+        kicad_pads,
         jlc_rest,
         placement,
         verdict.pad_count_kicad,
         verdict.pad_count_jlc,
     )
-    if report.fit in ("count", "pitch"):
+    if not fits(report):
         by_function = _resolve_by_function(kicad_pads, jlc_pads, verdict, symbol_pins)
         if by_function is not None:
             return by_function
         verdict.take_fit(report)
-        kicad_named = named_pads(kicad_pads)
-        jlc_named = named_pads(jlc_pads)
+        kicad_shape, jlc_shape = named_pads(kicad_pads), named_pads(jlc_pads)
+        if len(jlc_shape) < len(jlc_pads):
+            # JLC's unnamed pads must land as well, on whatever copper KiCad draws.
+            kicad_shape, jlc_shape = kicad_pads, jlc_pads
         # Only the numbering differs when the package lands every JLC pad and the two
         # sides have as many pads, counted by distinct number (a DPAK's tab and its stub
         # are one pad 2) or one by one (pads numbered 1, 2, 3, 4 on one side and
         # 1, 1, 2, 2 on the other).
         same_numbers = verdict.pad_count_kicad == verdict.pad_count_jlc
-        if same_numbers or len(kicad_named) == len(jlc_named):
-            angle, landed = shape_alignment(kicad_named, jlc_named)
-            if landed == len(jlc_named):
+        if same_numbers or len(kicad_shape) == len(jlc_shape):
+            angle, landed = shape_alignment(kicad_shape, jlc_shape)
+            if landed == len(jlc_shape):
                 return verdict.unresolved(
                     "red",
                     "numbering",
@@ -342,6 +385,12 @@ def _resolve_multi_pin(
         return verdict.unresolved(
             "red", report.fit, _mismatch_note(verdict, report.fit)
         )
+    by_function = _function_alignment(kicad_pads, jlc_pads, verdict, symbol_pins)
+    if (
+        by_function is not None
+        and by_function[1].rotation_deg != placement.rotation_deg
+    ):
+        return verdict.unresolved("unknown", "no_data", CONTRADICTED_NOTE)
     verdict.take_fit(report)
     return _finish_multi_pin(verdict, kicad, jlc, placement)
 
@@ -349,33 +398,29 @@ def _resolve_multi_pin(
 def _two_pad_pairing(
     kicad: dict[str, Pad],
     jlc: dict[str, Pad],
-    kicad_copper: Optional[list[Pad]] = None,
-    jlc_copper: Optional[list[Pad]] = None,
+    kicad_pads: list[Pad],
+    jlc_pads: list[Pad],
 ) -> tuple[Placement, FitReport]:
     """Align two terminals on two by dict key and grade the fit, without touching a verdict.
 
     The terminals are the two pads, or :func:`_terminals` of a drawing that splits
-    one.  ``kicad_copper`` and ``jlc_copper`` are then the real pads: each
-    terminal's largest pad pairs, and the rest of a split terminal's pads are graded
-    against the nearest KiCad copper, as on the multi-pin path.  They are also
-    what ``centreless_pairs`` counts, so that a centreless pad in a split terminal
-    counts: the terminal sits at the anchor of its pads, not at the one that
-    pairs.  The solve itself is on the two terminals alone.
+    one.  ``kicad_pads`` and ``jlc_pads`` are all of the footprints' pads: each
+    terminal's largest pad pairs, and JLC's others, the rest of a split terminal's
+    and the unnamed ones, are graded against the nearest KiCad copper, as on the
+    multi-pin path.  They are also what ``centreless_pairs`` counts, so that a
+    centreless pad in a split terminal counts: the terminal sits at the anchor of
+    its pads, not at the one that pairs.  The solve itself is on the two terminals
+    alone.
     """
-    placement = align(kicad, jlc)
-    if kicad_copper is None or jlc_copper is None:
-        return placement, assess_fit(
-            kicad, jlc, list(kicad.values()), [], placement, 2, 2
-        )
     placement = replace(
-        placement,
-        centreless_pairs=count_centreless_pairs(kicad, jlc, kicad_copper, jlc_copper),
+        align(kicad, jlc),
+        centreless_pairs=count_centreless_pairs(kicad, jlc, kicad_pads, jlc_pads),
     )
-    real_k = {key: _largest(kicad_copper, pad.number) for key, pad in kicad.items()}
-    real_j = {key: _largest(jlc_copper, pad.number) for key, pad in jlc.items()}
+    real_k = {key: _largest(kicad_pads, pad.number) for key, pad in kicad.items()}
+    real_j = {key: _largest(jlc_pads, pad.number) for key, pad in jlc.items()}
     chosen = {id(pad) for pad in real_j.values()}
-    rest = [pad for pad in jlc_copper if id(pad) not in chosen]
-    return placement, assess_fit(real_k, real_j, kicad_copper, rest, placement, 2, 2)
+    rest = [pad for pad in jlc_pads if id(pad) not in chosen]
+    return placement, assess_fit(real_k, real_j, kicad_pads, rest, placement, 2, 2)
 
 
 def _largest(pads: list[Pad], number: str) -> Pad:
@@ -518,9 +563,9 @@ def _resolve_polarized(
     kind: PartKind,
     package_name: str,
     symbol_pins: list[SymbolPin],
-    marks: Optional[DrawingMarks] = None,
-    kicad_copper: Optional[list[Pad]] = None,
-    jlc_copper: Optional[list[Pad]] = None,
+    marks: Optional[DrawingMarks],
+    kicad_pads: list[Pad],
+    jlc_pads: list[Pad],
 ) -> Verdict:
     """Align a polarized two-pad part by terminal meaning, never by pad number.
 
@@ -528,7 +573,8 @@ def _resolve_polarized(
     pad 1; :func:`_reference_vote` decides which EasyEDA pad is the reference and
     what its pin 1 means.  Once both reference pads are known the two pads align
     like any other two-pad part.  The pads are one per terminal (:func:`_terminals`);
-    ``kicad_copper`` and ``jlc_copper`` are the real pads the fit is graded on.
+    ``kicad_pads`` and ``jlc_pads`` are the footprints' real pads, which the fit is
+    graded on.
     """
     if _coincident(kicad_named) or _coincident(jlc_named):
         return verdict.unresolved("unknown", "no_data", "pad geometry is degenerate")
@@ -538,7 +584,15 @@ def _resolve_polarized(
         # A bidirectional TVS has no reference terminal; KiCad's D_TVS symbol names its
         # pins A1/A2, which would otherwise read as two anodes.
         verdict.notes.append("bidirectional part; aligned by axis")
-        return _resolve_axis(kicad_named, jlc_named, verdict, kicad_copper, jlc_copper)
+        return _resolve_non_polar(
+            kicad_named,
+            jlc_named,
+            verdict,
+            symbol_pins,
+            kicad_pads,
+            jlc_pads,
+            either_way=True,
+        )
     kicad_ref, assumed, note = kicad_reference_pad(
         kicad_named, reference, kind.diode, kind.convention
     )
@@ -559,10 +613,12 @@ def _resolve_polarized(
     )
     if jlc_ref is None and not kind.polarized:
         # A token that cannot be applied (pads drawn upright) leaves the part to its
-        # axis, as it would be without one.
+        # pads, as it would be without one.
         verdict.notes = [n for n in verdict.notes if n != NON_POLAR_TOKEN_NOTE]
         verdict.notes.extend(n for n in vote_notes if n != NO_VOTE_NOTE)
-        return _resolve_axis(kicad_named, jlc_named, verdict, kicad_copper, jlc_copper)
+        return _resolve_non_polar(
+            kicad_named, jlc_named, verdict, symbol_pins, kicad_pads, jlc_pads
+        )
     verdict.notes.extend(vote_notes)
     if jlc_ref is None:
         # _reference_vote already recorded why; source carries the status to use.
@@ -583,7 +639,7 @@ def _resolve_polarized(
     jlc_other = next(p for p in jlc_named if p is not jlc_ref)
     kicad = {"ref": kicad_ref, "other": kicad_other}
     jlc = {"ref": jlc_ref, "other": jlc_other}
-    placement, report = _two_pad_pairing(kicad, jlc, kicad_copper, jlc_copper)
+    placement, report = _two_pad_pairing(kicad, jlc, kicad_pads, jlc_pads)
     verdict.take_placement(placement)
     if placement.is_underdetermined:
         return verdict.unresolved("unknown", "no_data", "pad geometry is degenerate")
@@ -592,7 +648,7 @@ def _resolve_polarized(
     # pairing fits, the note says the polarity and the shapes disagree, so nobody goes
     # looking for a size mismatch.
     if not _two_pad_fit(report, verdict):
-        _, swapped = _two_pad_pairing(kicad, _swapped(jlc), kicad_copper, jlc_copper)
+        _, swapped = _two_pad_pairing(kicad, _swapped(jlc), kicad_pads, jlc_pads)
         if fits(swapped):
             verdict.notes.append(
                 "pad shapes fit the other way round (worst pad "
@@ -636,7 +692,7 @@ def _resolve_polarized(
         verdict.notes.append(YELLOW_NOTE)
     if _fits_with_caveat(verdict):
         verdict.status = "yellow"
-    _, swapped = _two_pad_pairing(kicad, _swapped(jlc), kicad_copper, jlc_copper)
+    _, swapped = _two_pad_pairing(kicad, _swapped(jlc), kicad_pads, jlc_pads)
     if fits_clearly_better(swapped, report):
         # Polarity outranks shapes: the meaning's rotation and fit stand, in yellow,
         # and the note says the shapes disagree.
@@ -718,67 +774,94 @@ def _hold_to_meaning(
     return verdict
 
 
-def _resolve_axis(
+def _resolve_non_polar(
     kicad_named: list[Pad],
     jlc_named: list[Pad],
     verdict: Verdict,
-    kicad_copper: Optional[list[Pad]] = None,
-    jlc_copper: Optional[list[Pad]] = None,
+    symbol_pins: list[SymbolPin],
+    kicad_pads: list[Pad],
+    jlc_pads: list[Pad],
+    either_way: bool = False,
 ) -> Verdict:
-    """Align a non-polar two-pad part by axis, or by the one pairing its pads fit.
+    """Align a non-polar two-pad part by its pads' shapes, numbers or functions.
 
-    Both pairings are graded, KiCad's two pads against JLC's and against JLC's
-    swapped.  When one fits clearly better, its own placement is the alignment:
-    a full turn, method ``shape``.  Otherwise 180 degrees is irrelevant and the
-    axis alone gives the rotation, under 180, taken with the pairing that gives it.
+    A resistor does not mind which way round it goes, but a keyed connector, which
+    nothing here tells from one, does, so the part takes a full turn from what says
+    which end is which.  Both pairings are graded, KiCad's two pads against JLC's
+    and against JLC's swapped, and one that fits clearly better is the alignment,
+    method ``shape``.  Otherwise pads that carry the same two numbers pair by them,
+    method ``number``, and pads that do not pair by the pin functions that name both
+    on both sides, method ``function``.  Pin functions that say the other way round
+    than the shapes or the numbers leave the part unknown when it fits both ways; one
+    that fits a single way keeps that turn, in yellow.  A part with nothing to go by
+    is unknown as well.
+
+    A part that goes ``either_way`` round has no functions to tell its ends apart,
+    and without the same numbers its axis alone gives the rotation, under 180, taken
+    with the pairing that gives it, method ``axis``.
     """
     if _coincident(kicad_named) or _coincident(jlc_named):
         return verdict.unresolved("unknown", "no_data", "pad geometry is degenerate")
+    functions = (
+        None if either_way else pair_by_function(kicad_named, jlc_named, symbol_pins)
+    )
+    numbered = {pad.number for pad in kicad_named} == {pad.number for pad in jlc_named}
+    if numbered:
+        # In the order of their numbers, so that the pairing below is by number.
+        kicad_named = sorted(kicad_named, key=lambda pad: pad.number)
+        jlc_named = sorted(jlc_named, key=lambda pad: pad.number)
+    elif functions is not None:
+        kicad_named = list(functions.kicad.values())
+        jlc_named = list(functions.jlc.values())
     kicad = {"a": kicad_named[0], "b": kicad_named[1]}
     jlc = {"a": jlc_named[0], "b": jlc_named[1]}
-    placement, report = _two_pad_pairing(kicad, jlc, kicad_copper, jlc_copper)
+    placement, report = _two_pad_pairing(kicad, jlc, kicad_pads, jlc_pads)
     if placement.is_underdetermined:
         verdict.take_placement(placement)
         return verdict.unresolved("unknown", "no_data", "pad geometry is degenerate")
     swapped_placement, swapped = _two_pad_pairing(
-        kicad, _swapped(jlc), kicad_copper, jlc_copper
+        kicad, _swapped(jlc), kicad_pads, jlc_pads
     )
+    # Whether the pin functions pair the pads the other way round than the alignment.
+    contradicted = functions is not None and numbered and bool(functions.differences)
     if fits_clearly_better(swapped, report):
-        return _shape_alignment(verdict, swapped_placement, swapped)
-    if fits_clearly_better(report, swapped):
-        return _shape_alignment(verdict, placement, report)
-    if ccw_correction(placement.rotation_deg) >= 180:
-        # Neither pairing fits clearly better, so 180 degrees is irrelevant and the
-        # rotation is the one under 180: keep the pairing that gives it, so that the
-        # package origin derived from the placement belongs to the emitted rotation.
-        placement, report = swapped_placement, swapped
+        method = "shape"
+        placement, report, swapped = swapped_placement, swapped, report
+        contradicted = functions is not None and not contradicted
+    elif fits_clearly_better(report, swapped):
+        method = "shape"
+    elif numbered:
+        method = "number"
+    elif functions is not None:
+        method = "function"
+    else:
+        method = "axis"
+        if ccw_correction(placement.rotation_deg) >= 180:
+            # Nothing tells the two ends apart, so the rotation is the one under 180:
+            # keep the pairing that gives it, so that the package origin derived from
+            # the placement belongs to the emitted rotation.
+            placement, report = swapped_placement, swapped
+    if contradicted and fits(swapped):
+        # This pairing fits too: one that misses gives way to the other above.
+        return verdict.unresolved("unknown", "no_data", CONTRADICTED_NOTE)
+    if method == "axis" and not either_way and fits(report):
+        return verdict.unresolved("unknown", "no_data", NO_END_NOTE)
     verdict.take_placement(placement)
     if not _two_pad_fit(report, verdict):
         return verdict
     verdict.rotation = ccw_correction(placement.rotation_deg)
-    verdict.method = "axis"
+    verdict.method = method
     verdict.non_polar = True
     verdict.confidence = "high"
-    verdict.status = "yellow" if _fits_with_caveat(verdict) else "green"
-    return verdict
-
-
-def _shape_alignment(
-    verdict: Verdict, placement: Placement, report: FitReport
-) -> Verdict:
-    """Settle a non-polar two-pad part on the one pairing its pads fit.
-
-    Nothing names a polarity, but the pads fit one way round clearly better than
-    the other, so that way is the alignment and the rotation is a full turn.
-    """
-    verdict.take_placement(placement)
-    verdict.take_fit(report)
-    verdict.rotation = ccw_correction(placement.rotation_deg)
-    verdict.method = "shape"
-    verdict.non_polar = True
-    verdict.confidence = "high"
-    verdict.notes.append(SHAPE_NOTE)
-    verdict.status = "yellow" if _fits_with_caveat(verdict) else "green"
+    if method == "shape":
+        verdict.notes.append(SHAPE_NOTE)
+    elif functions is not None and method == "function":
+        verdict.confidence = "medium"
+        verdict.notes.append(_function_note(functions))
+    if contradicted:
+        verdict.notes.append(CONTRADICTED_NOTE)
+    caveat = contradicted or _fits_with_caveat(verdict)
+    verdict.status = "yellow" if caveat else "green"
     return verdict
 
 
@@ -840,6 +923,7 @@ def resolve(
     symbol_pins: list[SymbolPin],
     marks: Optional[DrawingMarks] = None,
     kicad_courtyard: Optional[tuple[float, float, float, float]] = None,
+    skipped_pads: int = 0,
 ) -> Verdict:
     """Return the verdict for one part.
 
@@ -848,7 +932,8 @@ def resolve(
     ``marks`` are the drawings' ``+`` marks and the JLC body box
     (:func:`jlcfootprint.drawing.drawing_marks`) and ``kicad_courtyard`` the
     footprint's courtyard box, both optional; together they add the drawings'
-    votes on polarity and the body-size caveat.
+    votes on polarity and the body-size caveat.  ``skipped_pads`` counts JLC's pads
+    that could not be read: with any missing, nothing is told from the others.
     """
     verdict = Verdict()
     if record_status == "none":
@@ -857,6 +942,8 @@ def resolve(
         return verdict.unresolved(
             "unknown", "no_data", "EasyEDA fetch failed; will retry"
         )
+    if skipped_pads:
+        return verdict.unresolved("unknown", "no_data", SKIPPED_PADS_NOTE)
     if not _finite(kicad_pads) or not _finite(jlc_pads):
         return verdict.unresolved(
             "unknown", "no_data", "a pad has a non-numeric position or size"
@@ -897,8 +984,10 @@ def resolve(
                 )
         jlc_terminals = _terminals(jlc_named)
         terminal_numbers = {pad.number for pad in kicad_terminals}
-        kicad_copper = [pad for pad in kicad_named if pad.number in terminal_numbers]
-        split = len(kicad_copper) > 2 or len(jlc_named) > 2
+        split = (
+            sum(pad.number in terminal_numbers for pad in kicad_named) > 2
+            or len(jlc_named) > 2
+        )
         if split and (_coincident(kicad_terminals) or _coincident(jlc_terminals)):
             # One terminal round the other (a coin cell's + tabs either side of its -
             # pad): meaning gives no axis, but the pads' layout fixes the turn, and a
@@ -922,8 +1011,8 @@ def resolve(
             package_name,
             symbol_pins,
             marks,
-            kicad_copper,
-            jlc_named,
+            kicad_pads,
+            jlc_pads,
         )
     elif (
         len(kicad_named) == 2
@@ -932,7 +1021,19 @@ def resolve(
     ):
         # Two pads of one number are not two terminals: the multi-pin path calls
         # them unknown, as it does a four-legged standoff.
-        _resolve_axis(kicad_named, jlc_named, verdict)
+        either_way = (
+            parsed.family.upper() in EITHER_WAY_FAMILIES
+            or token_reference_side(package_name, "positive") == "none"
+        )
+        _resolve_non_polar(
+            kicad_named,
+            jlc_named,
+            verdict,
+            symbol_pins,
+            kicad_pads,
+            jlc_pads,
+            either_way=either_way,
+        )
     else:
         _resolve_multi_pin(kicad_pads, jlc_pads, verdict, symbol_pins)
     return _finish_resolve(verdict, kicad_courtyard, marks)

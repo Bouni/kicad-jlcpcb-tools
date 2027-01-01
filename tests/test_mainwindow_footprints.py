@@ -1,0 +1,299 @@
+"""The parts list's Rotation column, which JLC's footprints fill in as they arrive."""
+
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from . import part_preferences_test_support as support, swig_doubles
+from .jlcfootprint_fetch_support import Clock, recorded_client, sot23, unthreaded
+from .part_preferences_test_support import Footprint
+
+mainwindow = support.mainwindow
+make_window = support.make_window
+
+# The list's Correction column, as datamodel.PartListDataModel numbers it.
+CORRECTION = 9
+
+
+def _transistor(reference: str, lcsc: str = "C2132") -> Footprint:
+    """Return a SOT-23 on the board, which JLC draws turned by 180 degrees.
+
+    Its key is its reference.
+    """
+    part = sot23(reference)
+    footprint = Footprint(reference, footprint=part.footprint_name, lcsc=lcsc)
+    footprint.uuid = reference
+    footprint.pads = [
+        swig_doubles.Pad(
+            pad.number,
+            position=(round(pad.x * 1e6), round(pad.y * 1e6)),
+            size=(round(pad.width * 1e6), round(pad.height * 1e6)),
+            pin_function=pad.pin_function,
+        )
+        for pad in part.pads
+    ]
+    return footprint
+
+
+class CheckedList:
+    """A window over two transistors whose check runs on recorded answers.
+
+    ``cells`` holds the text of each row's correction cell by its footprint's
+    key. What the check hands to the window's own thread waits in ``handed_over``.
+    """
+
+    def __init__(self, mainwindow: Any, window: Any, folder: Path) -> None:
+        self.window = window
+        self.cells: dict[str, str] = {}
+        self.handed_over: list[tuple[Any, ...]] = []
+        self.checks: list[Any] = []
+        self.client = recorded_client()
+        window.library.datadir = str(folder)
+        window._closing = False
+        window.save_settings = MagicMock()
+        # The window's own method, where the support module puts a stand-in.
+        del window.populate_footprint_list
+        window.get_correction = lambda _part, _corrections: "rule"
+        window.partlist_data_model.ReplaceAll.side_effect = self._replace
+        window.partlist_data_model.set_correction.side_effect = self.cells.__setitem__
+        mainwindow.wx.CallAfter = lambda *call: self.handed_over.append(call)
+
+    def _replace(self, entries: Any) -> None:
+        self.cells.clear()
+        self.cells.update(
+            {part["key"]: row[CORRECTION] for row, part, _pending in entries}
+        )
+
+    @property
+    def title(self) -> str:
+        """Return the title the column was given last."""
+        return self.window.correction_column.SetTitle.call_args.args[0]
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Change the setting, as its box in the Settings dialog does."""
+        self.window.update_settings(
+            SimpleNamespace(section="jlcfootprint", setting="enabled", value=enabled)
+        )
+
+    def answer(self) -> None:
+        """Serve the requests the check has queued."""
+        self.checks[-1].worker.run_pending()
+
+    def hand_over(self) -> None:
+        """Run what waits for the window's own thread."""
+        while self.handed_over:
+            function, *arguments = self.handed_over.pop(0)
+            function(*arguments)
+
+
+@pytest.fixture
+def checked(
+    make_window: Callable[..., Any],
+    mainwindow: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> CheckedList:
+    """Show two transistors in a window whose check has no thread."""
+    window = make_window(footprints=[_transistor("Q1"), _transistor("Q2", lcsc="")])
+    checked = CheckedList(mainwindow, window, tmp_path)
+    module = type(window.session.footprints).refresh.__globals__
+    real = module["FootprintCheck"]
+
+    def open_check(cache: Any, verdicts: Any, on_change: Any, *, buckets: Any) -> Any:
+        del buckets
+        check = unthreaded(
+            real, cache, verdicts, on_change, client=checked.client, clock=Clock()
+        )
+        checked.checks.append(check)
+        return check
+
+    monkeypatch.setitem(module, "FootprintCheck", open_check)
+    return checked
+
+
+def test_the_column_shows_the_rules_until_the_check_is_on(
+    checked: CheckedList,
+) -> None:
+    """The setting swaps the column's title and what it says, without a restart."""
+    window = checked.window
+    window.populate_footprint_list()
+    assert checked.title == "Correction"
+    assert checked.cells == {"Q1": "rule", "Q2": "rule"}
+
+    checked.set_enabled(True)
+    assert checked.title == "Rotation"
+    assert checked.cells == {"Q1": "pending", "Q2": "rule"}
+    window.save_settings.assert_called_once_with()
+
+    checked.set_enabled(False)
+    assert checked.title == "Correction"
+    assert checked.cells == {"Q1": "rule", "Q2": "rule"}
+    assert not window.session.footprints.running
+
+
+def test_a_verdict_reaches_its_row_on_the_windows_own_thread(
+    checked: CheckedList,
+) -> None:
+    """The check's thread hands the key over; the window writes the cell."""
+    checked.set_enabled(True)
+    checked.answer()
+    assert checked.cells["Q1"] == "pending"
+    checked.hand_over()
+    assert checked.cells == {"Q1": "180°", "Q2": "rule"}
+
+
+def test_footprints_that_share_a_reference_show_a_turn_each(
+    checked: CheckedList,
+) -> None:
+    """None is left waiting, and the arrival, a new number and a new list agree."""
+    window = checked.window
+    first, second = window.pcbnew.GetBoard().GetFootprints()
+    second.reference, second.field.text = first.reference, first.field.text
+    # The same transistor, drawn the other way round in KiCad.
+    for pad in second.pads:
+        pad.position = (-pad.position[0], -pad.position[1])
+    turns = {"Q1": "180°", "Q2": "0°"}
+    checked.set_enabled(True)
+    assert checked.cells == {"Q1": "pending", "Q2": "pending"}
+    checked.answer()
+    checked.hand_over()
+    assert checked.cells == turns
+
+    checked.cells.clear()
+    window.refresh_corrections([first.reference])
+    assert checked.cells == turns
+    checked.cells.clear()
+    window.populate_footprint_list()
+    assert checked.cells == turns
+
+
+def _close(window: Any) -> None:
+    window._closing = True
+
+
+def _destroy(window: Any) -> None:
+    # wx makes a window whose native half is gone falsy, and any use of it raises.
+    gone = type("Gone", (type(window),), {"__bool__": lambda _self: False})
+    window.__class__ = gone
+
+
+def _lose_the_board(window: Any) -> None:
+    window._set_project_storage_error(OSError("the disk is gone"))
+
+
+def _drop_the_part(window: Any) -> None:
+    window.session.board = replace(window.session.board, components=())
+
+
+@pytest.mark.parametrize("end", [_close, _destroy, _lose_the_board, _drop_the_part])
+def test_a_verdict_that_arrives_too_late_is_dropped(
+    checked: CheckedList, end: Callable[[Any], None]
+) -> None:
+    """No cell is touched once the window closes, is gone or has lost its board or the part."""
+    checked.set_enabled(True)
+    checked.answer()
+    end(checked.window)
+    checked.window.partlist_data_model.reset_mock()
+    checked.hand_over()
+    checked.window.partlist_data_model.set_correction.assert_not_called()
+
+
+def test_losing_the_board_ends_the_check(checked: CheckedList) -> None:
+    """Nothing is fetched for a list that shows no parts."""
+    checked.set_enabled(True)
+    assert checked.window.session.footprints.running
+    _lose_the_board(checked.window)
+    assert not checked.window.session.footprints.running
+
+
+def test_a_new_part_number_is_checked_at_once(checked: CheckedList) -> None:
+    """Assigning a number asks for its footprint; the row waits, then shows its turn."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    checked.window._apply_lcsc_assignments({"Q2": "C2132"})
+    # Another part has the same number and footprint, so this one is known already.
+    assert checked.cells["Q2"] == "180°"
+
+    checked.window.footprint_list.GetSelections.return_value = ["Q2"]
+    checked.window.remove_lcsc_number()
+    assert checked.cells == {"Q1": "180°", "Q2": "rule"}
+
+
+def test_a_new_part_number_that_ends_the_check_shows_in_every_row(
+    checked: CheckedList,
+) -> None:
+    """The cache is gone when it is asked about the number; the next one starts afresh."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    Path(checked.checks[-1].cache.path).unlink()
+    checked.window._apply_lcsc_assignments({"Q2": "C2286"})
+    checked.hand_over()
+    assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
+
+    checked.window._apply_lcsc_assignments({"Q2": "C2132"})
+    checked.hand_over()
+    assert checked.cells == {"Q1": "pending", "Q2": "pending"}
+    checked.answer()
+    checked.hand_over()
+    assert checked.cells == {"Q1": "180°", "Q2": "180°"}
+
+
+def test_a_run_that_ends_the_check_shows_in_every_row(checked: CheckedList) -> None:
+    """The cache is gone when Generate asks it about a number assigned in KiCad."""
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    Path(checked.checks[-1].cache.path).unlink()
+    window = checked.window
+    _first, second = window.pcbnew.GetBoard().GetFootprints()
+    second.field.text = "C2286"
+    with pytest.raises(RuntimeError, match="can't run: no such table"):
+        window.session.footprints.gather()
+    checked.hand_over()
+    assert checked.cells == {"Q1": "Unresolved", "Q2": "Unresolved"}
+
+
+def test_a_part_that_got_no_verdict_shows_its_rule(checked: CheckedList) -> None:
+    """The cell goes from waiting to the rule, with the rules as they are by then."""
+    window = checked.window
+    checked.client.fail_lookups = True
+    checked.set_enabled(True)
+    assert checked.cells["Q1"] == "pending"
+    checked.answer()
+    window.get_correction = lambda part, rules: f"{rules} for {part['reference']}"
+    window.library.read_correction_data.return_value.corrections = "newer"
+    # KiCad can have another board open by now, which is no reason to lock this one.
+    window.session.check_board = MagicMock(side_effect=AssertionError)
+    checked.hand_over()
+    assert checked.cells["Q1"] == "newer for Q1"
+
+
+def test_rules_that_cannot_be_read_show_where_they_are_needed(
+    checked: CheckedList,
+) -> None:
+    """The warning about them stays with the check on, as some parts can need them."""
+    window = checked.window
+    window.library.read_correction_data.return_value.corrections = None
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    assert checked.cells == {"Q1": "180°", "Q2": "Unresolved"}
+    window.correction_status.Show.assert_called_with(True)
+
+
+def test_a_board_with_variants_does_not_follow_the_setting(
+    checked: CheckedList,
+) -> None:
+    """Its table has no such column, and its CPL goes by the correction rules."""
+    checked.window._variant_mode = True
+    checked.window.populate_footprint_list = MagicMock()
+    checked.set_enabled(True)
+    checked.window.populate_footprint_list.assert_not_called()
+    checked.window.save_settings.assert_called_once_with()

@@ -136,7 +136,7 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
     if not isinstance(stored, dict):
         raise TypeError("Settings must be a JSON object")
     settings = merge_settings(defaults, stored)
-    for section in ("general", "gerber", "hooks"):
+    for section in ("general", "gerber", "hooks", "jlcfootprint"):
         if not isinstance(settings.get(section), dict):
             raise TypeError(f"Expected an object for settings section {section}")
     for key in _SWITCHES:

@@ -20,6 +20,10 @@ downloading defaults. If the active database is unreadable, contains invalid
 rules or has an unfinished transfer of known corrections, generation stops.
 Use the [Corrections Manager](../CORRECTIONS.md) to repair it before retrying.
 
+These rules also apply when the file you pass with `--settings` turns on
+**Use JLC footprint data for rotations**. The setting has no effect on the CLI,
+and the log says so. The CPL can then differ from the one the editor generates.
+
 ## Parts catalog
 
 Basic fabrication uses the LCSC assignments in the saved PCB and works offline.

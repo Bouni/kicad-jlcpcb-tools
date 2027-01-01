@@ -1,6 +1,7 @@
 """Tests for the per-project verdict store: round trips, overrides, emitted rotation, display, origin."""
 
 from contextlib import closing
+from dataclasses import replace
 import sqlite3
 
 import pytest
@@ -114,39 +115,44 @@ def test_save_and_get_round_trip(store):
     assert [v.footprint_hash for v in store.all()] == ["abc"]
 
 
-def test_override_survives_resolving_and_pending(store):
-    """A user's rotation stays on the row through re-resolution and a pending mark."""
+def test_override_survives_resolving(store):
+    """A user's rotation stays on the row through re-resolution."""
     store.save("C1", "h", "fp", "p", _verdict(), now=1)
     store.set_override("C1", "h", 90, "checked in the preview")
     stored = store.save("C1", "h", "fp", "p", _verdict(rotation=270), now=2)
+    assert store.get("C1", "h") == stored
     assert (stored.rotation, stored.override_rotation, stored.override_note) == (
         270,
         90,
         "checked in the preview",
     )
-    store.mark_pending("C1", "h", "fp", now=3)
-    pending = store.get("C1", "h")
-    assert pending.status == PENDING
-    assert pending.rotation is None
-    assert pending.override_rotation == 90
     store.set_override("C1", "h", None)
     assert store.get("C1", "h").override_rotation is None
     store.delete("C1", "h")
     assert store.get("C1", "h") is None
 
 
-def test_mark_pending_creates_a_row(store):
-    """A part waiting for its data has a pending row with its footprint name."""
-    store.mark_pending("C1", "h", "fp", now=3)
-    stored = store.get("C1", "h")
-    assert (stored.status, stored.footprint_name, stored.resolved_at) == (
+def test_an_unchanged_verdict_leaves_the_row_alone(store):
+    """Judging a board again writes only what changed; the row keeps its time and its override."""
+    first = store.save("C1", "h", "fp", "p", _verdict(), now=1)
+    assert store.save("C1", "h", "fp", "p", _verdict(), now=2) == first
+    store.set_override("C1", "h", 90, "checked in the preview")
+    kept = store.save("C1", "h", "fp", "p", _verdict(), now=3)
+    assert (kept.resolved_at, kept.override_rotation) == (1, 90)
+    renamed = store.save("C1", "h", "fp2", "p", _verdict(), now=4)
+    assert (renamed.resolved_at, renamed.footprint_name) == (4, "fp2")
+    assert store.get("C1", "h") == renamed
+
+
+def test_a_part_without_a_verdict_has_no_turn():
+    """A part waiting for its data has no turn and no origin, whatever else is set."""
+    waiting = StoredVerdict("C1", "h", rotation=90, origin_dx_mm=1.0, origin_dy_mm=1.0)
+    assert (waiting.status, waiting.source, waiting.emitted_rotation) == (
         PENDING,
-        "fp",
-        3,
+        "raw",
+        None,
     )
-    assert stored.source == "raw"
-    assert stored.emitted_rotation is None
-    assert stored.display_text == "raw"  # what the CPL emits while the part waits
+    assert (waiting.display_text, waiting.origin) == ("pending", None)
 
 
 @pytest.mark.parametrize(
@@ -154,16 +160,17 @@ def test_mark_pending_creates_a_row(store):
     [
         ("green", 180, None, "derived", 180, "180°"),
         ("yellow", 90, None, "derived", 90, "90° !"),
-        ("red", 90, None, "raw", None, "raw"),
-        ("unknown", None, None, "raw", None, "raw"),
+        ("red", 90, None, "raw", None, None),
+        ("unknown", None, None, "raw", None, None),
         ("red", None, 270, "override", 270, "270° set"),
         ("green", 0, 180, "override", 180, "180° set"),
+        (PENDING, None, 90, "override", 90, "90° set"),
     ],
 )
 def test_emitted_rotation_precedence_and_display(
     status, rotation, override, source, emitted, text
 ):
-    """Override first, then a green or yellow derived value, else the raw angle."""
+    """Override first, then a green or yellow derived value, else nothing."""
     stored = StoredVerdict(
         "C1", "h", status=status, rotation=rotation, override_rotation=override
     )
@@ -183,7 +190,7 @@ def green(**overrides) -> Verdict:
 
 
 def test_saving_a_fitting_verdict_writes_the_origin_and_a_refusal_writes_null(store):
-    """Green and yellow rows carry the origin; red, unknown and pending rows do not."""
+    """Green and yellow rows carry the origin; red and unknown rows do not."""
     fitting = store.save("C1", "h", "F", "p", green())
     assert (fitting.origin_dx_mm, fitting.origin_dy_mm) == pytest.approx(
         package_origin(placement(0, 0.4, -0.2))
@@ -198,29 +205,17 @@ def test_saving_a_fitting_verdict_writes_the_origin_and_a_refusal_writes_null(st
     )
 
 
-def test_marking_a_row_pending_keeps_the_columns_but_reports_no_origin(store):
-    """The columns survive a re-fetch, and the pending status keeps them out of the CPL."""
-    store.save("C1", "h", "F", "p", green())
-
-    store.mark_pending("C1", "h", "F")
-
-    pending = store.get("C1", "h")
-    assert (pending.origin_dx_mm, pending.origin_dy_mm) == pytest.approx(
-        package_origin(placement(0, 0.4, -0.2))
-    )
-    assert pending.origin is None
-
-
-def test_an_override_keeps_the_origin_because_it_only_changes_the_rotation(store):
-    """Setting and clearing an override leaves the two columns exactly as they were."""
+def test_an_override_that_turns_the_part_differently_has_no_origin(store):
+    """The origin belongs to the derived rotation; clearing the override brings it back."""
     saved = store.save("C1", "h", "F", "p", green())
 
     store.set_override("C1", "h", 270, "by hand")
     overridden = store.get("C1", "h")
     store.set_override("C1", "h", None)
 
-    assert overridden.origin == saved.origin
+    assert overridden.origin is None
     assert overridden.emitted_rotation == 270
+    assert replace(overridden, override_rotation=90).origin == saved.origin
     assert store.get("C1", "h").origin == saved.origin
 
 

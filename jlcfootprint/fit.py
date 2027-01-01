@@ -144,6 +144,11 @@ def _number_key(number: str) -> tuple[int, int, str]:
     return (0, int(number), "") if number.isdigit() else (1, 0, number)
 
 
+def _pad_list(numbers: list[str]) -> str:
+    """Return pad numbers as a note lists them, a pad without one as "unnamed"."""
+    return ", ".join(number or "unnamed" for number in sorted(numbers, key=_number_key))
+
+
 def _area(pad: Pad) -> float:
     """Return the pad's area."""
     return pad.width * pad.height
@@ -155,6 +160,11 @@ def _groups(pads: list[Pad]) -> dict[str, list[Pad]]:
     for pad in named_pads(pads):
         groups.setdefault(pad.number, []).append(pad)
     return groups
+
+
+def _unnamed(pads: list[Pad]) -> list[Pad]:
+    """Return the pads no number pairs: a connector's mounting tabs, drawn without one."""
+    return [pad for pad in pads if not pad.number]
 
 
 def _main_members(pads: list[Pad]) -> list[Pad]:
@@ -312,7 +322,8 @@ def pair_by_function(
     once on each side pairs the two pads (a group of KiCad pads sharing a number
     counts once).  At least two names must pair; when exactly one KiCad number and
     one JLC number are then left, they pair by elimination.  Any other unpaired JLC
-    pad means the functions do not describe this part and nothing is returned.
+    number means the functions do not describe this part and nothing is returned.
+    JLC's unnamed pads are among the leftovers.
     """
     labels: dict[str, str] = {}
     for pin in symbol_pins:
@@ -360,7 +371,9 @@ def pair_by_function(
         for number_j, number_k in pairs.items()
         if number_j != number_k and number_j in names
     ]
-    return FunctionPairing(kicad, jlc, leftovers, differences, eliminated)
+    return FunctionPairing(
+        kicad, jlc, leftovers + _unnamed(jlc_pads), differences, eliminated
+    )
 
 
 def pair_by_name(
@@ -371,13 +384,14 @@ def pair_by_name(
     When a name covers several pads on one side (KiCad numbers a SOT-223 tab as a
     second pad ``2``, and a DPAK's tab and its stub pin both as ``2``), the pads
     pair by position after a first placement (:func:`_pair_groups`), so a pin meets
-    a pin and a tab meets a tab; the leftovers go to the position pass.  Keys are
-    ``name`` then ``name#1``, ...
+    a pin and a tab meets a tab; the leftovers and the unnamed pads go to the
+    position pass.  Keys are ``name`` then ``name#1``, ...
     """
     groups_j = _groups(jlc_pads)
-    return _pair_groups(
+    kicad, jlc, leftovers = _pair_groups(
         {number: number for number in groups_j}, _groups(kicad_pads), groups_j
     )
+    return kicad, jlc, leftovers + _unnamed(jlc_pads)
 
 
 def _mean(points: Iterable[tuple[float, float]]) -> tuple[float, float]:
@@ -586,13 +600,15 @@ def assess_fit(
     Matched pads pair by key, and each is graded against every KiCad pad in
     ``kicad_all`` that shares its partner's number, because every KiCad pad
     carrying one number is one terminal: a DPAK's tab and the stub of its cut
-    lead are both pad 2 and are graded together.  A remaining JLC pad whose
-    number paired (a third pad 2 where KiCad draws two) belongs to that terminal:
-    it is graded against the terminal's copper, or, when it misses that, against
-    the nearest KiCad pad whose number no JLC pad paired with (JLC's tab 2 on
-    KiCad's tab 4), never against another terminal's copper.  Any other remaining
-    JLC pad (a tab numbered differently, a merged connector pin) pairs with the
-    nearest transformed KiCad pad, which may be
+    lead are both pad 2 and are graded together.  Both ``kicad_all`` and
+    ``jlc_rest`` hold a side's unnamed pads too: a connector's mounting tabs pair
+    with nothing, but they are soldered, so they must land like the rest.  A
+    remaining JLC pad whose number paired (a third pad 2 where KiCad draws two)
+    belongs to that terminal: it is graded against the terminal's copper, or, when
+    it misses that, against the nearest KiCad pad whose number no JLC pad paired
+    with (JLC's tab 2 on KiCad's tab 4), never against another terminal's copper.
+    Any other remaining JLC pad (a tab numbered differently or not at all, a merged
+    connector pin) pairs with the nearest transformed KiCad pad, which may be
     reused; extra KiCad copper is never a misfit.  An unmatched JLC pad that lands on
     nothing is a misfit when it sits at the periphery (a pin the footprint lacks) but
     only a warning when it contains the JLC pad centroid (an exposed pad the footprint
@@ -671,23 +687,21 @@ def assess_fit(
             missing_pins.append(jlc_pad.number)
     if missing_pins or astray:
         if missing_pins:
-            report.notes.append(
-                f"JLC pads {', '.join(sorted(missing_pins, key=_number_key))} land on no copper"
-            )
+            report.notes.append(f"JLC pads {_pad_list(missing_pins)} land on no copper")
         if astray:
             report.notes.append(
-                f"JLC pads {', '.join(sorted(astray, key=_number_key))} land off their own terminal's copper"
+                f"JLC pads {_pad_list(astray)} land off their own terminal's copper"
             )
         report.fit = mismatch
         return report
     if missing_central:
         report.notes.append(
-            f"JLC part has a central pad ({', '.join(sorted(missing_central, key=_number_key))}) your footprint lacks"
+            f"JLC part has a central pad ({_pad_list(missing_central)}) your footprint lacks"
         )
         report.missing_central_pad = True
     if tight:
         report.notes.append(
-            f"JLC pads {', '.join(sorted(tight, key=_number_key))} sit at the edge of your pads; check the placement preview"
+            f"JLC pads {_pad_list(tight)} sit at the edge of your pads; check the placement preview"
         )
         report.fit = "fits_tight"
         return report
