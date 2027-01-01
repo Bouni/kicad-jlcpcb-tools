@@ -336,13 +336,12 @@ class FootprintCheck:
         self, part: BoardPart, rotation: Optional[int], note: str = ""
     ) -> None:
         """Turn a part, and each that shares its verdict, as the user says; None undoes it."""
-        key = (part.lcsc, part.footprint_hash)
         with self.lock:
             self.verdicts.set_override(
-                *key, rotation, note, footprint_name=part.footprint_name
+                *part.kept_under, rotation, note, footprint_name=part.footprint_name
             )
             for target, state in self.states.items():
-                if target[:2] == key:
+                if target[:2] == part.kept_under:
                     self.states[target] = replace(
                         state,
                         override_rotation=rotation,
@@ -351,9 +350,8 @@ class FootprintCheck:
 
     def sharing(self, part: BoardPart) -> tuple[BoardPart, ...]:
         """Return the board's parts that an override of this part turns."""
-        key = (part.lcsc, part.footprint_hash)
         return tuple(
-            other for other in self.parts if (other.lcsc, other.footprint_hash) == key
+            other for other in self.parts if other.kept_under == part.kept_under
         )
 
     # ------------------------------------------------------------------

@@ -49,6 +49,11 @@ def test_the_rows_follow_the_answers(checking: SimpleNamespace) -> None:
     assert (checking.folder / "jlcfootprint-cache.db").is_file()
 
 
+def _shown(session: Any, key: str) -> Any:
+    """Return a listed part as the details dialog holds it."""
+    return session.footprints.detail(key, ()).part
+
+
 def _sign(
     checking: SimpleNamespace, session: Any, key: str, corrections: Any = ()
 ) -> tuple[str, str]:
@@ -90,7 +95,7 @@ def test_the_rows_say_what_the_check_made_of_a_part(
         f"{turned}\nYour correction rule for the part number says 90°. "
         f"It is not applied.\n{names}",
     )
-    session.footprints.set_override("Q1", 90)
+    session.footprints.set_override(_shown(session, "Q1"), 90)
     assert _sign(checking, session, "Q1") == (
         "✓",
         f"Turned 90° as you set it.\nJLC's footprint gives 180°.\n{names}",
@@ -426,7 +431,9 @@ def test_an_override_reaches_the_rows_and_the_next_session(
     parts = [checking.part(sot23(f"Q{number}")) for number in range(1, 9)]
     session = checking.session(*parts, checking.part(led("D1")))
     _refresh(session)
-    outcome = session.footprints.set_override("Q2", 90, "seen in the preview")
+    outcome = session.footprints.set_override(
+        _shown(session, "Q2"), 90, "seen in the preview"
+    )
     names = tuple(f"Q{number}" for number in range(1, 9))
     assert outcome.ok
     assert session.notices.checked == [names]
@@ -440,7 +447,7 @@ def test_an_override_reaches_the_rows_and_the_next_session(
     _refresh(session)
     checking.answer()
     assert session.footprints.text("Q1") == "90° set"
-    outcome = session.footprints.set_override("Q1", None)
+    outcome = session.footprints.set_override(_shown(session, "Q1"), None)
     assert "the rotation you set is removed" in outcome.messages[0].text
     assert session.footprints.text("Q8") == "180°"
 
@@ -457,9 +464,41 @@ def test_an_override_is_not_set_on_another_board(
         raise RuntimeError("another board is open")
 
     monkeypatch.setattr(session, "check_board", changed)
-    assert not session.footprints.set_override("Q1", 90).ok
+    assert not session.footprints.set_override(_shown(session, "Q1"), 90).ok
     assert "another board is open" in session.notices.texts[0]
     assert session.footprints.text("Q1") == "180°"
+
+
+@pytest.mark.parametrize("read_again", [False, True])
+@pytest.mark.parametrize("change", ["number", "pads", "gone"])
+def test_an_override_is_not_set_on_a_part_that_has_changed(
+    checking: SimpleNamespace, change: str, read_again: bool
+) -> None:
+    """The user set it for the part that was shown, and the board now has another.
+
+    The parts list can have been filled again since, with the details still open.
+    """
+    shown = sot23("Q1")
+    session = checking.session(checking.part(shown), checking.part(led("D1")))
+    _refresh(session)
+    checking.answer()
+    session.notices.checked.clear()
+    part = _shown(session, "Q1")
+    now = {
+        "number": [replace(shown, lcsc="C2286")],
+        "pads": [replace(led("Q1"), lcsc=shown.lcsc)],
+        "gone": [],
+    }[change]
+    session.backend.components = tuple(map(checking.part, [*now, led("D1")]))
+    if read_again:
+        _refresh(session)
+    assert not session.footprints.set_override(part, 90).ok
+    assert session.notices.texts == [
+        "Unable to set the rotation of Q1: it has changed on the board since it was shown"
+    ]
+    assert session.notices.checked == [("Q1",)], "the view shows what it is now"
+    verdicts = session.footprints.check.verdicts.all()
+    assert [each.override_rotation for each in verdicts] == [None] * len(verdicts)
 
 
 def test_an_override_goes_by_the_footprint_and_not_by_its_reference(
@@ -471,27 +510,29 @@ def test_an_override_goes_by_the_footprint_and_not_by_its_reference(
     _refresh(session)
     checking.answer()
     session.notices.checked.clear()
-    outcome = session.footprints.set_override("two", 90)
+    outcome = session.footprints.set_override(_shown(session, "two"), 90)
     assert session.notices.checked == [("one", "two")]
     assert outcome.messages[0].text.startswith("C2132 on Q1: turned 90°")
     text = session.footprints.text
     assert (text("one"), text("two"), text("led")) == ("90° set", "90° set", "0° !")
 
 
-@pytest.mark.parametrize(("key", "name"), [("Q2", "Q2"), ("gone", "the part")])
-def test_a_part_the_check_does_not_cover_takes_no_override(
-    checking: SimpleNamespace, key: str, name: str
-) -> None:
-    """Without an LCSC number there is nothing to keep it under; the user is told."""
-    session = checking.session(
-        checking.part(sot23("Q1")), checking.part(sot23("Q2", lcsc=""))
-    )
+@pytest.mark.parametrize("trouble", ["off", "no store"])
+def test_an_override_needs_the_check(checking: SimpleNamespace, trouble: str) -> None:
+    """The details can still be open when it ends; the user is told why."""
+    session = checking.session(checking.part(sot23("Q1")))
     _refresh(session)
-    assert not session.footprints.set_override(key, 90).ok
-    assert session.notices.texts == [
-        f"Unable to set the rotation of {name}: the footprint check does not cover it"
-    ]
-    assert session.notices.checked == []
+    shown = _shown(session, "Q1")
+    if trouble == "off":
+        session.settings["jlcfootprint"]["enabled"] = False
+    else:
+        session.store = None
+    assert not session.footprints.set_override(shown, 90).ok
+    why = (
+        "the footprint check is off" if trouble == "off" else session.footprints.problem
+    )
+    assert why
+    assert session.notices.texts == [f"Unable to set the rotation of Q1: {why}"]
 
 
 def test_the_view_hears_of_every_row_when_the_check_ends_or_starts_again(
@@ -647,7 +688,7 @@ def test_clearing_the_cache_keeps_the_overrides(checking: SimpleNamespace) -> No
     _refresh(session)
     checking.answer()
     checking.checks[0].cache.store(alias("C9"))
-    session.footprints.set_override("D1", 90)
+    session.footprints.set_override(_shown(session, "D1"), 90)
     outcome = session.footprints.clear_cache()
     assert outcome.ok
     assert "for all projects are deleted" in outcome.messages[0].text

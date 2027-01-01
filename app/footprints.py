@@ -249,23 +249,27 @@ class Footprints:
     # What the user decides
 
     def set_override(
-        self, key: str, rotation: Optional[int], note: str = ""
+        self, part: BoardPart, rotation: Optional[int], note: str = ""
     ) -> Outcome:
-        """Turn a listed part as the user says, whatever its footprint; None undoes it.
+        """Turn a part as the user says, whatever its footprint; None undoes it.
 
         It holds for every part with the number on the same pads, and is kept in
-        the project.
+        the project. ``part`` is the one the user was shown: when the board has it
+        with another number or other pads by now, nothing is set.
         """
-        part = self._listed.get(key)
         try:
-            self.session.check_board()
-            if self.check is None or part is None or not part.lcsc:
-                raise RuntimeError("the footprint check does not cover it")
+            self.refresh(self.session.read_board())
+            if self.check is None:
+                raise RuntimeError(self.problem or "the footprint check is off")
+            now = self._listed.get(part.key)
+            if now is None or now.kept_under != part.kept_under:
+                self.session.notifier.footprints_checked((part.key,))
+                raise RuntimeError("it has changed on the board since it was shown")
             self.check.set_override(part, rotation, note)
         except Exception as error:
-            name = "the part" if part is None else part.reference
             self.session.report(
-                error, f"Unable to set the rotation of {name}: {reason(error)}"
+                error,
+                f"Unable to set the rotation of {part.reference}: {reason(error)}",
             )
             return Outcome(False)
         turned = self.check.sharing(part)

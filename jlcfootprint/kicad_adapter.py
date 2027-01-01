@@ -47,6 +47,11 @@ class BoardPart:
         """The pads' ``verdicts.verdict_key``: their geometry plus the pin functions."""
         return verdict_key(self.pads)
 
+    @property
+    def kept_under(self) -> tuple[str, str]:
+        """What the project keeps the part's verdict and the user's own turn under."""
+        return self.lcsc, self.footprint_hash
+
 
 def lcsc_value(component: ComponentRecord) -> str:
     """Return the LCSC part number the footprint's own fields assign, or "" for none.

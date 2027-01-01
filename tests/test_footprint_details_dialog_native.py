@@ -40,9 +40,8 @@ class _Footprints:
             **self.options,
         )
 
-    def set_override(self, *request: Any) -> SimpleNamespace:
-        self.asked.append(request)
-        _key, turn, note = (*request, "")[:3]
+    def set_override(self, part: Any, turn: Any, note: str = "") -> SimpleNamespace:
+        self.asked.append((part.key, turn, note))
         self.options = {} if turn is None else {"turn": turn, "note": note}
         return SimpleNamespace(ok=True, messages=(f"turn {turn}",))
 

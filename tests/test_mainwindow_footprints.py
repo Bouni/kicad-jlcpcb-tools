@@ -406,11 +406,12 @@ def test_the_details_follow_the_check_while_they_are_open(
 ) -> None:
     """An answer or the user's own turn shows at once, there and in the list."""
     window = checked.window
+    footprints = window.session.footprints
 
     def while_open() -> None:
         checked.answer()
         checked.hand_over()
-        window.session.footprints.set_override("Q1", 90)
+        footprints.set_override(footprints.detail("Q1", ()).part, 90)
         checked.hand_over()
         assert checked.cells["Q1"] == "90° set"
 
@@ -429,7 +430,7 @@ def test_the_details_follow_the_check_while_they_are_open(
     window.save_settings.assert_called_once_with()
 
     # Closed, it is left alone; and a part without a number has none.
-    window.session.footprints.set_override("Q1", None)
+    footprints.set_override(footprints.detail("Q1", ()).part, None)
     checked.hand_over()
     window.show_footprint_details("Q2")
     assert dialog.seen == [None, 180, 90]

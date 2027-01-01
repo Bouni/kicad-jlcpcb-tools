@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from .app.assignments import Outcome
     from .app.footprints import Footprints
     from .app.notify import Message
+    from .jlcfootprint.kicad_adapter import BoardPart
 
 SIZE = (1180, 760)
 SMALLEST = (960, 560)
@@ -320,16 +321,16 @@ class FootprintDetailsDialog(wx.Dialog):
 
     def _turn(self, turn: Optional[int], note: str = "") -> None:
         """Set the user's own turn, or clear it. The fields then show the part again."""
-        if self._act(lambda key: self.footprints.set_override(key, turn, note)):
+        if self._act(lambda part: self.footprints.set_override(part, turn, note)):
             self._typed.clear()
 
     def _refetch(self, _event: Any) -> None:
         """Fetch JLC's footprint of the part once more."""
-        self._act(lambda key: self.footprints.refetch([key]))
+        self._act(lambda part: self.footprints.refetch([part.key]))
 
-    def _act(self, action: Callable[[str], Outcome]) -> bool:
+    def _act(self, action: Callable[[BoardPart], Outcome]) -> bool:
         """Do something with the part; return whether it worked. The window shows the rest."""
-        outcome = action(self.detail.part.key)
+        outcome = action(self.detail.part)
         self._log(outcome.messages)
         # The dialog can cover the log.
         self._failure = (
