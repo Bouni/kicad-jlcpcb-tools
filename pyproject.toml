@@ -215,7 +215,6 @@ split-on-trailing-comma = false
 # removes its module from this list until none is left; a module that does not
 # import pcbnew is never listed, so the ban covers it.
 "./mainwindow.py" = ["TID251"]
-"./schematicexport.py" = ["TID251"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 25

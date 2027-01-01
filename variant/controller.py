@@ -790,7 +790,7 @@ class VariantMainController:
                 context["root_uuids"] = root_uuids
             if shared_project:
                 context["shared_project"] = True
-            return SchematicExport(self.dialog).load_schematic(
+            return SchematicExport(self.dialog.session).load_schematic(
                 paths,
                 approved_locks=approved_locks,
                 variant_name="",

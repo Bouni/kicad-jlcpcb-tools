@@ -4,12 +4,12 @@ from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
 import logging
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from .wx_harness import load_siblings, module
+from .schematic_export_support import export_session
+from .wx_harness import load_siblings
 
 
 @pytest.fixture
@@ -18,7 +18,7 @@ def modules() -> Iterator[dict[str, Any]]:
     with load_siblings(
         "_snapshot_tests",
         ("schematic_snapshot", "schematicexport", "kicad_backend.fake"),
-        {"pcbnew": module("pcbnew", GetBuildVersion=lambda: "10.0")},
+        {},
     ) as loaded:
         yield loaded
 
@@ -132,12 +132,8 @@ def test_a_footprint_with_two_fields_of_one_name_is_not_captured(
 
     with pytest.raises(ValueError, match="^Duplicate Default PCB field 'MPN'$"):
         modules["schematic_snapshot"].capture_board(board)
-    parent = SimpleNamespace(
-        _read_board=lambda: board,
-        board_name="board.kicad_pcb",
-        project_path=str(tmp_path),
-    )
-    exporter = modules["schematicexport"].SchematicExport(parent)
+    session = export_session(tmp_path / "board.kicad_pcb", read_board=lambda: board)
+    exporter = modules["schematicexport"].SchematicExport(session)
     with pytest.raises(ValueError, match="Duplicate Default PCB field 'MPN'"):
         exporter.load_schematic([str(path)])
     assert path.read_text(encoding="utf-8") == text
@@ -159,10 +155,12 @@ def test_an_export_checks_the_board_once_and_reads_it_only_to_capture(
         calls.append("read")
         return _board(modules, footprint)
 
-    parent = SimpleNamespace(
-        _read_board=read_board, _legacy_board=lambda: calls.append("check")
+    session = export_session(
+        "board.kicad_pcb",
+        read_board=read_board,
+        check_board=lambda: calls.append("check"),
     )
-    exporter = modules["schematicexport"].SchematicExport(parent)
+    exporter = modules["schematicexport"].SchematicExport(session)
     captured = modules["schematic_snapshot"].capture_board(_board(modules, footprint))
     supplied = {
         "capture": {},
@@ -193,12 +191,10 @@ def test_live_whitespace_alias_preserves_schematic_and_explains_the_alias_proble
         exclude_from_bom=True,
         schematic_path="/root/symbol",
     )
-    parent = SimpleNamespace(
-        _read_board=lambda: _board(modules, footprint),
-        board_name="board.kicad_pcb",
-        project_path=str(tmp_path),
+    session = export_session(
+        tmp_path / "board.kicad_pcb", read_board=lambda: _board(modules, footprint)
     )
-    exporter = modules["schematicexport"].SchematicExport(parent)
+    exporter = modules["schematicexport"].SchematicExport(session)
     result = exporter.load_schematic([str(path)])
     assert '(property "LCSC" "C900")' in path.read_text(encoding="utf-8")
     assert "(in_bom no)" in path.read_text(encoding="utf-8")
@@ -218,10 +214,8 @@ def test_position_exclusion_tracks_default_across_reopening_in_supported_files(
     path.write_text(original, encoding="utf-8")
     fake = modules["kicad_backend.fake"]
     board = fake.FakeBackend()
-    parent = SimpleNamespace(
-        _read_board=board.snapshot,
-        board_name="user_paths.kicad_pcb",
-        project_path=str(tmp_path),
+    session = export_session(
+        tmp_path / "user_paths.kicad_pcb", read_board=board.snapshot
     )
     for exclude_pos in (True, False):
         board.components = (
@@ -233,7 +227,7 @@ def test_position_exclusion_tracks_default_across_reopening_in_supported_files(
                 exclude_from_pos=exclude_pos,
             ),
         )
-        exporter = modules["schematicexport"].SchematicExport(parent)
+        exporter = modules["schematicexport"].SchematicExport(session)
         outcome = exporter.load_schematic([str(path)])
         assert not outcome.diagnostics
         # Preserve the library and unlinked R2 byte for byte. Only R1 changes.
@@ -250,17 +244,16 @@ def test_position_exclusion_tracks_default_across_reopening_in_supported_files(
 @pytest.mark.parametrize(
     "host,excluded,notify",
     [
-        ("7.0.11", True, False),
-        ("8.0.9", True, False),
-        ("9.0.5", True, False),
-        ("10.0.7", False, False),
-        ("10.0.7", True, True),
-        ("11.0.0", True, True),
+        ("7.0", True, False),
+        ("8.0", True, False),
+        ("9.0", True, False),
+        ("10.0", False, False),
+        ("10.0", True, True),
+        ("11.0", True, True),
     ],
 )
 def test_old_sheet_position_advice_depends_on_host_and_exclusion(
     modules: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
     host: str,
@@ -269,7 +262,6 @@ def test_old_sheet_position_advice_depends_on_host_and_exclusion(
 ) -> None:
     """An unsaved exclusion needs one actionable notice without blocking recovery."""
     exporter = modules["schematicexport"]
-    monkeypatch.setattr(exporter, "GetBuildVersion", lambda: host)
     root = tmp_path / "board.kicad_sch"
     child = tmp_path / "power.kicad_sch"
     root.write_text(
@@ -290,13 +282,13 @@ def test_old_sheet_position_advice_depends_on_host_and_exclusion(
         exclude_from_pos=excluded,
         schematic_path="/root/sheet/symbol",
     )
-    parent = SimpleNamespace(
-        _read_board=fake.FakeBackend([part]).snapshot,
-        board_name="board.kicad_pcb",
-        project_path=str(tmp_path),
+    session = export_session(
+        tmp_path / "board.kicad_pcb",
+        version=host,
+        read_board=fake.FakeBackend([part]).snapshot,
     )
     caplog.set_level(logging.INFO)
-    outcome = exporter.SchematicExport(parent).load_schematic([str(root)])
+    outcome = exporter.SchematicExport(session).load_schematic([str(root)])
     assert outcome.retirement_eligible and not outcome.diagnostics
     assert outcome.saved == (part.uuid,)
     written = child.read_text(encoding="utf-8")
@@ -307,6 +299,6 @@ def test_old_sheet_position_advice_depends_on_host_and_exclusion(
         assert "save" in caplog.text.lower() and "retry" in caplog.text.lower()
         child.write_text(written.replace("20250114", "20260306"), encoding="utf-8")
         caplog.clear()
-        exporter.SchematicExport(parent).load_schematic([str(root)])
+        exporter.SchematicExport(session).load_schematic([str(root)])
         assert "(in_pos_files no)" in child.read_text(encoding="utf-8")
         assert "POS" not in caplog.text

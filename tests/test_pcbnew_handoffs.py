@@ -42,10 +42,8 @@ _PLAIN_TYPES = {
 _LIVE_ACCESSORS = ("GetBoard", "_legacy_board")
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
-    # PR 5: DRC, saving, selection, schematic and project lookups.
+    # PR 5: the window's own backend, and standalone mode.
     "mainwindow.py",
-    "schematic_safety.py",
-    "schematicexport.py",
     "standalone_impl.py",
 }
 

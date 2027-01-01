@@ -611,7 +611,7 @@ def test_schematic_autosave_native_failure_keeps_window_open_then_retries(
                 ui.controller.session.reliable and ui.dialog.generate_button.IsEnabled()
             )
             assert ui.dialog.Close() is True
-            exporter.assert_called_once_with(ui.dialog)
+            exporter.assert_called_once_with(ui.dialog.session)
             args = exporter.return_value.load_schematic.call_args
             assert args.args == ([str(path)],)
             # The exporter captures the live Default board itself; the caller

@@ -38,7 +38,7 @@ from .layer_plots import SwigLayerPlotter
 from .net_classes import read_net_classes
 from .read import board_identity, read_info, read_layers, read_snapshot
 from .selection import select_footprints
-from .settings import settings_dir
+from .settings import project_name, settings_dir
 from .write import apply_edits, edits_needed
 from .zones import read_empty_zones, refill_zones, zones_filled
 
@@ -105,6 +105,10 @@ class SwigBackend:
         if board is None:
             raise BoardChanged("The PCB editor no longer has an open board")
         return board
+
+    def build_version(self) -> str:
+        """Return KiCad's full version, for the log."""
+        return str(self._pcbnew.GetBuildVersion())
 
     def settings_dir(self) -> str:
         """Return KiCad's user settings folder, or "" when KiCad gives none."""
@@ -194,6 +198,11 @@ class SwigBackend:
     def export_drill(self, directory: str) -> None:
         """Write the open board's drill files and their maps."""
         export_drill(self._board(), self._pcbnew, directory)
+
+    def project_name(self) -> Optional[str]:  # noqa: UP045
+        """Name the project KiCad has loaded for the open board."""
+        board = self._pcbnew.GetBoard()
+        return None if board is None else project_name(self._pcbnew, board)
 
     def save(self) -> None:
         """Save the open board to its file, with its project."""

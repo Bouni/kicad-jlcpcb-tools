@@ -519,8 +519,8 @@ class FakeBackend:
     on; one it does not name is never left out.
 
     ``selected`` holds the keys of the footprints selected in the editor,
-    ``saves`` how often the board was saved, and ``drc_report`` what the
-    design rule check writes.
+    ``project`` the name of its project, ``saves`` how often the board was
+    saved, and ``drc_report`` what the design rule check writes.
     """
 
     def __init__(
@@ -550,6 +550,7 @@ class FakeBackend:
         self.board_layers = board_layers()
         self.order_number_placeholders = 0
         self.selected: tuple[str, ...] = ()
+        self.project: Optional[str] = None  # noqa: UP045
         self.saves = 0
         self.drc_report = "** Found 0 DRC violations **\n"
         self.zones: tuple[EmptyZone, ...] = ()
@@ -561,6 +562,10 @@ class FakeBackend:
     def _major(self) -> int:
         """Return the major version of the KiCad this stands for."""
         return int(self.capabilities.kicad_version.partition(".")[0])
+
+    def build_version(self) -> str:
+        """Return a release of the KiCad this stands for."""
+        return f"{self.capabilities.kicad_version}.1"
 
     def settings_dir(self) -> str:
         """Return the settings folder the test gave, or ""."""
@@ -709,6 +714,10 @@ class FakeBackend:
         """Return the zones without copper on a layer."""
         self.info()
         return tuple(zone for zone in self.zones if zone.empty_layers)
+
+    def project_name(self) -> Optional[str]:  # noqa: UP045
+        """Return the project the test named, while a board is open."""
+        return None if self.board is None else self.project
 
     def save(self) -> None:
         """Count a save; no file is written."""

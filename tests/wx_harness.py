@@ -336,7 +336,6 @@ def mainwindow_stubs(
         "schematicexport": {"SchematicExport": object},
         "schematic_safety": {
             "SchematicLockedError": RuntimeError,
-            "authenticated_project_name": lambda *args: None,
             "backup_schematics": lambda *args, **kwargs: None,
             "resolve_project_schematics": lambda *args: [],
         },

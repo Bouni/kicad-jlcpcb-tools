@@ -8,7 +8,6 @@ zipped backups of a project's schematics.
 from collections.abc import Callable, Collection, Iterator
 import contextlib
 import errno
-import glob
 import json
 import logging
 import os
@@ -165,45 +164,6 @@ def assert_schematics_not_locked(
         raise SchematicLockedError(locks)
 
 
-def matching_project_names(
-    manager: Any, project_path: str, board_project: object
-) -> list[str]:
-    """Return the names of the project files in the folder that KiCad has loaded as `board_project`.
-
-    SWIG exposes a PROJECT only as an opaque handle, so the project of the
-    open board is found by comparing that handle with the one the settings
-    manager holds for each .kicad_pro in the folder.
-    """
-    return [
-        os.path.splitext(os.path.basename(path))[0]
-        for path in sorted(glob.glob(os.path.join(project_path, "*.kicad_pro")))
-        if manager.GetProject(path) == board_project
-    ]
-
-
-def authenticated_project_name(
-    pcbnew: Any, project_path: Optional[str]
-) -> Optional[str]:
-    """Return the name of the project KiCad has loaded for the open board.
-
-    Pcbnew normally loads the project named after the board, but a board
-    saved under another name belongs to the project that loaded it, and
-    KiCad opens and locks that project's schematic. None when the API is
-    not there, the board has no project, or the folder holds more than one
-    matching project file; callers then fall back to the board's name.
-    """
-    get_manager = getattr(pcbnew, "GetSettingsManager", None)
-    get_board = getattr(pcbnew, "GetBoard", None)
-    if get_manager is None or get_board is None or not project_path:
-        return None
-    get_project = getattr(get_board(), "GetProject", None)
-    board_project = get_project() if get_project is not None else None
-    if board_project is None:
-        return None
-    names = matching_project_names(get_manager(), project_path, board_project)
-    return names[0] if len(names) == 1 else None
-
-
 def _project_name_for(
     board_filename: Optional[str], project_name: Optional[str]
 ) -> str:
@@ -220,8 +180,8 @@ def resolve_project_schematics(
 ) -> list[str]:
     """Return the top-level schematics of the board's KiCad project.
 
-    The project is `project_name` when the caller could identify it (see
-    authenticated_project_name), otherwise the one named after the board,
+    The project is `project_name` when the board backend could name it (see
+    ``BoardBackend.project_name``), otherwise the one named after the board,
     which is what pcbnew loads. KiCad 10 lists the project's top-level
     sheets in its .kicad_pro, and eeschema loads every one of them: a
     listed file that is missing is replaced by `<project>.kicad_sch` when

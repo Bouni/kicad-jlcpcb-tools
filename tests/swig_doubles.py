@@ -520,6 +520,10 @@ class Board:
         self.current_variant = current_variant
         self.aux_origin = (0, 0)
 
+    def GetProject(self) -> Any:
+        """Return no project, as for a board opened without one."""
+        return None
+
     def GetDesignSettings(self) -> SimpleNamespace:
         """Return the board's settings, which hold its drill and place file origin."""
         return SimpleNamespace(GetAuxOrigin=lambda: point(*self.aux_origin))

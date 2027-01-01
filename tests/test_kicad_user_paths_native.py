@@ -260,6 +260,7 @@ def plugin_session(plugin: SimpleNamespace, board: Any) -> tuple[Any, list[Any]]
         GetBoard=lambda: board,
         GetBuildVersion=pcbnew.GetBuildVersion,
         GetMajorMinorVersion=pcbnew.GetMajorMinorVersion,
+        GetSettingsManager=pcbnew.GetSettingsManager,
         Refresh=pcbnew.Refresh,
     )
     catalog = SimpleNamespace(
@@ -741,23 +742,9 @@ def test_assignments_export_to_this_kicads_own_schematic(
     session, notices = plugin_session(plugin, board)
     assert session.assign({"R2": "C25744"}).ok
     assert notices == []
-    host = SimpleNamespace(
-        GetBoard=lambda: board, GetSettingsManager=pcbnew.GetSettingsManager
-    )
-    parent = SimpleNamespace(
-        board_name=board_path.name,
-        project_path=str(project),
-        pcbnew=host,
-        # The window reads the live board through its backend.
-        _read_board=lambda: plugin.kicad_backend_swig_read.read_snapshot(
-            board, plugin.kicad_backend_swig_dialects.select(pcbnew)
-        ),
-    )
 
     # The main window's export_to_schematic, without its dialogs.
-    project_name = plugin.schematic_safety.authenticated_project_name(
-        host, str(project)
-    )
+    project_name = session.backend.project_name()
     assert project_name == "user_paths"
     discovery = plugin.schematic_discovery.discover_project_schematics(
         str(project), board_path.name, project_name
@@ -767,7 +754,7 @@ def test_assignments_export_to_this_kicads_own_schematic(
     context: dict[str, Any] = {"shared_project": True}
     if discovery.root_uuids:
         context["root_uuids"] = dict(discovery.root_uuids)
-    outcome = plugin.schematicexport.SchematicExport(parent).load_schematic(
+    outcome = plugin.schematicexport.SchematicExport(session).load_schematic(
         discovery.paths, **context
     )
 

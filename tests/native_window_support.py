@@ -72,7 +72,12 @@ class _Pcbnew:
     def __init__(self, board: Any, pcbnew_module: Any) -> None:
         self.board = board
         self.LoadBoard = lambda filename: pcbnew_module.LoadBoard(filename)
-        for name in ("PCB_IO_MGR", "IO_MGR", "FOOTPRINT_VARIANT"):
+        for name in (
+            "PCB_IO_MGR",
+            "IO_MGR",
+            "FOOTPRINT_VARIANT",
+            "GetSettingsManager",
+        ):
             if hasattr(pcbnew_module, name):
                 setattr(self, name, getattr(pcbnew_module, name))
         self.other_items: list[_SelectedItem] = []

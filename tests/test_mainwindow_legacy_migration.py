@@ -838,6 +838,7 @@ def test_native_disk_parser_keeps_unsaved_override_out_of_archive_proof(
     # The window now edits a board of the running KiCad, so it speaks its dialect.
     window.pcbnew.GetBoard = lambda: board
     window.pcbnew.GetMajorMinorVersion = pcbnew.GetMajorMinorVersion
+    window.pcbnew.GetSettingsManager = pcbnew.GetSettingsManager
     window.session.backend = mainwindow.SwigBackend(
         window.pcbnew, lock=window.session.lock
     )
@@ -1133,9 +1134,6 @@ def test_sibling_recovery_blocker_is_disclosed_once_and_still_prevents_archive(
     from importlib import reload
     import sys
 
-    monkeypatch.setattr(
-        mainwindow.kicad_pcbnew, "GetBuildVersion", lambda: "10.0-test", raising=False
-    )
     reload(sys.modules[mainwindow.__package__ + ".schematic_safety"])
     exporter = reload(sys.modules[mainwindow.__package__ + ".schematicexport"])
     monkeypatch.setattr(mainwindow, "SchematicExport", exporter.SchematicExport)
@@ -1505,9 +1503,6 @@ def test_unsafe_saved_pcb_retains_recovery_after_safe_schematic_save(
     from importlib import reload
     import sys
 
-    monkeypatch.setattr(
-        mainwindow.kicad_pcbnew, "GetBuildVersion", lambda: "10.0-test", raising=False
-    )
     reload(sys.modules[mainwindow.__package__ + ".schematic_safety"])
     exporter = reload(sys.modules[mainwindow.__package__ + ".schematicexport"])
     monkeypatch.setattr(mainwindow, "SchematicExport", exporter.SchematicExport)

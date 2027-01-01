@@ -1,5 +1,6 @@
 """Tests for exporting LCSC assignments to schematics from the main window."""
 
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -7,8 +8,9 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
-from schematic_safety import SchematicLockedError, authenticated_project_name
+from schematic_safety import SchematicLockedError
 
+from .schematic_export_support import export_session
 from .wx_harness import load_mainwindow, wx_stubs
 
 _PACKAGE = "mainwindow_schematic_export_tests"
@@ -40,10 +42,10 @@ def _export(
     extra_roots: tuple = (),
     controller: Optional[MagicMock] = None,  # noqa: UP045
     interactive: bool = True,
-    pcbnew: Optional[SimpleNamespace] = None,  # noqa: UP045
-    original_board_identity: Optional[str] = None,  # noqa: UP045
+    session: Optional[SimpleNamespace] = None,  # noqa: UP045
     resolution_error: Optional[Exception] = None,  # noqa: UP045
     backup: Any = FileExistsError("already backed up"),
+    discover: Optional[Callable[..., Any]] = None,  # noqa: UP045
 ) -> tuple[SimpleNamespace, MagicMock]:
     """Run export_to_schematic on a minimal window and return it and the exporter."""
     mainwindow, _wx = mainwindow_module
@@ -59,7 +61,7 @@ def _export(
                 diagnostics=(),
                 source_state=(),
             ),
-            side_effect=resolution_error,
+            side_effect=discover or resolution_error,
         ),
     )
     exporter = MagicMock()
@@ -74,6 +76,7 @@ def _export(
     backup_schematics = MagicMock(side_effect=backup)
     monkeypatch.setattr(mainwindow, "backup_schematics", backup_schematics)
 
+    session = session or export_session(tmp_path / "board.kicad_pcb")
     window = SimpleNamespace(
         project_path=str(tmp_path),
         board_name="board.kicad_pcb",
@@ -81,13 +84,11 @@ def _export(
         logger=MagicMock(),
         backup_schematics=backup_schematics,
         store=SimpleNamespace(dbfile=str(tmp_path / "jlcpcb" / "project.db")),
+        session=session,
+        backend=session.backend,
     )
     if controller is not None:
         window._variant_controller = controller
-    if pcbnew is not None:
-        window.pcbnew = pcbnew
-    if original_board_identity is not None:
-        window._schematic_board_identity = original_board_identity
     window.confirm_locked_schematic_export = lambda error: (
         mainwindow.JLCPCBTools.confirm_locked_schematic_export(window, error)
     )
@@ -184,10 +185,6 @@ def test_authenticated_project_without_root_uuid_still_shares_component_context(
     variant: bool,
 ) -> None:
     """Authenticated multi-root membership does not require project UUID overrides."""
-    mainwindow, _wx = mainwindow_module
-    monkeypatch.setattr(
-        mainwindow, "authenticated_project_name", lambda *_args: "board"
-    )
     controller = MagicMock() if variant else None
     if controller is not None:
         controller.export_to_schematic.return_value = SimpleNamespace(
@@ -199,6 +196,7 @@ def test_authenticated_project_without_root_uuid_still_shares_component_context(
         tmp_path,
         extra_roots=(str(tmp_path / "power.kicad_sch"),),
         controller=controller,
+        session=export_session(tmp_path / "board.kicad_pcb", project_name="board"),
     )
     active = controller if controller is not None else exporter
     method = active.export_to_schematic if variant else active.load_schematic
@@ -206,24 +204,24 @@ def test_authenticated_project_without_root_uuid_still_shares_component_context(
 
 
 @pytest.mark.parametrize("interactive", [False, True])
-@pytest.mark.parametrize("closed_board", [False, True])
 def test_without_a_project_schematic_no_picker_or_export_is_opened(
     mainwindow_module: tuple[Any, Any],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     interactive: bool,
-    closed_board: bool,
 ) -> None:
-    """A PCB-only project can close without inventing an unrelated export target."""
-    _mainwindow, wx = mainwindow_module
+    """A PCB-only project can close, even once its board has been closed."""
+    mainwindow, wx = mainwindow_module
     window, exporter = _export(
         mainwindow_module,
         monkeypatch,
         tmp_path,
         board_schematic=False,
         interactive=interactive,
-        pcbnew=SimpleNamespace(GetBoard=lambda: None) if closed_board else None,
-        original_board_identity="closed-board" if closed_board else None,
+        session=export_session(
+            tmp_path / "board.kicad_pcb",
+            check_board=MagicMock(side_effect=mainwindow.BoardChanged("It was closed")),
+        ),
     )
     exporter.load_schematic.assert_not_called()
     wx.FileDialog.assert_not_called()
@@ -356,37 +354,17 @@ def test_explicit_close_without_saving_does_not_retry_export(
     dialog.Destroy.assert_called_once_with()
 
 
-def _board(filename: Path) -> SimpleNamespace:
-    """Provide stateful board identity without retaining a native KiCad handle."""
-    board = SimpleNamespace(filename=str(filename))
-    board.GetFileName = lambda: board.filename
-    return board
-
-
-def _change_board(pcbnew: SimpleNamespace, change: str, tmp_path: Path) -> None:
-    """Apply an editor change observable through the production board identity."""
-    if change == "replacement":
-        pcbnew.board = _board(tmp_path / "board.kicad_pcb")
-    elif change == "save_as":
-        pcbnew.board.filename = str(tmp_path / "renamed.kicad_pcb")
-    else:
-        pcbnew.board = None
-
-
-@pytest.mark.parametrize("change", ["replacement", "save_as", "closed"])
 @pytest.mark.parametrize("after_approval", [False, True])
 def test_changed_board_never_exports_stale_assignments(
     mainwindow_module: tuple[Any, Any],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    change: str,
     after_approval: bool,
 ) -> None:
     """The original board must still be current before writing, including after a prompt."""
     mainwindow, wx = mainwindow_module
-    pcbnew = SimpleNamespace(board=_board(tmp_path / "board.kicad_pcb"))
-    pcbnew.GetBoard = lambda: pcbnew.board
-    original_identity = mainwindow.board_identity(pcbnew.board)
+    check = MagicMock()
+    changed = mainwindow.BoardChanged("The PCB was closed")
     dialog = _lock_dialog(wx, wx.ID_NO)
 
     if after_approval:
@@ -394,20 +372,19 @@ def test_changed_board_never_exports_stale_assignments(
 
         def approve_then_report_error() -> int:
             """Replace the current board while the lock warning owns the event loop."""
-            _change_board(pcbnew, change, tmp_path)
+            check.side_effect = changed
             return next(responses)
 
         dialog.ShowModal.side_effect = approve_then_report_error
     else:
-        _change_board(pcbnew, change, tmp_path)
+        check.side_effect = changed
 
     window, exporter = _export(
         mainwindow_module,
         monkeypatch,
         tmp_path,
         load_results=(_locked(tmp_path), None),
-        pcbnew=pcbnew,
-        original_board_identity=original_identity,
+        session=export_session(tmp_path / "board.kicad_pcb", check_board=check),
     )
 
     assert window.save_result is False
@@ -422,8 +399,42 @@ def test_changed_board_never_exports_stale_assignments(
         mainwindow.SchematicExport.assert_not_called()
         exporter.load_schematic.assert_not_called()
         wx.GenericMessageDialog.assert_called_once()
-    assert wx.GenericMessageDialog.call_args.args[2] == "Schematic save failed"
+    message, title = wx.GenericMessageDialog.call_args.args[1:3]
+    assert title == "Schematic save failed"
+    assert str(changed) in message
     window.logger.exception.assert_called_once_with("Automatic schematic save failed")
+
+
+def test_another_projects_board_does_not_hide_this_ones_schematic(
+    mainwindow_module: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Closing says the assignments weren't saved, and finds no other project here."""
+    mainwindow, wx = mainwindow_module
+    _lock_dialog(wx, wx.ID_NO)
+    asked = MagicMock()
+
+    def discover(folder: str, board: str, project: Optional[str]) -> Any:  # noqa: UP045
+        asked(folder, board, project)
+        paths = () if project else (str(tmp_path / "board.kicad_sch"),)
+        return SimpleNamespace(
+            paths=paths, status="present" if paths else "absent", diagnostics=()
+        )
+
+    session = export_session(
+        tmp_path / "other" / "other.kicad_pcb",
+        project_name="other",
+        check_board=MagicMock(side_effect=mainwindow.BoardChanged("It was replaced")),
+    )
+    window, exporter = _export(
+        mainwindow_module, monkeypatch, tmp_path, session=session, discover=discover
+    )
+
+    assert window.save_result is False
+    exporter.load_schematic.assert_not_called()
+    asked.assert_called_once_with(str(tmp_path), "board.kicad_pcb", None)
+    message, title = wx.GenericMessageDialog.call_args.args[1:3]
+    assert title == "Schematic save failed"
+    assert "It was replaced" in message
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -533,18 +544,8 @@ def test_variant_boards_export_through_the_controller_with_the_lock_prompt(
 def test_roots_come_from_the_loaded_project_for_a_renamed_board(
     mainwindow_module, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The project is identified through pcbnew, not assumed from the board name."""
+    """The schematics are those of the project KiCad has loaded."""
     mainwindow, _wx = mainwindow_module
-    (tmp_path / "realproject.kicad_pro").write_text("{}", encoding="utf-8")
-    project = object()
-    pcbnew = SimpleNamespace(
-        GetBoard=lambda: SimpleNamespace(GetProject=lambda: project),
-        GetSettingsManager=lambda: SimpleNamespace(
-            GetProject=lambda path: project
-            if path.endswith("realproject.kicad_pro")
-            else None
-        ),
-    )
     asked: list[tuple] = []
 
     def resolve(project_path: str, board: str, project_name: str) -> Any:
@@ -557,9 +558,6 @@ def test_roots_come_from_the_loaded_project_for_a_renamed_board(
         )
 
     monkeypatch.setattr(mainwindow, "discover_project_schematics", resolve)
-    monkeypatch.setattr(
-        mainwindow, "authenticated_project_name", authenticated_project_name
-    )
     exporter = MagicMock()
     exporter.load_schematic.return_value = SimpleNamespace(
         retirement_eligible=True, diagnostics=()
@@ -568,12 +566,14 @@ def test_roots_come_from_the_loaded_project_for_a_renamed_board(
     monkeypatch.setattr(
         mainwindow, "backup_schematics", MagicMock(side_effect=FileExistsError())
     )
+    session = export_session(tmp_path / "board.kicad_pcb", project_name="realproject")
     window = SimpleNamespace(
         project_path=str(tmp_path),
         board_name="board.kicad_pcb",
         schematic_name="board.kicad_sch",
         logger=MagicMock(),
-        pcbnew=pcbnew,
+        session=session,
+        backend=session.backend,
         store=SimpleNamespace(dbfile=str(tmp_path / "jlcpcb" / "project.db")),
     )
     window._finalize_legacy_assignments = lambda outcome, **kwargs: (

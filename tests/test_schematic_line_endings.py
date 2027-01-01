@@ -3,13 +3,14 @@
 from collections.abc import Iterator
 import os
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import IO, Any
 import zipfile
 
 import pytest
 
-from tests.wx_harness import load_siblings, module
+from tests.schematic_export_support import export_session
+from tests.wx_harness import load_siblings
 
 
 @pytest.fixture
@@ -18,7 +19,7 @@ def modules() -> Iterator[dict[str, ModuleType]]:
     with load_siblings(
         "schematic_line_endings_test_plugin",
         ("schematic_fields", "schematic_safety", "schematic_links", "schematicexport"),
-        {"pcbnew": module("pcbnew", GetBuildVersion=lambda: "8.0")},
+        {},
     ) as loaded:
         yield loaded
 
@@ -62,7 +63,7 @@ def _document(endings: tuple[str, ...], *, bom: bool, final: bool) -> str:
 def _exporter(modules: dict[str, ModuleType], directory: Path) -> Any:
     """Construct the real exporter with just its project identity supplied."""
     return modules["schematicexport"].SchematicExport(
-        SimpleNamespace(project_path=str(directory), board_name="board.kicad_pcb")
+        export_session(directory / "board.kicad_pcb", version="8.0")
     )
 
 

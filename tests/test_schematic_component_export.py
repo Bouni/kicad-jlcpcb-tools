@@ -2,13 +2,13 @@
 
 from pathlib import Path
 import re
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from tests.schematic_export_support import export_session
 from tests.test_schematic_components import _library, _records, _sheet, _symbol, _write
-from tests.test_schematicexport import SchematicExport, _backup, _module
+from tests.test_schematicexport import SchematicExport, _backup
 
 
 def _row(
@@ -37,12 +37,8 @@ def _export(
     **options: Any,
 ) -> Any:
     """Exercise snapshot capture, index construction, decisions, and real writes."""
-    parent = SimpleNamespace(
-        board_name="board.kicad_pcb", project_path=str(tmp_path), pcbnew=None
-    )
-    monkeypatch.setattr(_module, "GetBuildVersion", lambda: "10.0")
-    monkeypatch.setattr(_module, "is_version7", lambda _: False)
-    return SchematicExport(parent).load_schematic(
+    session = export_session(tmp_path / "board.kicad_pcb")
+    return SchematicExport(session).load_schematic(
         [str(path) for path in paths], parts=rows, **options
     )
 

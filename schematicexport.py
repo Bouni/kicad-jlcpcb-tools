@@ -2,12 +2,9 @@
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from functools import cached_property
 import logging
 import os
-from typing import Any, Optional
-
-from pcbnew import GetBuildVersion  # pylint: disable=import-error
+from typing import TYPE_CHECKING, Any, Optional
 
 from .core.version import is_version7
 from .part_assignments import safe_assignment_value
@@ -19,7 +16,6 @@ from .schematic_safety import (
     assert_schematics_not_locked,
     assert_schematics_writable,
     atomic_write_schematic,
-    matching_project_names,
     prepare_schematic_backups,
     project_schematic_path,
 )
@@ -29,6 +25,9 @@ from .schematic_snapshot import (
     capture_board,
     capture_rows,
 )
+
+if TYPE_CHECKING:
+    from .app.session import PluginSession
 
 __all__ = [
     "ExportOutcome",
@@ -75,44 +74,9 @@ class ExportOutcome:
 class SchematicExport:
     """Prepare every sheet from one native snapshot before writing any file."""
 
-    def __init__(self, parent: Any) -> None:
+    def __init__(self, session: "PluginSession") -> None:
         self.logger = logging.getLogger(__name__)
-        self.parent = parent
-
-    @cached_property
-    def _project_name(self) -> Optional[str]:  # noqa: UP045
-        """Return the open board's project name, or None if it cannot be authenticated."""
-        fallback = os.path.splitext(self.parent.board_name)[0]
-        pcbnew = getattr(self.parent, "pcbnew", None)
-        get_manager = getattr(pcbnew, "GetSettingsManager", None)
-        if get_manager is None:
-            return fallback
-
-        board = pcbnew.GetBoard()
-        get_project = getattr(board, "GetProject", None)
-        if get_project is None:
-            return fallback
-        board_project = get_project()
-        if board_project is None:
-            self.logger.warning(
-                "Using board-name schematic lock lookup for %s; "
-                "open board has no authenticated project identity",
-                self.parent.board_name,
-            )
-            return None
-
-        matches = matching_project_names(
-            get_manager(), self.parent.project_path, board_project
-        )
-        if len(matches) == 1:
-            return matches[0]
-        self.logger.warning(
-            "Using board-name schematic lock lookup for %s; "
-            "expected one matching .kicad_pro file, found %d",
-            self.parent.board_name,
-            len(matches),
-        )
-        return None
+        self.session = session
 
     @staticmethod
     def _require_default(variant_name: str) -> None:
@@ -132,14 +96,11 @@ class SchematicExport:
     ) -> DefaultSchematicSnapshot:
         """Guard the board, then capture Default fields without a store view.
 
-        Supplied records need only the window's ``_legacy_board`` check that
-        the board is still the one it opened; a capture reads the board
-        through ``_read_board``, which checks it too.
+        Supplied records need only the check that the board is still the one
+        the session edits; a capture reads the board, which checks it too.
         """
         if parts is not None or snapshot is not None:
-            legacy_board = getattr(self.parent, "_legacy_board", None)
-            if callable(legacy_board):
-                legacy_board()
+            self.session.check_board()
         if parts is not None and snapshot is not None:
             raise ValueError("Supply one Default snapshot source")
         if snapshot is not None:
@@ -148,11 +109,7 @@ class SchematicExport:
             return snapshot
         if parts is not None:
             return capture_rows(parts)
-        read_board = getattr(self.parent, "_read_board", None)
-        board = read_board() if callable(read_board) else None
-        if board is None:
-            raise ValueError("Default schematic export requires the live PCB")
-        return capture_board(board)
+        return capture_board(self.session.read_board())
 
     def load_schematic(
         self,
@@ -181,10 +138,17 @@ class SchematicExport:
             root_uuids=root_uuids,
         )
         encountered = list(index.encountered_paths)
+        backend = self.session.backend
+        project_path, board_name = os.path.split(backend.info().file_name)
+        project_name = backend.project_name()
+        if project_name is None:
+            self.logger.warning(
+                "KiCad did not name the project of %s; "
+                "looking for the schematic lock by the board's name",
+                board_name,
+            )
         project_schematic = project_schematic_path(
-            getattr(self.parent, "project_path", None),
-            getattr(self.parent, "board_name", None),
-            self._project_name,
+            project_path, board_name, project_name
         )
         lock_paths = list(encountered)
         if project_schematic and project_schematic not in lock_paths:
@@ -192,7 +156,7 @@ class SchematicExport:
         assert_schematics_not_locked(lock_paths, approved_locks)
         assert_schematics_writable(encountered)
 
-        version = GetBuildVersion()
+        version = backend.capabilities.kicad_version
         major = version.partition(".")[0]
         outcome, assignments, bom_states, pos_states = self._decisions(
             index, captured, host_syncs_pos=major.isdecimal() and int(major) >= 10
@@ -207,10 +171,7 @@ class SchematicExport:
             )
             for path, text in index.texts.items()
         }
-        project_path = getattr(self.parent, "project_path", None)
-        backup_root = (
-            project_path if isinstance(project_path, str) and project_path else None
-        )
+        backup_root = project_path or None
         # A sheet the export leaves as it was read keeps its file and backup
         changed = [
             path

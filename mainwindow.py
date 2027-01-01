@@ -123,7 +123,6 @@ from .impedance.integration import (
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .inclusion_checkboxes import InclusionCheckboxes
 from .kicad_backend import (
-    BOARD_REPLACED_REASON,
     BoardChanged,
     BoardInfo,
     BoardLock,
@@ -140,7 +139,6 @@ from .partselector import PartSelectorDialog
 from .repeated_references import ReferencesDiffer
 from .schematic_safety import (
     SchematicLockedError,
-    authenticated_project_name,
     backup_schematics,
 )
 from .schematicexport import SchematicExport
@@ -1050,7 +1048,7 @@ class JLCPCBTools(wx.Frame):
         except (sqlite3.Error, OSError, ValueError, BoardChanged) as error:
             self._set_project_storage_error(error)
 
-        self.logger.debug("kicad version: %s", kicad_pcbnew.GetBuildVersion())
+        self.logger.debug("kicad version: %s", self.backend.build_version())
 
     def _legacy_board(self) -> Any:
         """Return the live SWIG board, after the session checks it is still the one opened.
@@ -1586,7 +1584,7 @@ class JLCPCBTools(wx.Frame):
             return initial, ((),), None
         board = self._read_board()
         parts, snapshot = self._migration_footprints(board)
-        project_name = authenticated_project_name(self.pcbnew, self.project_path)
+        project_name = self.backend.project_name()
         discovery = discover_project_schematics(
             self.project_path,
             getattr(self, "board_name", os.path.basename(board.info.file_name)),
@@ -1894,9 +1892,7 @@ class JLCPCBTools(wx.Frame):
                 self.project_path,
                 self.board_name,
                 SCHEMATIC_PRE_WRITE_BACKUP_ZIP,
-                project_name=authenticated_project_name(
-                    getattr(self, "pcbnew", None), self.project_path
-                ),
+                project_name=self.backend.project_name(),
                 approved_locks=approved_locks,
             )
         except FileExistsError:
@@ -3609,22 +3605,12 @@ class JLCPCBTools(wx.Frame):
         native_finalization = False
         outcome: Optional[ExportOutcome] = None
         try:
-
-            def check_board() -> None:
-                """Never save a stale window's assignments into another project."""
-                identity = getattr(self, "_schematic_board_identity", None)
-                if (
-                    identity is not None
-                    and board_identity(self.pcbnew.GetBoard()) != identity
-                ):
-                    raise BoardChanged(
-                        f"{BOARD_REPLACED_REASON} Reopen JLCPCB Tools before saving "
-                        "its schematic."
-                    )
-
-            project_name = authenticated_project_name(
-                getattr(self, "pcbnew", None), self.project_path
-            )
+            # KiCad names the project it has open. Once that is another, only the
+            # board's name finds this one's schematic, which export() won't write.
+            project_name = None
+            with suppress(BoardChanged):
+                self.session.check_board()
+                project_name = self.backend.project_name()
             discovery = discover_project_schematics(
                 self.project_path,
                 self.board_name,
@@ -3650,7 +3636,8 @@ class JLCPCBTools(wx.Frame):
 
             def export(**approval: object) -> Optional[bool]:
                 nonlocal outcome
-                check_board()
+                # Never save a stale window's assignments into another project.
+                self.session.check_board()
                 locks = approval.get("approved_locks", ())
                 if not isinstance(locks, (list, tuple, set)):
                     locks = ()
@@ -3665,7 +3652,7 @@ class JLCPCBTools(wx.Frame):
                         paths, **approval, **schema_context
                     )
                 else:
-                    outcome = SchematicExport(self).load_schematic(
+                    outcome = SchematicExport(self.session).load_schematic(
                         paths, **approval, **schema_context
                     )
                 return True
@@ -3683,7 +3670,7 @@ class JLCPCBTools(wx.Frame):
                 return decision
             schematic_saved = bool(paths)
             if paths:
-                check_board()
+                self.session.check_board()
             diagnostics = self._finalize_legacy_assignments(
                 outcome, schematic_saved=schematic_saved
             )

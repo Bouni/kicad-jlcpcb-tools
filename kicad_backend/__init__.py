@@ -385,6 +385,10 @@ class BoardBackend(BoardOutput, Protocol):
     lock: BoardLock
     capabilities: Capabilities
 
+    def build_version(self) -> str:
+        """Return KiCad's full version, for the log: "10.0.8", whatever board is open."""
+        ...
+
     def settings_dir(self) -> str:
         """Return KiCad's user settings folder, or "" when KiCad gives none.
 
@@ -444,6 +448,17 @@ class BoardBackend(BoardOutput, Protocol):
         asked first: raise BoardChanged when it refuses the board, or no board
         is open. Raise BackendError when KiCad could not fill them; some may
         have been filled by then.
+        """
+        ...
+
+    def project_name(self) -> Optional[str]:  # noqa: UP045
+        """Name the project KiCad has loaded for the open board.
+
+        It is normally named after the board, but a board saved under another
+        name still belongs to the project that loaded it, and KiCad opens and
+        locks that project's schematic. None when no board is open, or when
+        the board's folder has no project file, or more than one, that KiCad
+        loaded for it; callers then go by the board's name.
         """
         ...
 

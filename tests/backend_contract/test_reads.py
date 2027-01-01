@@ -336,16 +336,19 @@ def test_a_closed_board_raises_board_changed(
 def test_the_kicad_answers_without_an_open_board(board: MakeBoard) -> None:
     """What the KiCad can do, and its settings folder, don't depend on a board.
 
-    The folder is KiCad's own, or "" when it gives none.
+    The folder is KiCad's own, or "" when it gives none. Only the project goes
+    with the board.
     """
     made = board([Part("R1")])
     capabilities, folder = made.backend.capabilities, made.backend.settings_dir()
 
     assert capabilities.kicad_version.split(".")[0].isdigit()
+    assert made.backend.build_version().startswith(capabilities.kicad_version)
     assert capabilities.layer_plots == made.layer_plots
     assert folder == "" or Path(folder).is_absolute()
 
     made.close()
+    assert made.backend.project_name() is None
     assert made.backend.capabilities == capabilities
     assert made.backend.settings_dir() == folder
 
