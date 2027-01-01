@@ -527,10 +527,11 @@ def test_generate_writes_the_fabrication_files(
 
 
 def _violating_copy(pcbnew: ModuleType, source: Path) -> Path:
-    """Copy the board with two tracks of different nets closer than its clearance."""
+    """Copy the board with tracks too close together and one of their nets unrouted."""
     board = pcbnew.LoadBoard(str(source))
-    # The default net class keeps 0.2 mm between copper; these edges are 0.15 mm apart.
-    for net, y in (("A", 26.0), ("B", 26.35)):
+    # The default net class keeps 0.2 mm between copper; the first two tracks' edges
+    # are 0.15 mm apart. Nothing connects the third to the other track of its net.
+    for net, y in (("A", 26.0), ("B", 26.35), ("B", 28.0)):
         track = pcbnew.PCB_TRACK(board)
         track.SetStart(_point(pcbnew, 4, y))
         track.SetEnd(_point(pcbnew, 12, y))
@@ -567,7 +568,7 @@ def _open_for_drc(pcbnew: ModuleType, path: Path) -> Any:
 def test_forced_drc_counts_the_errors_in_this_kicads_report(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The report is written and parsed: no errors on the board, one on a copy.
+    """The report is written and parsed: no errors on the board, two on a copy.
 
     It runs in a fresh process without a wx application. KiCad 8's standalone
     DRC can assert on a worker thread, and wxPython's assert handler would then
@@ -583,15 +584,17 @@ def test_forced_drc_counts_the_errors_in_this_kicads_report(
         counter = modules["kicad_drc"].DRCViolationCounter(
             pcbnew_module=pcbnew, working_dir=str(tmp_path)
         )
-        for path, errors in ((board, 0), (_violating_copy(pcbnew, board), 1)):
+        for path, errors in (
+            (board, []),
+            (_violating_copy(pcbnew, board), ["[clearance]", "[unconnected_items]"]),
+        ):
             # The plugin's DRC runs on the board the editor has open.
             opened = _open_for_drc(pcbnew, path)
             assert opened.GetFileName() == str(path)
             monkeypatch.setattr(pcbnew, "GetBoard", lambda opened=opened: opened)
             count, messages = counter.get_error_violations(str(path))
-            assert count == errors
-            codes = [text.partition(":")[0] for text in messages]
-            assert codes == ["[clearance]"] * errors
+            assert count == len(errors)
+            assert [text.partition(":")[0] for text in messages] == errors
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "user_paths"

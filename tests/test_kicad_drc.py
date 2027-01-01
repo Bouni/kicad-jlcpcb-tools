@@ -83,11 +83,14 @@ def test_clean_report_returns_no_violations(
 def test_report_without_severities_counts_every_violation(
     kicad_drc: ModuleType, tmp_path: Path
 ) -> None:
-    """Without per-item severity the total is returned, with no messages."""
-    report = "** Found 4 DRC violations **\n\n** End of Report **\n"
+    """Without per-item severity the totals are returned, with no messages."""
+    report = (
+        "** Found 4 DRC violations **\n\n** Found 2 unconnected pads **\n\n"
+        "** End of Report **\n"
+    )
     counter = kicad_drc.DRCViolationCounter(_pcbnew(report, []), str(tmp_path))
 
-    assert counter.get_error_violations("board.kicad_pcb") == (4, [])
+    assert counter.get_error_violations("board.kicad_pcb") == (6, [])
 
 
 UNLABELLED = """** Found 3 DRC violations **
@@ -171,6 +174,52 @@ def test_kicad7_warnings_are_not_errors(
     counter = kicad_drc.DRCViolationCounter(_pcbnew(report, []), str(tmp_path))
 
     assert counter.get_error_violations("board.kicad_pcb") == expected
+
+
+# An excerpt of the report KiCad 10.0.8 writes for a board whose only error is an
+# unrouted net. KiCad 7 to 9 write the same sections.
+UNROUTED = """** Found 1 DRC violations **
+[lib_footprint_issues]: The current configuration does not include the footprint library 'Lib'
+    Local override; warning
+    @(110.0000 mm, 110.0000 mm): Footprint R1
+
+** Found 1 unconnected pads **
+[unconnected_items]: Missing connection between items
+    Local override; error
+    @(109.0000 mm, 110.0000 mm): Pad 1 [A] of R1 on F.Cu
+    @(129.0000 mm, 110.0000 mm): Pad 1 [A] of R2 on F.Cu
+
+** Found 0 Footprint errors **
+
+** End of Report **
+"""
+
+
+@pytest.mark.parametrize(
+    "severity, count",
+    [
+        ("; error", 1),
+        ("; Severity: error", 1),
+        ("", 1),
+        ("; warning", 0),
+        ("; Severity: warning", 0),
+    ],
+)
+def test_unconnected_items_count_like_other_violations(
+    kicad_drc: ModuleType, tmp_path: Path, severity: str, count: int
+) -> None:
+    """An unrouted net is an error unless the user made it a warning in KiCad.
+
+    KiCad's message is the same for each one, so the pads and their net follow it.
+    """
+    report = UNROUTED.replace("; error", severity)
+    counter = kicad_drc.DRCViolationCounter(_pcbnew(report, []), str(tmp_path))
+
+    messages = [
+        "[unconnected_items]: Missing connection between items: "
+        "Pad 1 [A] of R1 on F.Cu and Pad 1 [A] of R2 on F.Cu"
+    ] * count
+    assert counter.get_error_violations("board.kicad_pcb") == (count, messages)
 
 
 def test_failed_report_raises_and_removes_the_report(
