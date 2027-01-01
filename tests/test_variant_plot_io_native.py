@@ -1,5 +1,6 @@
 """Check the copies that show a design variant, in disposable KiCad processes."""
 
+from contextlib import closing
 import gc
 import json
 import os
@@ -36,9 +37,9 @@ def _properties(board: Any) -> dict[str, str]:
     return {str(key): str(value) for key, value in dict(board.GetProperties()).items()}
 
 
-def _view_module(backend: Any) -> ModuleType:
-    """Return the module the backend copies boards with, under its scoped name."""
-    return sys.modules[f"{type(backend).__module__}.board_view"]
+def _copying(backend: Any, module: str = "detached") -> ModuleType:
+    """Return a module the backend copies boards with, under its scoped name."""
+    return sys.modules[f"{type(backend).__module__}.{module}"]
 
 
 def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
@@ -69,11 +70,11 @@ def test_native_plot_board_is_released_once_and_leaves_the_open_board_alone(
         exporter.begin_generation(snapshot, name, (), session.validate_generation)
         staging = Path(exporter._generation.directory.name)
         try:
-            clone = exporter.get_report_board()
+            clone = exporter.get_report_view()._copy()
             assert int(clone.this) != int(board.this)
             release = clone._jlcpcb_release
             assert release.alive, "The detached plot board must have an owner"
-            _view_module(backend)._own(clone)
+            _copying(backend).own(clone)
             assert clone._jlcpcb_release is release
             assert str(clone.GetCurrentVariant()) == "A"
             assert _properties(clone)["EXPORT_TEST"] == "PROJECT-TOKEN"
@@ -106,7 +107,7 @@ def test_native_view_nobody_closed_is_released_with_its_board(
     if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
         return
     runtime = request.getfixturevalue("native_runtime")
-    board = runtime.session.board_session.backend.board_view("A").board
+    board = runtime.session.board_session.backend.board_view("A")._copy()
     release = board._jlcpcb_release
     gc.collect()
     assert release.alive
@@ -209,9 +210,29 @@ def test_native_variant_plot_keeps_lands_that_only_a_track_joins(
 
     view = runtime.session.board_session.backend.board_view("A")
     try:
-        assert _plotted_lands(pcbnew, view.board, tmp_path / "variant") == opened
+        copy = view._copy()
+        assert _plotted_lands(pcbnew, copy, tmp_path / "variant") == opened
     finally:
         view.close()
+
+
+def test_native_images_keep_lands_that_only_a_track_joins(
+    request: pytest.FixtureRequest,
+) -> None:
+    """An image of the board shows the copper it is made with, as a variant's does."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    _join_on_an_inner_layer(runtime.pcbnew, runtime.board)
+    backend = runtime.session.board_session.backend
+    with closing(backend.board_view("A")) as view:
+        for output in (backend, view):
+            with closing(output.layer_plotter("_builtin_default")) as plotter:
+                used, unused = plotter.plot("In1.Cu"), plotter.plot("In2.Cu")
+            for x in (50, 60):
+                circle = f'<circle cx="{x}.0000" cy="30.0000"'
+                # Its hole is drawn on every layer.
+                assert (used.count(circle), unused.count(circle)) == (2, 1)
 
 
 _MASK_AND_PASTE = ("F_Mask", "B_Mask", "F_Paste", "B_Paste")
@@ -373,12 +394,207 @@ def test_native_variant_plot_follows_the_projects_mask_and_paste_rules(
             directory = tmp_path / f"variant{variant}{web}"
             view = backend.board_view(variant)
             try:
-                plots = _plotted(pcbnew, view.board, directory, *_MASK_AND_PASTE)
+                plots = _plotted(pcbnew, view._copy(), directory, *_MASK_AND_PASTE)
             finally:
                 view.close()
             assert plots == opened
         after = _plotted(pcbnew, board, tmp_path / f"after{web}", *_MASK_AND_PASTE)
         assert after == opened
+
+
+def test_native_variant_plot_names_the_net_class_of_a_pad(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """The project assigns it, and a text on the silkscreen can say which it is."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew = runtime.pcbnew
+    net = pcbnew.NETINFO_ITEM(runtime.board, "MAINS_L")
+    runtime.board.Add(net)
+    _add_part(pcbnew, runtime.board, "J5", 50, net, pcbnew.PAD.SMDMask())
+    text = pcbnew.PCB_TEXT(runtime.board)
+    text.SetText("${J5:NET_CLASS(1)}")
+    text.SetLayer(pcbnew.F_SilkS)
+    text.SetPosition(_native_position(pcbnew, 50, 45))
+    runtime.board.Add(text)
+    board = _open_with_rules(pcbnew, runtime.board, tmp_path / "ruled")
+    assert str(_pad_of(board, "J5").GetNetClassName()).startswith("HV")
+    opened = _plotted(pcbnew, board, tmp_path / "open", "F_SilkS")
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    for variant in ("", "A"):
+        view = backend.board_view(variant)
+        try:
+            directory = tmp_path / f"variant{variant}"
+            assert _plotted(pcbnew, view._copy(), directory, "F_SilkS") == opened
+        finally:
+            view.close()
+    assert _plotted(pcbnew, board, tmp_path / "after", "F_SilkS") == opened
+
+    def images() -> list[str]:
+        """Plot the board's silkscreen and a variant's, without the time in them."""
+        plots = []
+        with closing(backend.board_view("A")) as view:
+            for output in (backend, view):
+                with closing(output.layer_plotter("_builtin_default")) as plotter:
+                    plot = plotter.plot("F.SilkS")
+                plots.append(re.sub(r"(?s)<title>.*?</title>", "", plot))
+        return plots
+
+    named = images()
+    text = next(
+        item
+        for item in board.Drawings()
+        if hasattr(item, "GetText") and "NET_CLASS" in str(item.GetText())
+    )
+    shown = str(text.GetShownText(True))
+    assert shown.startswith("HV")
+    text.SetText(shown)
+    assert images() == named
+
+
+def _add_dimensions(pcbnew: ModuleType, board: Any) -> list[Any]:
+    """Draw some in the board's units, one in a part, and some with a variable."""
+    part = pcbnew.FOOTPRINT(board)
+    board.Add(part)
+    dimensions = []
+    for y, parent, units, text in (
+        (30, board, pcbnew.DIM_UNITS_MODE_AUTOMATIC, ""),
+        (40, board, pcbnew.DIM_UNITS_MODE_AUTOMATIC, "${EXPORT_TEST}"),
+        (50, board, pcbnew.DIM_UNITS_MODE_MM, "${EXPORT_TEST}"),
+        (60, part, pcbnew.DIM_UNITS_MODE_AUTOMATIC, ""),
+    ):
+        dimension = pcbnew.PCB_DIM_ALIGNED(parent)
+        dimension.SetLayer(pcbnew.F_SilkS)
+        dimension.SetStart(_native_position(pcbnew, 50, y))
+        dimension.SetEnd(_native_position(pcbnew, 100.8, y))
+        dimension.SetHeight(pcbnew.FromMM(3))
+        parent.Add(dimension)
+        dimension.SetUnitsMode(units)
+        if text:
+            dimension.SetOverrideTextEnabled(True)
+            dimension.SetOverrideText(text)
+            dimension.SetTextPositionMode(pcbnew.DIM_TEXT_POSITION_INLINE)
+        dimensions.append(dimension)
+    return dimensions
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_native_copies_draw_dimensions_as_the_open_board_does(
+    request: pytest.FixtureRequest, tmp_path: Path, edited: bool
+) -> None:
+    """KiCad works out their units, and the gap for their text, on each change."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    dimensions = _add_dimensions(pcbnew, board)
+    if edited:
+        board.SetUserUnits(pcbnew.EDA_UNITS_INCH)
+        for dimension in dimensions:
+            dimension.UpdateUnits()
+        assert str(dimensions[0].GetText()) == "2.0000 in"
+    else:  # As the editor has a file it just opened.
+        filename = str(tmp_path / "opened.kicad_pcb")
+        pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, filename, board)
+        project = Path(board.GetFileName()).with_suffix(".kicad_pro")
+        Path(filename).with_suffix(".kicad_pro").write_bytes(project.read_bytes())
+        board = pcbnew.LoadBoard(filename)
+        board.SetUserUnits(pcbnew.EDA_UNITS_INCH)
+
+    def silkscreen(shown: Any, name: str) -> list[str]:
+        """Plot it, in no order: KiCad's writer sorts what a copy is read from."""
+        plots = _plotted(pcbnew, shown, tmp_path / name, "F_SilkS")
+        return sorted(plots["F_SilkS"].splitlines())
+
+    opened = silkscreen(board, "open")
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    view = backend.board_view("A")
+    try:
+        assert silkscreen(view._copy(), "copy") == opened
+    finally:
+        view.close()
+    with closing(backend.layer_plotter("_builtin_default")) as plotter:
+        assert silkscreen(plotter._board, "images") == opened
+    assert silkscreen(board, "after") == opened
+
+
+def test_native_view_draws_a_dimension_that_names_its_own_variant(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """The gap in its line is for that name, whichever variant the editor shows."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    variant = "A long name"
+    board.AddVariant(variant)
+    dimensions = _add_dimensions(pcbnew, board)
+    dimensions[1].SetOverrideText("${VARIANT}")
+    plots = []
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    for current in ("", variant):
+        board.SetCurrentVariant(current)
+        for dimension in dimensions:
+            dimension.Update()
+        with closing(backend.board_view(variant)) as view:
+            name = f"from-{current or 'default'}"
+            plots.append(_plotted(pcbnew, view._copy(), tmp_path / name, "F_SilkS"))
+    opened = _plotted(pcbnew, board, tmp_path / "open", "F_SilkS")
+    assert [sorted(plot["F_SilkS"].splitlines()) for plot in plots] == [
+        sorted(opened["F_SilkS"].splitlines())
+    ] * 2
+
+
+@pytest.mark.parametrize("kind", ["zone", "teardrop", "keepout"])
+def test_native_view_tells_that_copper_can_be_outdated(
+    request: pytest.FixtureRequest, tmp_path: Path, kind: str
+) -> None:
+    """KiCad saves neither its mark on a zone nor the UUID of a teardrop."""
+    if isolated_native(request, "KICAD_PLOT_IO_CHILD", native="kicad"):
+        return
+    runtime = request.getfixturevalue("native_runtime")
+    pcbnew, board = runtime.pcbnew, runtime.board
+    drawn = pcbnew.ZONE(board)
+    drawn.SetLayer(pcbnew.F_Cu)
+    drawn.Outline().NewOutline()
+    for x, y in ((50, 30), (60, 30), (60, 40), (50, 40)):
+        drawn.Outline().Append(_native_position(pcbnew, x, y))
+    drawn.SetIsRuleArea(kind == "keepout")
+    board.Add(drawn)
+    if kind == "teardrop":  # Python can only read one from a file.
+        path = tmp_path / "teardrop.kicad_pcb"
+        pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, str(path), board)
+        before, zone = path.read_text(encoding="utf-8").split("(zone", 1)
+        teardrop = "(attr (teardrop (type padvia)))"
+        zone = re.sub(r'\(uuid "[^"]+"\)', teardrop, zone, count=1)
+        path.write_text(f"{before}(zone{zone}", encoding="utf-8")
+        board = pcbnew.LoadBoard(str(path))
+    (edited,) = board.Zones()
+    assert edited.IsTeardropArea() is (kind == "teardrop")
+    backend = type(runtime.session.board_session.backend)(Editor(pcbnew, board))
+    backend.refill_zones()
+
+    def read(name: str) -> tuple[bool, tuple[str, ...], dict[str, str]]:
+        """Return what a view says of its zones, and what it plots of them."""
+        with closing(backend.board_view("A")) as view:
+            facts = view.copper_facts(frozenset(), lambda _arc, _lands: False)
+            plots = _plotted(pcbnew, view._copy(), tmp_path / name, "F_Cu")
+            context = tuple(sorted(facts.context_records))
+            return view.zones_filled(), context, plots
+
+    filled, context, plots = read("filled")
+    assert filled
+    edited.SetNeedRefill(True)
+    outdated = read("outdated")
+    assert outdated[2] == plots, "The mark changes no copper"
+    if kind == "keepout":  # KiCad fills none, so its mark would never go.
+        assert outdated == (True, context, plots)
+        return
+    assert not outdated[0]
+    assert outdated[1] != context, "An approval would hold, with its images"
+    backend.refill_zones()
+    assert read("refilled") == (True, context, plots)
 
 
 def test_native_rules_for_one_side_of_a_through_pad_are_refused(
@@ -424,13 +640,12 @@ def test_native_copy_of_a_very_large_board(
     )
     board = pcbnew.LoadBoard(str(source))
     swig = type(runtime.session.board_session.backend)
-    content = _view_module(runtime.session.board_session.backend)._board_content(
-        board, pcbnew
-    )
+    copies = _copying(runtime.session.board_session.backend, "board_view")
+    content = copies._board_content(board, pcbnew)
     assert max(map(len, content.split("\n"))) > 16_000_000
     view = swig(Editor(pcbnew, board)).board_view("")
     try:
-        copied = [str(item.GetText()) for item in view.board.Drawings()]
+        copied = [str(item.GetText()) for item in view._copy().Drawings()]
     finally:
         view.close()
     assert copied == [text] * 170
@@ -461,7 +676,7 @@ def test_native_project_variables_remain_separate(
     second = _native_board(pcbnew, second_path, "SECOND-TOKEN")
     boards = [runtime.board, second]
     swig = type(runtime.session.board_session.backend)
-    copies = _view_module(runtime.session.board_session.backend)
+    copies = _copying(runtime.session.board_session.backend)
     assert int(boards[0].GetProject()) != int(boards[1].GetProject())
     for board, token in zip(boards, ("PROJECT-TOKEN", "SECOND-TOKEN")):
         filename = Path(board.GetFileName())
@@ -472,7 +687,7 @@ def test_native_project_variables_remain_separate(
         assert pcbnew.SaveBoard(str(filename), board)
         if start == "reopened":
             board = pcbnew.LoadBoard(str(filename))
-            copies._own(board)
+            copies.own(board)
             board.SynchronizeProperties()
             assert _properties(board)["EXPORT_TEST"] == token
         board.SetCurrentVariant("B")
@@ -489,7 +704,7 @@ def test_native_project_variables_remain_separate(
             backend.snapshot,
         )
         try:
-            clone = exporter.get_report_board()
+            clone = exporter.get_report_view()._copy()
             assert int(clone.GetProject()) == identity
             assert _properties(clone)["EXPORT_TEST"] == token
             assert str(clone.GetCurrentVariant()) == "A"
@@ -515,7 +730,8 @@ def test_native_copy_preserves_fonts_layers_and_groups(
     runtime = request.getfixturevalue("native_runtime")
     pcbnew = runtime.pcbnew
     swig = type(runtime.session.board_session.backend)
-    copies = _view_module(runtime.session.board_session.backend)
+    copies = _copying(runtime.session.board_session.backend, "board_view")
+    parse_board = _copying(runtime.session.board_session.backend).parse_board
     content = (
         f'(kicad_pcb (version {pcbnew.SEXPR_BOARD_FILE_VERSION}) (generator "pcbnew")'
         '(gr_text "Embedded font" (at 10 10) (layer "F.SilkS")'
@@ -523,7 +739,7 @@ def test_native_copy_preserves_fonts_layers_and_groups(
     )
     source = tmp_path / "fonts.kicad_pcb"
     source.write_text(content, encoding="utf-8")
-    board = copies._parse_board(content, "fixture", pcbnew)
+    board = parse_board(content, "fixture", pcbnew)
     if fonts == "retained":
         formatter = pcbnew.STRING_FORMATTER()
         writer = pcbnew.PCB_IO_KICAD_SEXPR()
@@ -533,7 +749,7 @@ def test_native_copy_preserves_fonts_layers_and_groups(
         )
         assert "(embedded_files" in content, "The fixture must contain a real font"
         source.write_text(content, encoding="utf-8")
-        board = copies._parse_board(content, "fixture", pcbnew)
+        board = parse_board(content, "fixture", pcbnew)
     board.SetFileName(str(source))
     board.SetCopperLayerCount(copper_layers)
     board.SetLayerName(pcbnew.F_Cu, "Custom front")
@@ -557,7 +773,7 @@ def test_native_copy_preserves_fonts_layers_and_groups(
     assert ("(embedded_files" in before) is (fonts == "retained")
     saved = source.read_bytes()
     view = swig(Editor(pcbnew, board)).board_view("")
-    clone = view.board
+    clone = view._copy()
     assert clone.GetCopperLayerCount() == copper_layers
     assert str(clone.GetLayerName(pcbnew.F_Cu)) == "Custom front"
     assert str(clone.GetLayerName(pcbnew.F_Fab)) == "Custom fab"

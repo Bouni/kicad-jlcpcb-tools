@@ -118,9 +118,6 @@ def generation_window(
         mainwindow.Library, "_start_initial_remote_corrections", lambda *_: None
     )
     monkeypatch.setattr(mainwindow, "PLUGIN_PATH", str(tmp_path))
-    monkeypatch.setattr(
-        mainwindow.kicad_pcbnew, "GetBuildVersion", lambda: "test", raising=False
-    )
     pcbnew = MagicMock()
     pcbnew.F_Cu = 0
     pcbnew.B_Cu = 31

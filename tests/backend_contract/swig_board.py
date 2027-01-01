@@ -8,7 +8,17 @@ from typing import Any
 import pytest
 
 from ..native_kicad_support import Editor, add_native_field, set_native_field
-from .support import ZONE_MIN_WIDTH, Board, Part, Variants, ZoneSpec, uuid_owner
+from .support import (
+    ZONE_MIN_WIDTH,
+    Board,
+    Part,
+    TrackSpec,
+    Variants,
+    ViaSpec,
+    ZoneSpec,
+    point_nm,
+    uuid_owner,
+)
 
 _PAD_LAYOUTS = {
     "smd": ("PAD_ATTRIB_SMD", "SMDMask", False),
@@ -337,6 +347,50 @@ def swig_board(
             outline.Append(x, y)
         board.Add(zone)
 
+    def mark_zones() -> None:
+        for zone in board.Zones():
+            zone.SetNeedRefill(True)
+
+    def add_copper(item: Any, net_name: str, width: float) -> None:
+        net = board.FindNet(net_name)
+        if net is None:
+            net = editor.NETINFO_ITEM(board._board, net_name)
+            board.Add(net)
+        item.SetNet(net)
+        item.SetWidth(editor.FromMM(width))
+        board.Add(item)
+
+    def add_track(spec: TrackSpec) -> None:
+        kind = editor.PCB_ARC if spec.middle else editor.PCB_TRACK
+        track = kind(board._board)
+        track.SetLayer(number(spec.layer))
+        track.SetStart(editor.VECTOR2I(*point_nm(spec.start)))
+        track.SetEnd(editor.VECTOR2I(*point_nm(spec.end)))
+        if spec.middle:
+            track.SetMid(editor.VECTOR2I(*point_nm(spec.middle)))
+        add_copper(track, spec.net, spec.width)
+
+    def add_via(spec: ViaSpec) -> None:
+        via = editor.PCB_VIA(board._board)
+        via.SetPosition(editor.VECTOR2I(*point_nm(spec.at)))
+        add_copper(via, spec.net, spec.size)
+
+    def add_text(content: str, layer: str) -> None:
+        text = editor.PCB_TEXT(board._board)
+        text.SetText(content)
+        text.SetLayer(number(layer))
+        board.Add(text)
+
+    def add_net_class(name: str) -> None:
+        settings = board.GetDesignSettings().m_NetSettings
+        settings.SetNetclass(name, editor.NETCLASS(name))
+
+    def selected() -> list[str]:
+        footprints = list(board.GetFootprints())
+        uuids = (str(fp.m_Uuid.AsString()) for fp in footprints)
+        keys = modules.api.footprint_keys(uuids)
+        return [key for key, fp in zip(keys, footprints) if fp.IsSelected()]
+
     return Board(
         modules.swig.SwigBackend(editor),
         close,
@@ -346,6 +400,12 @@ def swig_board(
         set_aux_origin,
         set_layers,
         add_zone,
+        mark_zones,
+        add_track,
+        add_via,
+        add_text,
+        add_net_class,
+        selected,
         holds_variants=dialect.holds_variants,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,
@@ -354,4 +414,5 @@ def swig_board(
         sorts_fields=dialect.sorts_fields,
         edits_reference=_edits_reference(modules, dialect),
         layer_plots=dialect.layer_plots,
+        padstacks=dialect.padstacks,
     )

@@ -4,7 +4,7 @@ It reaches KiCad through the ``pcbnew`` module its caller passes in, and
 the records it returns hold no SWIG object.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 import logging
 from pathlib import Path
 from typing import Any, Optional
@@ -17,22 +17,30 @@ from .. import (
     BoardUnread,
     Unsupported,
 )
+from ..guards import guarded, unguarded
 from ..records import (
     BoardInfo,
     BoardLayers,
     BoardSnapshot,
     Capabilities,
     ComponentEdit,
+    CopperFacts,
+    CopperLand,
+    CopperTrack,
     EmptyZone,
     GerberJob,
 )
-from .board_view import SwigBoardView
+from .board_view import SwigBoardView, open_board_plotter
+from .copper import read_copper_facts
 from .dialects import select
 from .fab import count_placeholders, export_drill, export_gerbers
-from .read import board_identity, read_info, read_layers, read_snapshot, unguarded
-from .settings import settings_dir
+from .layer_plots import SwigLayerPlotter
+from .net_classes import read_net_classes
+from .read import board_identity, read_info, read_layers, read_snapshot
+from .selection import select_footprints
+from .settings import project_name, settings_dir
 from .write import apply_edits, edits_needed
-from .zones import read_empty_zones, refill_zones
+from .zones import read_empty_zones, refill_zones, zones_filled
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,7 +77,7 @@ class SwigBackend:
 
     ``commit`` runs a write inside KiCad's action wrapper, which gives it
     one undo step and marks the board modified; the action plugin supplies
-    it. Without one, writes run directly, as in standalone mode.
+    it. Without one, writes run directly.
 
     ``lock`` is the board's lock, shared with the rest of the plugin; the
     backend checks it before every edit and trips it when a write can no
@@ -91,17 +99,16 @@ class SwigBackend:
             str(pcbnew.GetMajorMinorVersion()), self._dialect.layer_plots
         )
 
-    @property
-    def pcbnew(self) -> Any:
-        """Supply impedance rendering with the same native board as fabrication."""
-        return self._pcbnew
-
     def _board(self) -> Any:
         """Return the editor's board, or raise BoardChanged when it has none."""
         board = self._pcbnew.GetBoard()
         if board is None:
             raise BoardChanged("The PCB editor no longer has an open board")
         return board
+
+    def build_version(self) -> str:
+        """Return KiCad's full version, for the log."""
+        return str(self._pcbnew.GetBuildVersion())
 
     def settings_dir(self) -> str:
         """Return KiCad's user settings folder, or "" when KiCad gives none."""
@@ -112,9 +119,8 @@ class SwigBackend:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> BoardInfo:
         """Identify the open board without reading its footprints."""
-        guard = guard or unguarded
-        guard()
-        return read_info(self._board(), self._dialect, guard)
+        with guarded(guard) as check:
+            return read_info(self._board(), self._dialect, check)
 
     def snapshot(self) -> BoardSnapshot:
         """Read every footprint of the open board in every design variant it has.
@@ -133,9 +139,57 @@ class SwigBackend:
             raise Unsupported(f"KiCad {self._dialect.major} has no design variants")
         return SwigBoardView(self._board, self._pcbnew, variant, guard or unguarded)
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Read which layers the open board has and what it calls them."""
-        return read_layers(self._board())
+        with guarded(guard) as check:
+            return read_layers(self._board(), check)
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Read the open board's copper as it is, without a copy of it."""
+        if not self._dialect.padstacks:
+            raise Unsupported(
+                f"KiCad {self._dialect.major} does not say what copper a pad or "
+                "via has on each layer"
+            )
+        with guarded(guard) as check:
+            board = self._board()
+            return read_copper_facts(
+                board,
+                read_net_classes(board, check),
+                self._pcbnew,
+                unplotted_layers,
+                wants_outline,
+                check,
+            )
+
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Read whether the open board's zones are filled, without copying it."""
+        with guarded(guard):
+            return zones_filled(self._board())
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> SwigLayerPlotter:
+        """Plot a copy of the open board for images, as the editor shows it."""
+        if not self._dialect.layer_plots:
+            raise Unsupported(
+                "Images of the board need KiCad 10 or newer. "
+                f"This is KiCad {self.capabilities.kicad_version}."
+            )
+        return open_board_plotter(self._board, self._pcbnew, theme, guard or unguarded)
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot layers of the open board as it is, without a copy of it."""
@@ -144,6 +198,31 @@ class SwigBackend:
     def export_drill(self, directory: str) -> None:
         """Write the open board's drill files and their maps."""
         export_drill(self._board(), self._pcbnew, directory)
+
+    def project_name(self) -> Optional[str]:  # noqa: UP045
+        """Name the project KiCad has loaded for the open board."""
+        board = self._pcbnew.GetBoard()
+        return None if board is None else project_name(self._pcbnew, board)
+
+    def save(self) -> None:
+        """Save the open board to its file, with its project."""
+        board = self._board()
+        file_name = str(board.GetFileName())
+        if not board.Save(file_name):
+            raise BackendError(f"KiCad did not save {file_name}")
+
+    def run_drc(self, report_path: str) -> None:
+        """Run KiCad's design rule check on the open board, and write its report."""
+        pcbnew = self._pcbnew
+        # KiCad 9.0.1 renamed the unit.
+        name = (
+            "EDA_UNITS_MM"
+            if hasattr(pcbnew, "EDA_UNITS_MM")
+            else "EDA_UNITS_MILLIMETRES"
+        )
+        units = getattr(pcbnew, name)
+        if not pcbnew.WriteDRCReport(self._board(), report_path, units, False):
+            raise BackendError("WriteDRCReport returned failure")
 
     def count_order_number_placeholders(self) -> int:
         """Count order and serial number placeholders on either silkscreen."""
@@ -172,6 +251,10 @@ class SwigBackend:
     def empty_zones(self) -> tuple[EmptyZone, ...]:
         """Find the open board's zones that have a copper layer without copper."""
         return read_empty_zones(self._board(), self._pcbnew)
+
+    def select(self, keys: Collection[str]) -> None:
+        """Select footprints in the PCB editor, in place of what it has selected."""
+        select_footprints(self._board(), self._pcbnew, keys)
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""

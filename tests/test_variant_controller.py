@@ -844,7 +844,7 @@ def test_copy_to_partial_native_failure_restores_all_destinations(
             elif failure == "removed":
                 ui.board.names.remove("B")
             else:
-                ui.dialog.pcbnew.board = Board()
+                ui.editor.board = Board()
             before.append(native_read(ui))
             ui.controller.refresh()
 

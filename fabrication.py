@@ -37,6 +37,7 @@ from .fabrication_archive import (
     artifact_publication,
     build_archive,
     collect_gerber_entries,
+    remove_directory,
 )
 from .jlcfootprint.report import CplPlacement, Rule
 from .kicad_backend import GerberJob, GerberLayer
@@ -489,7 +490,7 @@ class Fabrication:
         try:
             Path(gerberdir).mkdir()
         except OSError:
-            self._cleanup_directory(directory)
+            remove_directory(directory)
             raise
         output = OutputAssemblySnapshot(bom, tuple(placements))
         self._generation = _Generation(
@@ -559,17 +560,6 @@ class Fabrication:
         with artifact_publication(pairs):
             yield
 
-    def _cleanup_directory(self, directory: TemporaryDirectory) -> None:
-        """Report leftover scratch files without masking failure or published success."""
-        try:
-            directory.cleanup()
-        except OSError:
-            self.logger.warning(
-                "Could not remove temporary fabrication directory %s",
-                directory.name,
-                exc_info=True,
-            )
-
     def abort_generation(self) -> None:
         """Detach captured state before discarding temporary work, even if cleanup fails."""
         operation, self._generation = self._generation, None
@@ -579,13 +569,13 @@ class Fabrication:
                 if operation.view is not None:
                     operation.view.close()
             finally:
-                self._cleanup_directory(operation.directory)
+                remove_directory(operation.directory)
 
-    def get_report_board(self) -> Any:
-        """Return the copy the variant is plotted from, for impedance's reports."""
+    def get_report_view(self) -> "BoardView":
+        """Return the view the variant is plotted from, for impedance's reports."""
         if self._generation is None:
             raise RuntimeError("No staged fabrication generation is in progress")
-        return self._variant_view(self._generation).board
+        return self._variant_view(self._generation)
 
     def _plot_source(self) -> "BoardOutput":
         """Return what to plot: the variant's view, or else the open board."""

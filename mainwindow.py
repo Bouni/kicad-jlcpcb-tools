@@ -9,9 +9,8 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime as dt
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import IO, TYPE_CHECKING, Any, Optional, Union
 import logging
 import os
@@ -20,7 +19,6 @@ import sqlite3
 import sys
 import time
 
-import pcbnew as kicad_pcbnew
 import wx  # pylint: disable=import-error
 import wx.dataview as dv  # pylint: disable=import-error
 from wx import adv  # pylint: disable=import-error
@@ -101,13 +99,10 @@ from .events import (
     LogboxAppendEvent,
 )
 from .fabrication import Fabrication
-from .fabrication_archive import ArchiveEntry
 from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
     Finding,
-    drc_failed_finding,
-    drc_findings,
     log_findings,
     needs_review,
 )
@@ -125,18 +120,13 @@ from .impedance.integration import (
     NeedsNewerKiCad,
 )
 from .impedance.model import ValidationError as ImpedanceValidationError
-from .impedance.service import export_reports as export_impedance_reports
 from .inclusion_checkboxes import InclusionCheckboxes
 from .kicad_backend import (
-    BOARD_REPLACED_REASON,
+    BoardBackend,
     BoardChanged,
     BoardInfo,
-    BoardLock,
     BoardSnapshot,
 )
-from .kicad_backend.swig import SwigBackend
-from .kicad_backend.swig.read import board_identity, footprints_by_key
-from .kicad_drc import DRCViolationCounter
 from .lcsc import Lcsc, LcscDict, extract_lcsc
 from .lcsc_entry_dialog import LcscEntryDialog
 from .library import CorrectionState, Library, LibraryState
@@ -146,7 +136,6 @@ from .partselector import PartSelectorDialog
 from .repeated_references import ReferencesDiffer
 from .schematic_safety import (
     SchematicLockedError,
-    authenticated_project_name,
     backup_schematics,
 )
 from .schematicexport import SchematicExport
@@ -165,7 +154,6 @@ FOOTPRINT_COLUMN_KEYS = {
 }
 
 SCHEMATIC_PRE_WRITE_BACKUP_ZIP = "schematics-before-plugin-attributes.zip"
-_OMIT_IMPEDANCE_REPORTS = object()
 # The version this module was loaded from. A PCM update in a running KiCad
 # leaves it loaded, and plugin.py refuses to open it with newer code (#956).
 LOADED_VERSION = plugin_version()
@@ -217,48 +205,12 @@ def _interactive_cursor() -> Iterator[None]:
             wx.BeginBusyCursor()
 
 
-def _read_impedance_for_generation(
-    controls: Any, read: Callable[[], Any], logger: Any
-) -> tuple[bool, Any]:
-    """Recover unreadable storage or record explicit omission for this invocation."""
-    while True:
-        try:
-            return True, read()
-        except ImpedanceStorageError as error:
-            with _interactive_cursor():
-                action = controls.storage_error_action(error, allow_omit=True)
-            if action == "omit":
-                controls.verify_omission()
-                logger.warning(
-                    "User explicitly chose generation without impedance workbook and "
-                    "HTML report this time; saved settings were preserved."
-                )
-                return True, _OMIT_IMPEDANCE_REPORTS
-            if action != "retry":
-                logger.warning(
-                    "Generation cancelled: impedance settings unavailable (%s)", error
-                )
-                return False, None
-            try:
-                controls.retry_storage()
-            except ImpedanceStorageError:
-                continue
-
-
 class _LegacyMigrationAuditError(OSError):
     """A pending startup observation must remain available for a write retry."""
 
 
 class _LegacyMigrationNoticeError(OSError):
     """Completed recovery could not be reflected in the migration notices."""
-
-
-class KicadProvider:
-    """KiCad implementation of the provider, see standalone_impl.py for the stub version."""
-
-    def get_pcbnew(self):
-        """Get the pcbnew instance."""
-        return kicad_pcbnew
 
 
 class _WindowCatalog:
@@ -308,17 +260,8 @@ class JLCPCBTools(wx.Frame):
     # Keeps other windows from moving the databases while this one uses them.
     _held_databases: Optional[IO[bytes]] = None
 
-    def __init__(
-        self,
-        parent: Optional[wx.Window],
-        kicad_provider: KicadProvider = KicadProvider(),
-        commit: Optional[Callable[[Callable[[], None]], None]] = None,
-    ) -> None:
-        """Open the window for the board the provider's PCB editor has open.
-
-        ``commit`` runs a board write inside KiCad's action wrapper, for one
-        undo step; the action plugin supplies it.
-        """
+    def __init__(self, parent: Optional[wx.Window], backend: BoardBackend) -> None:
+        """Open the window for the board ``backend`` has open, and for no other."""
         self.library: Optional[Library] = None
         self._catalog_details: LcscDict[dict[str, Any]] = LcscDict()
         self._catalog_ready = False
@@ -327,25 +270,14 @@ class JLCPCBTools(wx.Frame):
         self._closing = False
         self._saving_on_close = False
         self._generating = False
-        self.pcbnew = kicad_provider.get_pcbnew()
-        board = self.pcbnew.GetBoard()
-        self._schematic_board_identity = board_identity(board)
-        # One lock for the board: the backend's, which the session uses and
-        # hands to the variant matrix, so all three refuse it for the same
-        # reason.
         self.session = PluginSession(
-            SwigBackend(
-                self.pcbnew,
-                commit=commit,
-                lock=BoardLock(self._schematic_board_identity),
-            ),
-            self,
-            _WindowCatalog(self),
-            check=self._check_variants,
+            backend, self, _WindowCatalog(self), check=self._check_variants
         )
         self.store: Optional[Store] = None
         self._refreshing_board = False
-        board_filename = str(board.GetFileName())
+        board = backend.info()
+        backend.lock.admit(board.board_token)
+        board_filename = board.file_name
         if not board_filename.strip():
             raise ValueError("Save the PCB before opening the JLCPCB plugin.")
         board_suffix = os.path.splitext(board_filename)[1].lower()
@@ -355,7 +287,7 @@ class JLCPCBTools(wx.Frame):
                 "the JLCPCB plugin."
             )
         # Catalog recovery must retain the table mode chosen at startup.
-        self._variant_mode = self.session.backend.info().has_variants
+        self._variant_mode = board.has_variants
         while not wx.GetApp():
             time.sleep(1)
         wx.Frame.__init__(
@@ -372,8 +304,7 @@ class JLCPCBTools(wx.Frame):
         self.window = wx.GetTopLevelParent(self)
         self.SetSize(HighResWxSize(self.window, wx.Size(1300, 800)))
         self.scale_factor = GetScaleFactor(self.window)
-        self.project_path = os.path.split(self.pcbnew.GetBoard().GetFileName())[0]
-        self.board_name = os.path.split(self.pcbnew.GetBoard().GetFileName())[1]
+        self.project_path, self.board_name = os.path.split(board_filename)
         self.schematic_name = f"{self.board_name.split('.')[0]}.kicad_sch"
         self.hide_bom_parts = False
         self.hide_pos_parts = False
@@ -493,7 +424,11 @@ class JLCPCBTools(wx.Frame):
 
         self.upper_toolbar.AddControl(self.layer_selection)
         self._impedance = ImpedanceControls(
-            self, self.upper_toolbar, self.session.backend
+            self,
+            self.upper_toolbar,
+            self.session,
+            output_variant=self._output_variant,
+            prepare_copper_zones=self.prepare_copper_zones,
         )
 
         self.upper_toolbar.AddStretchableSpace()
@@ -992,7 +927,7 @@ class JLCPCBTools(wx.Frame):
         self.Bind(wx.EVT_ACTIVATE, self.on_window_activated)
 
     @property
-    def backend(self) -> SwigBackend:
+    def backend(self) -> BoardBackend:
         """The board backend, held by the session."""
         return self.session.backend
 
@@ -1081,21 +1016,7 @@ class JLCPCBTools(wx.Frame):
         except (sqlite3.Error, OSError, ValueError, BoardChanged) as error:
             self._set_project_storage_error(error)
 
-        self.logger.debug("kicad version: %s", kicad_pcbnew.GetBuildVersion())
-
-    def _legacy_board(
-        self,
-        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
-    ) -> Any:
-        """Return the live SWIG board, after the session checks it is still the one opened.
-
-        Transitional: for code that still plots, saves, runs DRC, reads
-        drawings and variants, or checks the board through SWIG. Reads of
-        footprints go through ``_read_board`` instead. ``guard`` goes to the
-        session's check, for a caller that can be closed during it.
-        """
-        self.session.check_board(guard)
-        return self.pcbnew.GetBoard()
+        self.logger.debug("kicad version: %s", self.backend.build_version())
 
     def _check_variants(self, info: BoardInfo) -> None:
         """Refuse a board that gained design variants since the window opened without them.
@@ -1145,13 +1066,6 @@ class JLCPCBTools(wx.Frame):
         finally:
             self._read_once = None
 
-    def _legacy_footprints(self, keys: Iterable[str]) -> dict[str, Any]:
-        """Return live SWIG footprints by key, for the editor selection.
-
-        Transitional, until selection goes through the backend.
-        """
-        return footprints_by_key(self._legacy_board(), keys)
-
     def _held_board(self) -> BoardSnapshot:
         """Return the snapshot last read, once the board is checked to be open.
 
@@ -1181,7 +1095,7 @@ class JLCPCBTools(wx.Frame):
         self._refreshing_board = True
         try:
             with self._reading_once() as read:
-                self._legacy_board()
+                self.session.check_board()
                 self._refresh_footprints_preserving_selection()
                 self.start_assembly_enrichment()
                 self.recompute_stock_concerns()
@@ -1628,7 +1542,7 @@ class JLCPCBTools(wx.Frame):
             return initial, ((),), None
         board = self._read_board()
         parts, snapshot = self._migration_footprints(board)
-        project_name = authenticated_project_name(self.pcbnew, self.project_path)
+        project_name = self.backend.project_name()
         discovery = discover_project_schematics(
             self.project_path,
             getattr(self, "board_name", os.path.basename(board.info.file_name)),
@@ -1936,9 +1850,7 @@ class JLCPCBTools(wx.Frame):
                 self.project_path,
                 self.board_name,
                 SCHEMATIC_PRE_WRITE_BACKUP_ZIP,
-                project_name=authenticated_project_name(
-                    getattr(self, "pcbnew", None), self.project_path
-                ),
+                project_name=self.backend.project_name(),
                 approved_locks=approved_locks,
             )
         except FileExistsError:
@@ -2425,7 +2337,7 @@ class JLCPCBTools(wx.Frame):
         if getattr(self, "_closing", False) or self.store is None:
             return
         try:
-            self._legacy_board()
+            self.session.check_board()
         except BoardChanged as error:
             self._set_project_storage_error(error)
             return
@@ -2765,22 +2677,12 @@ class JLCPCBTools(wx.Frame):
         ):
             self.select_alike_parts()
 
-        # clear the present selections
-        selection = self.pcbnew.GetCurrentSelection()
-        for selected in selection:
-            selected.ClearSelected()
-
-        # select all of the selected items in the footprint_list
-        if self.footprint_list.GetSelectedItemsCount() > 0:
-            references = [
-                self.partlist_data_model.get_reference(item)
-                for item in self.footprint_list.GetSelections()
-            ]
-            selected = find_components(board, references).values()
-            for fp in self._legacy_footprints(fp.key for fp in selected).values():
-                fp.SetSelected()
-            # cause pcbnew to refresh the board with the changes to the selected footprint(s)
-            self.pcbnew.Refresh()
+        references = [
+            self.partlist_data_model.get_reference(item)
+            for item in self.footprint_list.GetSelections()
+        ]
+        selected = find_components(board, references).values()
+        self.session.select([component.key for component in selected])
 
     def enable_part_specific_toolbar_buttons(self, state: bool) -> None:
         """Enable toolbar actions that operate on selected footprints."""
@@ -3190,11 +3092,6 @@ class JLCPCBTools(wx.Frame):
         self._part_selector.Show()
         self._part_selector.Raise()
 
-    def count_order_number_placeholders(self) -> int:
-        """Count order and serial number placeholders on the checked board."""
-        self.session.check_board()
-        return self.backend.count_order_number_placeholders()
-
     def _continue_after_hook(self, hook: HookRunResult) -> bool:
         """Ask whether to generate although the pre-generate hook failed."""
         dialog = wx.MessageDialog(
@@ -3209,13 +3106,18 @@ class JLCPCBTools(wx.Frame):
         dialog.Destroy()
         return choice == wx.ID_YES
 
+    def _output_variant(self) -> Optional[str]:
+        """Return the variant Generate makes files for; None on a board without any."""
+        controller = self._variant_controller
+        return controller.session.output_variant if controller else None
+
     def prepare_copper_zones(self) -> bool:
         """Prepare copper and locate empty pours before reviewing board images.
 
         Filling writes to the board, so a board the plugin refuses gets none.
         """
         try:
-            board = self._legacy_board()
+            self.session.check_board()
             empty_pours = fill_zones(Steps(self), self.fabrication, self.settings)
             if not empty_pours:
                 return True
@@ -3227,8 +3129,8 @@ class JLCPCBTools(wx.Frame):
             )
             dialog = EmptyCopperZonesDialog(
                 self,
-                board,
-                self.pcbnew,
+                self.backend,
+                self.backend.settings_dir(),
                 empty_pours,
                 for_review=True,
             )
@@ -3250,40 +3152,56 @@ class JLCPCBTools(wx.Frame):
             # Configure opens outside Generate; Pulse() would otherwise keep bouncing.
             self.reset_gauge()
 
-    def _impedance_plan_for_generation(
-        self, steps: Steps, impedance_controls: Any, layer_count: Optional[int]
-    ) -> tuple[bool, Any]:
-        """Check review after copper preparation; open Configure when approval is needed.
+    def _impedance_step(self, run: Generation, step: Callable[[], object]) -> bool:
+        """Take a step of the run that starts with impedance's saved settings.
 
-        Returns ``(True, plan)`` when generation may continue (``plan`` is ``None`` when
-        controlled impedance is disabled). Returns ``(False, None)`` when the user
-        cancelled or left review incomplete; that path must not log an ERROR traceback.
+        While they can't be read, the user can try again, or leave the reports
+        out this time. Return False when the user stops the run instead.
         """
+        while True:
+            try:
+                step()
+            except ImpedanceStorageError as error:
+                with _interactive_cursor():
+                    action = self._impedance.storage_error_action(
+                        error, allow_omit=True
+                    )
+                if action == "omit":
+                    run.omit_impedance()
+                elif action == "retry":
+                    with suppress(ImpedanceStorageError):
+                        self._impedance.retry_storage()
+                else:
+                    self.logger.warning(
+                        "Generation cancelled: impedance settings unavailable (%s)",
+                        error,
+                    )
+                    return False
+            else:
+                return True
+
+    def _review_impedance(self, run: Generation, layer_count: Optional[int]) -> bool:
+        """Check impedance's review; open Configure when it needs the user's approval.
+
+        Return False when the user cancelled or left the review incomplete, which
+        is no error to trace.
+        """
+        check = partial(run.check_impedance, layer_count)
         try:
-            return _read_impedance_for_generation(
-                impedance_controls,
-                lambda: steps.run(
-                    "Checking controlled-impedance configuration",
-                    impedance_controls.preflight,
-                    layer_count,
-                ),
-                self.logger,
-            )
+            return self._impedance_step(run, check)
         except NeedsNewerKiCad as error:
             self.logger.warning("Fabrication generation stopped: %s", error)
             self.progress("Stopped: controlled impedance needs KiCad 10")
-            return False, None
+            return False
         except ImpedanceValidationError as error:
             self.logger.info(
                 "Controlled-impedance review is required before generation: %s",
                 error,
             )
             self.progress("Controlled-impedance review required; opening configuration")
-            prepared_source = impedance_controls.prepared_source_revision(
-                self._legacy_board()
-            )
+            prepared_source = self._impedance.prepared_source_revision()
             with _interactive_cursor():
-                configured = impedance_controls.on_configure(
+                configured = self._impedance.on_configure(
                     None, prepared_source=prepared_source
                 )
             if configured is False:
@@ -3292,17 +3210,9 @@ class JLCPCBTools(wx.Frame):
                     "configuration was cancelled or could not finish. Generate again."
                 )
                 self.progress("Stopped: controlled-impedance configuration incomplete")
-                return False, None
+                return False
             try:
-                return _read_impedance_for_generation(
-                    impedance_controls,
-                    lambda: steps.run(
-                        "Checking controlled-impedance configuration",
-                        impedance_controls.preflight,
-                        layer_count,
-                    ),
-                    self.logger,
-                )
+                return self._impedance_step(run, check)
             except ImpedanceValidationError as still_incomplete:
                 self.logger.warning(
                     "Fabrication generation stopped: controlled-impedance review "
@@ -3310,7 +3220,7 @@ class JLCPCBTools(wx.Frame):
                     still_incomplete,
                 )
                 self.progress("Stopped: controlled-impedance review incomplete")
-                return False, None
+                return False
 
     def generate_fabrication_data(self, *_: object) -> None:
         """Generate the fabrication files, and show what stopped it if anything did."""
@@ -3323,8 +3233,7 @@ class JLCPCBTools(wx.Frame):
         run = self.session.open_generation(
             self.fabrication,
             controller.session if controller else None,
-            count_placeholders=self.count_order_number_placeholders,
-            run_drc=self.drc_review_findings,
+            impedance=getattr(self, "_impedance", None),
         )
         self._generating = True
         self.generate_button.Enable(False)
@@ -3389,43 +3298,10 @@ class JLCPCBTools(wx.Frame):
         layer_selection = self.layer_selection.GetSelection()
         number = re.search(r"\d+", self.layer_selection.GetString(layer_selection))
         layer_count = int(number.group(0)) if number else None
-        impedance_controls = getattr(self, "_impedance", None)
-        impedance_plan = None
-        reports = None
-        report_board = None
-
-        def verify_impedance(enabled_step: str, disabled_step: str) -> bool:
-            """Keep normal concurrency guards unless omission was explicitly chosen."""
-            nonlocal impedance_plan
-            if impedance_controls is None:
-                return True
-            if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                impedance_controls.verify_omission()
-                return True
-            enabled = impedance_plan is not None
-            ready, result = _read_impedance_for_generation(
-                impedance_controls,
-                lambda: step(
-                    enabled_step if enabled else disabled_step,
-                    impedance_controls.verify_current
-                    if enabled
-                    else impedance_controls.verify_disabled,
-                    *((impedance_plan, layer_count) if enabled else ()),
-                ),
-                self.logger,
-            )
-            if result is _OMIT_IMPEDANCE_REPORTS:
-                impedance_plan = result
-            return ready
-
         run.check()
         # Match Configure: prepare copper before the review digest is checked.
-        if impedance_controls is not None:
-            ready, impedance_plan = self._impedance_plan_for_generation(
-                run.steps, impedance_controls, layer_count
-            )
-            if not ready:
-                return False
+        if not self._review_impedance(run, layer_count):
+            return False
 
         findings = run.check_drc()
         # Named without a progress line, so a pane that fails to open is
@@ -3439,109 +3315,15 @@ class JLCPCBTools(wx.Frame):
         go_on = hook.succeeded or self._continue_after_hook(hook)
         if not go_on:
             return False
-        run.resume(ignore_failed_hook=go_on)
-        if not verify_impedance(
-            "Validating controlled-impedance review after board preparation",
-            "Checking controlled impedance remains disabled after board preparation",
-        ):
+        resume = partial(run.resume, ignore_failed_hook=go_on)
+        if not self._impedance_step(run, resume):
             return False
-
         run.plot(layer_count)
-        if impedance_plan is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-            report_board = self.pcbnew.GetBoard()
-            if controller:
-                report_board = step(
-                    "Preparing controlled-impedance output board",
-                    self.fabrication.get_report_board,
-                )
-                step(
-                    "Validating controlled-impedance output variant",
-                    impedance_controls.verify_output_board,
-                    impedance_plan,
-                    report_board,
-                    layer_count,
-                )
-            with TemporaryDirectory(prefix="jlcpcb-impedance-export-") as scratch:
-                capture_options = getattr(
-                    impedance_controls, "export_capture_options", None
-                )
-
-                def render_impedance_reports() -> Any:
-                    """Pass reuse options inside the existing timed callable contract."""
-                    return export_impedance_reports(
-                        impedance_plan,
-                        report_board,
-                        self.pcbnew,
-                        Path(scratch),
-                        **(
-                            capture_options(impedance_plan, report_board)
-                            if callable(capture_options)
-                            else {}
-                        ),
-                    )
-
-                reports = step(
-                    "Generating controlled-impedance workbook and HTML report",
-                    render_impedance_reports,
-                )
-                if not verify_impedance(
-                    "Validating controlled-impedance review after report rendering",
-                    "Checking controlled impedance remains disabled after report rendering",
-                ):
-                    return False
-                if impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-                    step(
-                        "Validating controlled-impedance captures before archive",
-                        impedance_controls.verify_report_captures,
-                        impedance_plan,
-                        reports,
-                        report_board,
-                    )
-                run.archive(
-                    ()
-                    if impedance_plan is _OMIT_IMPEDANCE_REPORTS
-                    else (
-                        ArchiveEntry(reports.workbook, reports.workbook.name),
-                        ArchiveEntry(reports.html_report, reports.html_report.name),
-                    )
-                )
-        else:
-            if not verify_impedance(
-                "Validating controlled-impedance review before Gerber archive",
-                "Checking controlled impedance remains disabled before Gerber archive",
-            ):
-                return False
-            run.archive()
-
+        if not self._impedance_step(run, run.archive):
+            return False
         run.write_parts()
-
-        if controller:
-            if reports is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-                if not verify_impedance(
-                    "Validating controlled-impedance review before publication",
-                    "Checking controlled impedance remains disabled before publication",
-                ):
-                    return False
-                if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                    # The final choice must also change the already-staged ZIP.
-                    step(
-                        "Rebuilding Gerber archive without impedance reports",
-                        self.fabrication.zip_gerber_excellon,
-                    )
-                else:
-                    step(
-                        "Validating controlled-impedance captures before publication",
-                        impedance_controls.verify_report_captures,
-                        impedance_plan,
-                        reports,
-                        report_board,
-                    )
-            if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
-                step(
-                    "Validating PCB identity after report omission",
-                    impedance_controls.verify_omission,
-                )
-        run.publish()
+        if not self._impedance_step(run, run.publish):
+            return False
         hook = run.run_post_hook()
         if not hook.succeeded:
             wx.MessageBox(
@@ -3571,53 +3353,6 @@ class JLCPCBTools(wx.Frame):
             "Generate anyway" if generate else "Cancel",
         )
         return generate
-
-    def save_board_for_drc(self) -> None:
-        """Save the current board so DRC checks operate on latest board state."""
-        board = self._legacy_board()
-        board_filename = board.GetFileName()
-        if not board_filename:
-            raise RuntimeError("Board must be saved before running DRC checks")
-
-        if hasattr(board, "Save"):
-            try:
-                saved = board.Save(board_filename)
-            except TypeError:
-                saved = board.Save()
-        elif hasattr(self.pcbnew, "SaveBoard"):
-            saved = self.pcbnew.SaveBoard(board_filename, board)
-        else:
-            raise RuntimeError("Unable to save board using current KiCad API")
-
-        # A save that returns nothing is taken as done; only False is a refusal.
-        if saved is False:
-            raise RuntimeError(f"KiCad did not save {board_filename}")
-
-    def drc_review_findings(self) -> list[Finding]:
-        """Run the forced DRC; return its errors, or why it couldn't run, as findings."""
-        if not self.settings.get("gerber", {}).get("force_drc", False):
-            return []
-
-        board_filename = self._legacy_board().GetFileName()
-        if not board_filename:
-            return [drc_failed_finding("the board must be saved first")]
-
-        try:
-            self.save_board_for_drc()
-        except Exception as exc:
-            return [drc_failed_finding(f"saving the board failed: {exc}")]
-
-        try:
-            drc_counter = DRCViolationCounter(
-                pcbnew_module=self.pcbnew,
-                working_dir=self.project_path,
-            )
-            self.flush_generation_ui()
-            count, messages = drc_counter.get_error_violations(board_filename)
-        except Exception as exc:
-            self.logger.exception("Unexpected error while running forced DRC")
-            return [drc_failed_finding(str(exc))]
-        return drc_findings(count, messages)
 
     def copy_part_lcsc(self, *_: object) -> None:
         """Copy the selected assignment value to the clipboard."""
@@ -3754,7 +3489,7 @@ class JLCPCBTools(wx.Frame):
                     f"Legacy assignment retained for {row.reference} "
                     f"[{', '.join(row.component_ids)}]: {row.reason}"
                 )
-        board = self._legacy_board()
+        self.session.check_board()
         # The schematic may have been replaced after the exporter returned. Only
         # still-present, unambiguous values can substitute for a saved PCB.
         saved_ids = frozenset(outcome.saved) if outcome is not None else frozenset()
@@ -3773,7 +3508,7 @@ class JLCPCBTools(wx.Frame):
             )
         )
         coverage = collect_saved_board_coverage(
-            board.GetFileName(),
+            self.backend.info().file_name,
             state[0],
             plan.rows,
             load_board=read_saved_pcb_assignments,
@@ -3795,7 +3530,7 @@ class JLCPCBTools(wx.Frame):
         if eligible:
 
             def sources_unchanged() -> bool:
-                self._legacy_board()
+                self.session.check_board()
                 current_plan, current_state, _current_board = (
                     self._legacy_migration_state()
                 )
@@ -3828,22 +3563,12 @@ class JLCPCBTools(wx.Frame):
         native_finalization = False
         outcome: Optional[ExportOutcome] = None
         try:
-
-            def check_board() -> None:
-                """Never save a stale window's assignments into another project."""
-                identity = getattr(self, "_schematic_board_identity", None)
-                if (
-                    identity is not None
-                    and board_identity(self.pcbnew.GetBoard()) != identity
-                ):
-                    raise BoardChanged(
-                        f"{BOARD_REPLACED_REASON} Reopen JLCPCB Tools before saving "
-                        "its schematic."
-                    )
-
-            project_name = authenticated_project_name(
-                getattr(self, "pcbnew", None), self.project_path
-            )
+            # KiCad names the project it has open. Once that is another, only the
+            # board's name finds this one's schematic, which export() won't write.
+            project_name = None
+            with suppress(BoardChanged):
+                self.session.check_board()
+                project_name = self.backend.project_name()
             discovery = discover_project_schematics(
                 self.project_path,
                 self.board_name,
@@ -3869,7 +3594,8 @@ class JLCPCBTools(wx.Frame):
 
             def export(**approval: object) -> Optional[bool]:
                 nonlocal outcome
-                check_board()
+                # Never save a stale window's assignments into another project.
+                self.session.check_board()
                 locks = approval.get("approved_locks", ())
                 if not isinstance(locks, (list, tuple, set)):
                     locks = ()
@@ -3884,7 +3610,7 @@ class JLCPCBTools(wx.Frame):
                         paths, **approval, **schema_context
                     )
                 else:
-                    outcome = SchematicExport(self).load_schematic(
+                    outcome = SchematicExport(self.session).load_schematic(
                         paths, **approval, **schema_context
                     )
                 return True
@@ -3902,7 +3628,7 @@ class JLCPCBTools(wx.Frame):
                 return decision
             schematic_saved = bool(paths)
             if paths:
-                check_board()
+                self.session.check_board()
             diagnostics = self._finalize_legacy_assignments(
                 outcome, schematic_saved=schematic_saved
             )

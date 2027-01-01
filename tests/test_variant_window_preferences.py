@@ -38,7 +38,7 @@ def _seed_preferences(ui: Any, persisted: bool) -> None:
 @contextmanager
 def _second_window(ui: Any) -> Iterator[Any]:
     """Construct a separately loaded settings snapshot for the same live PCB."""
-    frame = ui.mainwindow.JLCPCBTools(ui.dialog.GetParent(), ui.provider)
+    frame = ui.mainwindow.JLCPCBTools(ui.dialog.GetParent(), ui.open_backend())
     try:
         frame.Show()
         pump(ui.wx)
@@ -113,6 +113,20 @@ def test_simultaneous_windows_preserve_independent_display_edits(
         assert not ui.messages
 
     window_ui.run(save, reopen)
+
+
+def test_impedance_reviews_the_windows_output_variant_and_zones(window_ui: Any) -> None:
+    """Its controls ask the window for both, as they don't know the window's own state."""
+    _seed_preferences(window_ui, True)
+
+    def check(ui: Any) -> None:
+        controls = ui.dialog._impedance
+        assert controls._selected_output_variant() == "A"
+        choose_output(ui, "B")
+        assert controls._selected_output_variant() == "B"
+        assert controls._prepare_copper_zones == ui.dialog.prepare_copper_zones
+
+    window_ui.run(check)
 
 
 @pytest.mark.parametrize("persisted", [False, True], ids=["absent", "saved-defaults"])

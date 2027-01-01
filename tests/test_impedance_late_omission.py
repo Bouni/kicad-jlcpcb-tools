@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import pytest
 
 from .fabrication_test_support import modules
+from .impedance_backend_support import open_controls, render_with
 from .test_impedance_controls import harness
 from .test_impedance_generation_recovery import _choices
 from .test_impedance_output_variant import _approve, _variant_controls
@@ -58,7 +59,6 @@ def _generation(
     original_config = deepcopy(harness.database.record)
     window, steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     controls.parent = window
     exporter = modules.fabrication.Fabrication(window, harness.backend)
@@ -115,7 +115,8 @@ def _generation(
         runtime, "ImpedanceValidationError", harness.model.ValidationError
     )
     # Both isolated modules must use the same actual archive entry type.
-    monkeypatch.setattr(runtime, "ArchiveEntry", modules.fabrication.ArchiveEntry)
+    generation = importlib.import_module(runtime.Generation.__module__)
+    monkeypatch.setattr(generation, "ArchiveEntry", modules.fabrication.ArchiveEntry)
 
     def plot(_layers: Any) -> None:
         Path(exporter.gerberdir, "current.gbr").write_bytes(b"current copper")
@@ -147,7 +148,7 @@ def _generation(
     monkeypatch.setattr(exporter, "zip_gerber_excellon", archive)
 
     def export(
-        _plan: Any, _board: Any, _pcbnew: Any, scratch: Path, **_options: Any
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path, **_options: Any
     ) -> Any:
         result.report_scratch.append(scratch)
         reports = _reports(scratch)
@@ -155,7 +156,7 @@ def _generation(
             result.unavailable = True
         return reports
 
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
+    render_with(monkeypatch, harness.integration, export)
 
     @contextmanager
     def counter(*, expected_count: int) -> Iterator[int]:
@@ -178,7 +179,7 @@ def _generation(
 
     def generate() -> None:
         with closing(harness.backend.board_view(state.session.output_variant)) as view:
-            exporter.get_report_board = lambda: view.board
+            exporter.get_report_view = lambda: view
             runtime.JLCPCBTools.generate_fabrication_data(window)
 
     result.generate = generate
@@ -420,8 +421,8 @@ def test_late_omission_preserves_reports_for_the_next_generation(
     assert harness.database.record == generation.original_config
     generation.failure_stage = "none"
     if reopen:
-        controls = harness.integration.ImpedanceControls(
-            generation.window, harness.toolbar, harness.backend
+        controls = open_controls(
+            harness.integration, generation.window, harness.toolbar, harness.backend
         )
         controls.attach_store(harness.store)
         generation.window._impedance = controls

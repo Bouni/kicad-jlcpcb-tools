@@ -211,11 +211,6 @@ split-on-trailing-comma = false
 "./tests/**" = ["TID251"]
 "./tools/jlcfootprint/make_corner_case_board.py" = ["TID251"]
 "./tools/jlcfootprint/check_live_adapter.py" = ["TID251"]
-# Modules that still import pcbnew themselves. Each migration to kicad_backend
-# removes its module from this list until none is left; a module that does not
-# import pcbnew is never listed, so the ban covers it.
-"./mainwindow.py" = ["TID251"]
-"./schematicexport.py" = ["TID251"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 25

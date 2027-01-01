@@ -6,13 +6,15 @@ board with design variants keeps a ``VariantRecord`` for each footprint a
 variant changes, as KiCad does.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import re
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
+from xml.sax.saxutils import escape
+from zlib import crc32
 
 from . import (
     BOARD_REPLACED,
@@ -35,6 +37,7 @@ from .edits import (
     variant_gone,
     write_refused,
 )
+from .guards import guarded
 from .records import (
     BoardInfo,
     BoardLayer,
@@ -44,6 +47,9 @@ from .records import (
     ComponentEdit,
     ComponentRecord,
     ComponentState,
+    CopperFacts,
+    CopperLand,
+    CopperTrack,
     CourtyardShape,
     EmptyZone,
     FieldRecord,
@@ -225,8 +231,16 @@ def _reference(state: ComponentState, current: str) -> str:
 
 # KiCad's own names for the layers a board can have
 _KICAD_LAYER = re.compile(
-    r"[FB]\.(Cu|Mask|Paste|Silkscreen|Adhesive|Courtyard|Fab)|In[1-9]\d?\.Cu"
-    r"|Edge\.Cuts|Margin|User\.(Drawings|Comments|Eco[12]|[1-9]\d?)"
+    r"[FB]\.(Cu|Mask|Paste|Silkscreen|Adhesive|Courtyard|Fab)"
+    r"|In([1-9]|[12]\d|30)\.Cu|Edge\.Cuts|Margin"
+    r"|User\.(Drawings|Comments|Eco[12]|[1-9]|[1-3]\d|4[0-5])"
+)
+
+# and the names its board files give them, where those differ
+_BOARD_FILE_LAYER = re.compile(
+    r"[FB]\.(Cu|Mask|Paste|SilkS|Adhes|CrtYd|Fab)"
+    r"|In([1-9]|[12]\d|30)\.Cu|Edge\.Cuts|Margin"
+    r"|(Dwgs|Cmts|Eco[12])\.User|User\.([1-9]|[1-3]\d|4[0-5])"
 )
 
 
@@ -256,31 +270,178 @@ def _write_drill(shown: BoardSnapshot, directory: str) -> None:
         _write(shown, directory, name, "Holes")
 
 
+def _extent(
+    shown: BoardSnapshot, copper: CopperFacts
+) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+    """Return a box around a board's edges, parts and copper.
+
+    It reaches 1 mm past the points they are at, since nothing is without a size.
+    """
+    points = [component.position_nm for component in shown.components]
+    points += [land.center_nm for land in copper.lands]
+    for track in copper.tracks:
+        points += (track.start_nm, track.end_nm, track.arc_mid_nm or track.end_nm)
+    if copper.bounds_nm:
+        points += (copper.bounds_nm[:2], copper.bounds_nm[2:])
+    if not points:
+        return None
+    xs, ys = zip(*points)
+    size = 1_000_000
+    return (min(xs) - size, min(ys) - size, max(xs) + size, max(ys) + size)
+
+
+class FakeLayerPlotter:
+    """Plot a board's layers as SVGs that hold a line of text.
+
+    The text names the layer, the theme, the variant and the footprints, and has
+    a number that changes with anything else about them or the copper.
+    ``check`` is called before each plot, as for the SWIG backend's.
+    """
+
+    def __init__(
+        self,
+        backend: "FakeBackend",
+        shown: BoardSnapshot,
+        copper: CopperFacts,
+        theme: str,
+        check: Callable[[], None],
+    ) -> None:
+        self.copper_layers = copper.copper_layers
+        self.edges_nm = copper.bounds_nm
+        self.extent_nm = _extent(shown, copper)
+        self._backend = backend
+        self._shown = shown
+        self._theme = theme
+        self._state = crc32(repr((shown.components, copper)).encode())
+        self._check = check
+        self._closed = False
+
+    def plot(self, layer: str) -> str:
+        """Return a layer's SVG; raise RuntimeError once the plotter is closed."""
+        if self._closed:
+            raise RuntimeError("The layer plotter is closed.")
+        if not _BOARD_FILE_LAYER.fullmatch(layer):
+            raise BackendError(f"KiCad has no layer named {layer}")
+        if self._backend.info().board_token != self._shown.info.board_token:
+            raise BoardChanged(BOARD_REPLACED)
+        self._check()
+        variant = self._shown.current_variant or "Default"
+        names = " ".join(c.reference for c in self._shown.components)
+        text = escape(f"{layer} of {variant} in {self._theme}: {names} {self._state}")
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1mm" height="1mm" '
+            f'viewBox="0 0 1 1"><desc>{text}</desc></svg>'
+        )
+
+    def close(self) -> None:
+        """Close the plotter; closing again does nothing."""
+        self._closed = True
+
+
+def _filled(zones: Sequence[EmptyZone]) -> bool:
+    """Say whether every zone is filled, with none marked to be again."""
+    return all(zone.is_filled and not zone.needs_refill for zone in zones)
+
+
+def _shown_facts(
+    copper: CopperFacts,
+    zones: Sequence[EmptyZone],
+    context_layers: Mapping[str, frozenset[str]],
+    unplotted_layers: frozenset[str],
+    wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+) -> CopperFacts:
+    """Leave out the context and the outlines the caller does not want.
+
+    How far each zone is filled is part of the context.
+    """
+
+    def shown(track: CopperTrack) -> CopperTrack:
+        """Ask about an arc before its outline is there to see, as KiCad's reader does."""
+        bare = replace(track, outline=())
+        wanted = track.arc_mid_nm and wants_outline(bare, copper.lands)
+        return track if wanted else bare
+
+    return replace(
+        copper,
+        tracks=tuple(shown(track) for track in copper.tracks),
+        context_records=tuple(
+            record
+            for record in copper.context_records
+            if not (layers := context_layers.get(record))
+            or not layers <= unplotted_layers
+        )
+        + tuple(repr((zone.uuid, _filled([zone]))) for zone in zones),
+    )
+
+
 class FakeBoardView:
     """A design variant's view: the board as it was, with that variant current."""
 
     def __init__(self, backend: "FakeBackend", variant: str) -> None:
         self.closed = False
+        self.variant = variant
         self._backend = backend
         self._shown = replace(backend.snapshot(), current_variant=variant)
         self._layers = backend.layers()
         self._zones = backend.zones
+        self._copper = backend.copper
+        self._context_layers = dict(backend.context_layers)
         self._text_variables = dict(backend.text_variables)
-
-    @property
-    def board(self) -> BoardSnapshot:
-        """Return the board as it was; raise RuntimeError once the view is closed."""
-        self._check_open()
-        return self._shown
 
     def close(self) -> None:
         """Close the view; closing again does nothing."""
         self.closed = True
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Return the layers the board had."""
-        self._check_open()
-        return self._layers
+        with guarded(guard):
+            self._check_open()
+            return self._layers
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Return the copper the board had, with the net classes it has now."""
+        with guarded(guard):
+            self._check_source()
+            self._check_open()
+            copper = replace(self._copper, net_classes=self._backend.copper.net_classes)
+            return _shown_facts(
+                copper,
+                self._zones,
+                self._context_layers,
+                unplotted_layers,
+                wants_outline,
+            )
+
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Say whether every zone was filled, with none marked to be again."""
+        with guarded(guard):
+            self._check_source()
+            self._check_open()
+            return _filled(self._zones)
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> FakeLayerPlotter:
+        """Plot the variant's layers, until the view is closed."""
+        with guarded(guard):
+            self._check_source()
+            self._check_open()
+            return FakeLayerPlotter(
+                self._backend, self._shown, self._copper, theme, self._check_open
+            )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Write a file for each layer, as plotted from the variant."""
@@ -311,10 +472,13 @@ class FakeBoardView:
         current = replace(
             self._backend.snapshot(), current_variant=self._shown.current_variant
         )
-        return (current, self._backend.layers(), self._backend.zones) != (
+        # KiCad keeps net classes in the project, so editing one leaves the board.
+        copper = replace(self._backend.copper, net_classes=self._copper.net_classes)
+        return (current, self._backend.layers(), self._backend.zones, copper) != (
             self._shown,
             self._layers,
             self._zones,
+            self._copper,
         )
 
     def text_variables_changed(self) -> bool:
@@ -345,9 +509,18 @@ class FakeBackend:
     ``text_variables`` are the project's, and ``aux_origin_nm`` is the
     board's drill and place file origin. ``board_layers`` are its layers.
 
-    ``zones`` holds the zones without copper. A refill gives each of them
-    copper but those ``unfillable`` names by UUID. ``gerber_jobs`` keeps each
-    job plotted from the board or a view of it. The files hold a line of text.
+    ``zones`` holds the copper zones, one with copper as an EmptyZone without
+    empty layers. A refill gives each of them copper but those ``unfillable``
+    names by UUID. ``gerber_jobs`` keeps each job plotted from the board or a
+    view of it. The files hold a line of text.
+
+    ``copper`` holds the board's copper, each arc with its outline, and every
+    context record. ``context_layers`` names the layers a record's thing lies
+    on; one it does not name is never left out.
+
+    ``selected`` holds the keys of the footprints selected in the editor,
+    ``project`` the name of its project, ``saves`` how often the board was
+    saved, and ``drc_report`` what the design rule check writes.
     """
 
     def __init__(
@@ -376,9 +549,23 @@ class FakeBackend:
         self.aux_origin_nm = (0, 0)
         self.board_layers = board_layers()
         self.order_number_placeholders = 0
+        self.selected: tuple[str, ...] = ()
+        self.project: Optional[str] = None  # noqa: UP045
+        self.saves = 0
+        self.drc_report = "** Found 0 DRC violations **\n"
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
         self.gerber_jobs: list[GerberJob] = []
+        self.copper = CopperFacts(("F.Cu", "B.Cu"))
+        self.context_layers: dict[str, frozenset[str]] = {}
+
+    def _major(self) -> int:
+        """Return the major version of the KiCad this stands for."""
+        return int(self.capabilities.kicad_version.partition(".")[0])
+
+    def build_version(self) -> str:
+        """Return a release of the KiCad this stands for."""
+        return f"{self.capabilities.kicad_version}.1"
 
     def settings_dir(self) -> str:
         """Return the settings folder the test gave, or ""."""
@@ -389,14 +576,12 @@ class FakeBackend:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> BoardInfo:
         """Describe the board; raise BoardChanged once it is closed."""
-        if guard is not None:
-            guard()
-        if self.board is None:
-            raise BoardChanged("The PCB editor no longer has an open board")
-        info = replace(self.board, has_variants=True) if self.variants else self.board
-        if guard is not None:
-            guard()
-        return info
+        with guarded(guard):
+            if self.board is None:
+                raise BoardChanged("The PCB editor no longer has an open board")
+            if self.variants:
+                return replace(self.board, has_variants=True)
+            return self.board
 
     def _in_variants(self, component: ComponentRecord) -> ComponentRecord:
         """Give a footprint its state in each design variant, from its records."""
@@ -435,22 +620,70 @@ class FakeBackend:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> FakeBoardView:
         """Show the board as one of its design variants has it."""
-        major = int(self.capabilities.kicad_version.partition(".")[0])
+        major = self._major()
         if major < 10:
             raise Unsupported(f"KiCad {major} has no design variants")
-        if guard is not None:
-            guard()
-        view = FakeBoardView(self, variant)
-        if guard is not None:
-            guard()
-        if variant not in {definition.name for definition in view.board.variants}:
-            raise BackendError(f"The board has no design variant {variant!r}")
-        return view
+        with guarded(guard):
+            view = FakeBoardView(self, variant)
+            if variant and variant not in {known.name for known in self.variants}:
+                raise BackendError(f"The board has no design variant {variant!r}")
+            return view
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Return the layers the test gave the board."""
-        self.info()
-        return self.board_layers
+        with guarded(guard):
+            self.info()
+            return self.board_layers
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Return the copper the test gave the board."""
+        major = self._major()
+        if major < 9:
+            raise Unsupported(
+                f"KiCad {major} does not say what copper a pad or via has on each layer"
+            )
+        with guarded(guard):
+            self.info()
+            return _shown_facts(
+                self.copper,
+                self.zones,
+                self.context_layers,
+                unplotted_layers,
+                wants_outline,
+            )
+
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Say whether every zone is filled, with none marked to be again."""
+        with guarded(guard):
+            self.info()
+            return _filled(self.zones)
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> FakeLayerPlotter:
+        """Plot the board's layers as they are now."""
+        if not self.capabilities.layer_plots:
+            raise Unsupported(
+                "Images of the board need KiCad 10 or newer. "
+                f"This is KiCad {self.capabilities.kicad_version}."
+            )
+        with guarded(guard):
+            return FakeLayerPlotter(
+                self, self.snapshot(), self.copper, theme, lambda: None
+            )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Write a file for each layer, as plotted from the open board."""
@@ -463,25 +696,49 @@ class FakeBackend:
         _write_drill(self.snapshot(), directory)
 
     def refill_zones(self) -> None:
-        """Give every zone copper but the unfillable ones, which it marks filled."""
+        """Fill every zone, though the unfillable ones get no copper."""
         with self.lock.watch():
             self.lock.check()
             self.lock.admit(self.info().board_token)
         self.zones = tuple(
-            replace(zone, is_filled=True, needs_refill=False)
+            replace(
+                zone,
+                empty_layers=zone.empty_layers if zone.uuid in self.unfillable else (),
+                is_filled=True,
+                needs_refill=False,
+            )
             for zone in self.zones
-            if zone.uuid in self.unfillable
         )
 
     def empty_zones(self) -> tuple[EmptyZone, ...]:
-        """Return the zones without copper."""
+        """Return the zones without copper on a layer."""
         self.info()
-        return self.zones
+        return tuple(zone for zone in self.zones if zone.empty_layers)
+
+    def project_name(self) -> Optional[str]:  # noqa: UP045
+        """Return the project the test named, while a board is open."""
+        return None if self.board is None else self.project
+
+    def save(self) -> None:
+        """Count a save; no file is written."""
+        self.info()
+        self.saves += 1
+
+    def run_drc(self, report_path: str) -> None:
+        """Write the report the test gave."""
+        self.info()
+        Path(report_path).write_text(self.drc_report, encoding="utf-8")
 
     def count_order_number_placeholders(self) -> int:
         """Return the number of silkscreen placeholders the test supplied."""
         self.info()
         return self.order_number_placeholders
+
+    def select(self, keys: Collection[str]) -> None:
+        """Select the footprints on the board among these."""
+        self.info()
+        components = keyed_components(self.components)
+        self.selected = tuple(c.key for c in components if c.key in keys)
 
     def _prepare(self, edits: Sequence[ComponentEdit]) -> list[_Planned]:
         """Check a batch against the board, and work out what each edit leads to."""

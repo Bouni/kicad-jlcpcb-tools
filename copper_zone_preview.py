@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from xml.etree import ElementTree as ET
 
 from .copper_zones import EmptyCopperZone
@@ -23,9 +23,12 @@ from .impedance.render import (
     _valid_bounds,
     _validate_png,
     _wx_rasterize,
-    board_outline_bounds,
+    open_renderer,
 )
 from .impedance.service import CapturedImage
+
+if TYPE_CHECKING:
+    from .kicad_backend import BoardOutput
 
 PREVIEW_WIDTH = 1000
 PREVIEW_HEIGHT = 600
@@ -166,24 +169,6 @@ def zone_preview_svg(
     )
 
 
-def _board_bounds(board: Any) -> Optional[Bounds]:
-    """Prefer board edges, falling back to actual item extents rather than paper."""
-    bounds = board_outline_bounds(board)
-    if bounds is not None:
-        return bounds
-    getter = getattr(board, "ComputeBoundingBox", None)
-    if not callable(getter):
-        return None
-    box = getter()
-    bounds = (
-        int(box.GetX()),
-        int(box.GetY()),
-        int(box.GetX() + box.GetWidth()),
-        int(box.GetY() + box.GetHeight()),
-    )
-    return bounds if _valid_bounds(bounds) else None
-
-
 class ZonePreviewRenderer:
     """Share safely detached layer plots while the diagnostic dialog is open.
 
@@ -193,20 +178,18 @@ class ZonePreviewRenderer:
 
     def __init__(
         self,
-        board: Any,
-        pcbnew_module: Any,
+        output: BoardOutput,
+        settings_dir: str,
         *,
         rasterizer: Optional[Rasterizer] = None,
     ) -> None:
-        self._renderer = SectionRenderer(
-            board, pcbnew_module, allow_unfilled_zones=True
-        )
-        self._bounds = _board_bounds(board)
+        self._output = output
+        self._settings_dir = settings_dir
+        self._renderer: Optional[SectionRenderer] = None
         self._rasterizer = rasterizer or _wx_rasterize
 
     def __enter__(self) -> ZonePreviewRenderer:
         """Scope all detached allocations to one diagnostic dialog."""
-        self._renderer.__enter__()
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -215,15 +198,20 @@ class ZonePreviewRenderer:
 
     def close(self) -> None:
         """Release cached context once without touching the editor's board."""
-        self._renderer.close()
+        if self._renderer is not None:
+            self._renderer.close()
 
     def render(self, region: EmptyCopperZone, *, zoom: bool = False) -> CapturedImage:
         """Own immutable PNG bytes after all temporary image files are removed."""
         _geometry_bounds(region)
+        if self._renderer is None:  # Also after it failed for another zone.
+            self._renderer = open_renderer(
+                self._output, self._settings_dir, allow_unfilled_zones=True
+            )
         source = zone_preview_svg(
             self._renderer.context_svg(region.layer),
             region,
-            board_bounds=self._bounds,
+            board_bounds=self._renderer.board_bounds,
             zoom=zoom,
             background_color=self._renderer.background_color,
         )

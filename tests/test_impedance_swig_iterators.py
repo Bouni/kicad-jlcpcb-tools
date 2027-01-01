@@ -3,16 +3,15 @@
 from types import SimpleNamespace
 from typing import Any
 
-from impedance.board_copy import copy_for_render
-from impedance.pcbnew_adapter import snapshot_board
-from impedance.source_evidence import acquire_source_evidence
+from kicad_backend.swig import SwigBackend
 from kicad_backend.swig.board_items import (
     collection_items,
     container_items,
     has_collection,
 )
 from kicad_backend.swig.text_context import resolve_text_context
-from tests.test_impedance_board_copy import Board, module
+from tests.impedance_snapshot_support import snapshot_board
+from tests.swig_copy_doubles import Board, Item, kicad
 from tests.test_impedance_text_context import Footprint, NativeText
 
 
@@ -48,6 +47,10 @@ class _Swig45Footprint(Footprint):
 
     serialized = '(footprint "Package_R:R_0402" (layer "F.Cu") (at 0 0))'
 
+    def Zones(self) -> tuple[()]:
+        """Hold no zones of its own."""
+        return ()
+
     def GraphicalItems(self) -> _Swig45Container:
         """Return a raw DRAWINGS container that fails iteration but supports indexing."""
         return _Swig45Container([_CastWrapper(item) for item in self.graphics])
@@ -55,10 +58,6 @@ class _Swig45Footprint(Footprint):
 
 class _Swig45Board(Board):
     """Board exposing SWIG 4.5 Tracks()/Drawings() whose GetTracks()/GetDrawings() fail."""
-
-    def GetEnabledLayers(self) -> Any:
-        """Expose enabled layers for both Seq() and CuStack() callers."""
-        return SimpleNamespace(Seq=lambda: self.layers, CuStack=lambda: self.layers)
 
     def Tracks(self) -> _Swig45Container:
         """Return a raw TRACKS container that fails iteration but supports indexing."""
@@ -98,34 +97,37 @@ def test_collection_items_uses_indexed_cast_fallback_on_swig45() -> None:
     assert container_items(footprint.GraphicalItems()) == (graphic,)
 
 
-def test_impedance_board_copy_and_text_context_handle_swig45_containers() -> None:
-    """copy_for_render and resolve_text_context work with SWIG 4.5 footprints too."""
+def test_a_plotted_copy_and_text_context_handle_swig45_containers() -> None:
+    """Copying a board and resolving its text work with SWIG 4.5 footprints too."""
     source = _Swig45Board()
     source.items["GetFootprints"] = [
         _Swig45Footprint((NativeText("f", "R1"),), (NativeText("g", "${VERSION}"),))
     ]
-    source.items["GetTracks"] = [
-        SimpleNamespace(serialized='(segment (start 0 0) (end 1 0) (net "SIG"))')
-    ]
+    source.items["GetTracks"] = [Item('(segment (start 0 0) (end 1 0) (net "SIG"))')]
     source.items["GetDrawings"] = [
-        SimpleNamespace(serialized='(gr_line (start 0 0) (end 1 0) (layer "F.SilkS"))')
+        Item('(gr_line (start 0 0) (end 1 0) (layer "F.SilkS"))')
     ]
-    pcbnew_module = module(source)
+    pcbnew_module = kicad(source)
 
     resolved = resolve_text_context(source, pcbnew_module)
     assert {entry.item_id: entry.shown_text for entry in resolved} == {
         "f": "R1",
         "g": "revision B",
     }
-    with copy_for_render(source, pcbnew_module) as detached:
-        assert len(collection_items(detached, "GetTracks")) == 1
-        assert len(collection_items(detached, "GetDrawings")) == 1
-        detached_fp = collection_items(detached, "GetFootprints")[0]
-        assert len(container_items(detached_fp.GraphicalItems())) == 1
+    plotter = SwigBackend(pcbnew_module).layer_plotter("dark")
+    assert plotter.plot("F.Cu") == "<svg>0 in dark colors</svg>"
+    copied = pcbnew_module.plots[0].board
+    assert copied is not source
+    assert {name: len(items) for name, items in copied.items.items()} == {
+        "GetFootprints": 1,
+        "GetTracks": 1,
+        "GetDrawings": 1,
+        "Zones": 0,
+    }
 
 
-def test_snapshot_board_and_source_evidence_handle_swig45_containers() -> None:
-    """snapshot_board and collect_source_evidence avoid SWIG 4.5 GetTracks/GetDrawings."""
+def test_a_snapshot_handles_swig45_containers() -> None:
+    """Reading the copper and its context avoids SWIG 4.5 GetTracks/GetDrawings."""
 
     class _FakeTrack:
         def __init__(self) -> None:
@@ -182,6 +184,3 @@ def test_snapshot_board_and_source_evidence_handle_swig45_containers() -> None:
     snapshot = snapshot_board(board, pcbnew_module)
     assert len(snapshot.traces) == 1
     assert snapshot.traces[0].net == "SIG"
-
-    evidence = acquire_source_evidence(board, pcbnew_module)
-    assert evidence.payload

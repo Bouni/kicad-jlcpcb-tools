@@ -12,8 +12,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kicad_backend.swig.read import board_identity
+
 from . import swig_doubles
-from .wx_harness import ROOT, attach_session, load_siblings, mainwindow_stubs, wx_stubs
+from .wx_harness import (
+    ROOT,
+    attach_session,
+    load_siblings,
+    mainwindow_stubs,
+    swig_backend,
+    wx_stubs,
+)
 
 
 @pytest.fixture
@@ -154,10 +163,10 @@ def make_window(mainwindow: types.ModuleType, tmp_path: Path) -> Callable[..., A
             filename.write_text("(kicad_pcb)\n", encoding="utf-8")
             board.filename = str(filename)
         window.pcbnew = swig_doubles.editor(board)
-        window.session.backend = mainwindow.SwigBackend(
-            window.pcbnew, lock=window.session.lock
+        window.session.backend = swig_backend(
+            mainwindow, window.pcbnew, lock=window.session.lock
         )
-        window.session.lock.board_token = mainwindow.board_identity(board)
+        window.session.lock.board_token = board_identity(board)
         window._refreshing_board = False
         window.logger = MagicMock()
         library = window.library = object.__new__(mainwindow.Library)

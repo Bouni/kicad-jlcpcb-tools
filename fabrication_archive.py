@@ -118,6 +118,18 @@ def build_archive(
     return destination
 
 
+def remove_directory(directory: tempfile.TemporaryDirectory) -> None:
+    """Report leftover scratch files without masking failure or published success."""
+    try:
+        directory.cleanup()
+    except (OSError, RecursionError) as error:
+        # Python 3.9 recurses without end on a directory that can't be removed
+        # itself, which would fill the log with its traceback.
+        logging.getLogger(__name__).warning(
+            "Could not remove temporary directory %s: %s", directory.name, error
+        )
+
+
 def publish_artifact_set(pairs: Sequence[tuple[Path, Path]]) -> None:
     """Publish a set immediately, restoring previous files if replacement fails."""
     with artifact_publication(pairs):

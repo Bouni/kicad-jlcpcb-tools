@@ -9,6 +9,7 @@ import pytest
 
 from . import part_preferences_test_support as support
 from .part_preferences_test_support import Board, Footprint
+from .wx_harness import swig_backend
 
 mainwindow = support.mainwindow
 make_window = support.make_window
@@ -174,8 +175,8 @@ def test_assignment_runs_in_native_action_before_publishing_model_and_preference
         window.library.save_part_preferences.assert_not_called()
         calls.append("end")
 
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=commit, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=commit, lock=window.session.lock
     )
     window.assign_parts(
         SimpleNamespace(references=["R1"], lcsc="C200", type="Basic", stock=27)

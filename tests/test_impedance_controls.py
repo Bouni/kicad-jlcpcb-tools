@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from impedance.render import section_viewport
-from tests.impedance_backend_support import WindowBackend
+from tests.impedance_backend_support import WindowBackend, open_controls
 from tests.test_impedance_report_pipeline import _png
 
 PNG = _png(800, 420)
@@ -326,10 +326,15 @@ def harness(
         """Write a scratch artifact or fail after opening its destination."""
 
         def __init__(
-            self, board: Any, pcbnew: Any, *, appearance: object = None
+            self,
+            output: Any,
+            _settings_dir: str,
+            *,
+            appearance: object = None,
+            guard: Any = None,
         ) -> None:
-            self.board = board
-            self.pcbnew = pcbnew
+            self.output = output
+            self.open_board = state.board
             self.appearance = appearance
             self.closed = False
             self.close_calls = 0
@@ -401,7 +406,14 @@ def harness(
     monkeypatch.setitem(sys.modules, "wx.dataview", dataview)
     for module_name, symbols in (
         ("dialog", {"ImpedanceDialog": ConfigurationDialog}),
-        ("render", {"SectionRenderer": Renderer, "section_viewport": section_viewport}),
+        (
+            "render",
+            {
+                "SectionRenderer": Renderer,
+                "open_renderer": Renderer,
+                "section_viewport": section_viewport,
+            },
+        ),
     ):
         module = ModuleType(f"{package_name}.{module_name}")
         module.__dict__.update(symbols)
@@ -434,7 +446,9 @@ def harness(
         return state.preparation_result
 
     state.parent = SimpleNamespace(
-        pcbnew=state.pcbnew, prepare_copper_zones=prepare_copper_zones
+        pcbnew=state.pcbnew,
+        prepare_copper_zones=prepare_copper_zones,
+        session=SimpleNamespace(check_board=lambda _guard=None: None),
     )
     state.toolbar_controls = []
     state.toolbar = SimpleNamespace(AddControl=state.toolbar_controls.append)
@@ -492,8 +506,8 @@ def _controls(
     record: Optional[dict[str, Any]] = None,
 ) -> Any:
     """Attach an in-memory database and a counted immutable-board provider."""
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     harness.database = MemoryDatabase(record)
     harness.store = Store(Path(harness.board_path).parent / "jlcpcb" / "project.db")
@@ -521,10 +535,20 @@ def _controls(
     return controls
 
 
+def test_a_window_without_a_board_says_so(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad has no board once its editor closes, which the message names."""
+    controls = _controls(harness, monkeypatch)
+    harness.board = None
+    with pytest.raises(harness.model.ValidationError, match="no longer has an open"):
+        controls.check_board()
+
+
 def test_toolbar_disabled_until_store_attaches(harness: SimpleNamespace) -> None:
     """Construction cannot expose writes before a database board is identified."""
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     assert harness.toolbar_controls == [
         controls.checkbox,
@@ -583,8 +607,8 @@ def test_attach_rejects_unsaved_board_before_any_feature_database_writes(
         connection.close()
         before = dbfile.read_bytes()
 
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(dbfile))
 
@@ -604,8 +628,8 @@ def test_feature_database_failure_does_not_escape_parts_initialization(
     harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure_stage: str
 ) -> None:
     """Unavailable feature storage is local to impedance and blocks unsafe export."""
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     database = MemoryDatabase()
 
@@ -648,16 +672,16 @@ def test_real_feature_database_keeps_two_boards_independent_of_parts_store(
     path_a.write_text("(kicad_pcb)", encoding="utf-8")
     path_b = tmp_path / "second.kicad_pcb"
     path_b.write_text("(kicad_pcb)", encoding="utf-8")
-    controls_a = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls_a = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls_a.attach_store(store)
     config_a = _configuration(harness)
     controls_a._save(config_a)
 
     harness.board_path = str(path_b)
-    controls_b = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls_b = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls_b.attach_store(store)
     assert controls_b.config == harness.model.Config()
@@ -669,8 +693,8 @@ def test_real_feature_database_keeps_two_boards_independent_of_parts_store(
     assert controls_b.repository.board_id != controls_a.repository.board_id
 
     harness.board_path = str(path_a)
-    reopened_a = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    reopened_a = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     reopened_a.attach_store(store)
     assert reopened_a.config == config_a
@@ -692,8 +716,8 @@ def test_unused_impedance_controls_do_not_create_or_change_storage(
             connection.execute("INSERT INTO part_info VALUES ('R1')")
         connection.close()
     before = path.read_bytes() if path.exists() else None
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(path))
     assert controls.checkbox.enabled and controls.configure_button.enabled
@@ -711,11 +735,11 @@ def test_unregistered_board_detects_concurrent_first_save(
 ) -> None:
     """Disabled export must notice another window creating the first settings row."""
     store = Store(tmp_path / "jlcpcb" / "project.db")
-    first = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    first = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
-    second = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    second = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     first.attach_store(store)
     second.attach_store(store)
@@ -731,8 +755,8 @@ def test_reopening_impedance_settings_never_writes_the_database(
 ) -> None:
     """Saved review and enabled intent reload without registering another board."""
     store = Store(tmp_path / "jlcpcb" / "project.db")
-    first = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    first = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     first.attach_store(store)
     config = replace(
@@ -742,8 +766,8 @@ def test_reopening_impedance_settings_never_writes_the_database(
     )
     first._save(config)
     before = Path(store.dbfile).read_bytes()
-    reopened = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    reopened = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     reopened.attach_store(store)
     assert reopened.config == config
@@ -751,8 +775,8 @@ def test_reopening_impedance_settings_never_writes_the_database(
     second_path = tmp_path / "second.kicad_pcb"
     second_path.write_text("(kicad_pcb)", encoding="utf-8")
     harness.board_path = str(second_path)
-    second = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    second = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     second.attach_store(store)
     assert second.config == harness.model.Config()
@@ -764,8 +788,8 @@ def test_cancel_first_configuration_and_catalog_read_create_no_storage(
 ) -> None:
     """Opening an empty dialog and reading its cache do not persist settings."""
     path = tmp_path / "jlcpcb" / "project.db"
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(path))
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -786,11 +810,11 @@ def test_two_unregistered_windows_cannot_overwrite_first_save(
 ) -> None:
     """Lazy board registration retains optimistic concurrency on the first save."""
     store = Store(tmp_path / "jlcpcb" / "project.db")
-    first = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    first = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
-    second = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    second = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     first.attach_store(store)
     second.attach_store(store)
@@ -807,8 +831,8 @@ def test_first_catalog_save_reopens_without_saving_board_configuration(
     """A successful cache callback persists project data independently of intent."""
     path = tmp_path / "jlcpcb" / "project.db"
     store = Store(path)
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(store)
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -835,8 +859,8 @@ def test_first_catalog_save_reopens_without_saving_board_configuration(
     board_path = tmp_path / "second.kicad_pcb"
     board_path.write_text("(kicad_pcb)", encoding="utf-8")
     harness.board_path = str(board_path)
-    reopened = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    reopened = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     reopened.attach_store(store)
     monkeypatch.setattr(reopened, "_snapshot", lambda: _snapshot(harness))
@@ -858,8 +882,8 @@ def test_cancel_first_configuration_and_width_cache_read_create_no_storage(
 ) -> None:
     """Reading cached widths from an unregistered PCB must not create project.db."""
     path = tmp_path / "jlcpcb" / "project.db"
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(path))
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -881,8 +905,8 @@ def test_first_width_cache_save_reopens_without_saving_board_configuration(
     """A settled solve persists independently of Save and close."""
     path = tmp_path / "jlcpcb" / "project.db"
     store = Store(path)
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(store)
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -910,8 +934,8 @@ def test_first_width_cache_save_reopens_without_saving_board_configuration(
     assert not harness.errors
     assert controls.config == harness.model.Config() and controls.revision == 0
     assert controls.database.load_config(controls.repository.board_id) is None
-    reopened = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    reopened = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     reopened.attach_store(store)
     monkeypatch.setattr(reopened, "_snapshot", lambda: _snapshot(harness))
@@ -935,8 +959,8 @@ def test_late_calculator_cache_callback_preserves_board_identity_and_intent(
 ) -> None:
     """A GUI-dispatched completion after Cancel may cache metadata for its own PCB."""
     path = tmp_path / "jlcpcb" / "project.db"
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(path))
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -973,8 +997,8 @@ def test_gui_queued_width_cache_callback_after_cancel_preserves_database(
 ) -> None:
     """Closed owners cannot write even when their original board is still current."""
     path = tmp_path / "jlcpcb" / "project.db"
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(path))
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -1012,8 +1036,8 @@ def test_width_result_queued_while_open_cannot_write_during_cancel_event(
 ) -> None:
     """A queued settled job must check its owner at the eventual GUI write."""
     path = tmp_path / "jlcpcb" / "project.db"
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(path))
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))
@@ -2076,8 +2100,8 @@ def test_real_database_reset_replaces_malformed_json_without_archive(
             "INSERT INTO board_feature_config (board_id, feature, version, revision, enabled, payload_json) VALUES (?, 'impedance', 1, 3, 1, ?)",
             (board_id, original),
         )
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     controls.attach_store(Store(tmp_path / "jlcpcb" / "project.db"))
     monkeypatch.setattr(controls, "_snapshot", lambda: _snapshot(harness))

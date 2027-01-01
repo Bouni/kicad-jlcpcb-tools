@@ -111,6 +111,24 @@ def test_a_guard_refuses_info_before_a_missing_board_is_noticed(
         made.backend.info(refuse)
 
 
+def test_a_guards_no_to_info_wins_over_what_a_closed_board_answers(
+    board: MakeBoard,
+) -> None:
+    """The board can close after the guard allowed the read."""
+    made = board([Part("R1")])
+    asked = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked > 1:
+            raise _NoLongerMine
+        made.close()
+
+    with pytest.raises(_NoLongerMine):
+        made.backend.info(guard)
+
+
 def test_default_fields_and_flags_read_back(board: MakeBoard) -> None:
     """Fields keep KiCad's order and visibility; the three flags are independent.
 
@@ -318,16 +336,19 @@ def test_a_closed_board_raises_board_changed(
 def test_the_kicad_answers_without_an_open_board(board: MakeBoard) -> None:
     """What the KiCad can do, and its settings folder, don't depend on a board.
 
-    The folder is KiCad's own, or "" when it gives none.
+    The folder is KiCad's own, or "" when it gives none. Only the project goes
+    with the board.
     """
     made = board([Part("R1")])
     capabilities, folder = made.backend.capabilities, made.backend.settings_dir()
 
     assert capabilities.kicad_version.split(".")[0].isdigit()
+    assert made.backend.build_version().startswith(capabilities.kicad_version)
     assert capabilities.layer_plots == made.layer_plots
     assert folder == "" or Path(folder).is_absolute()
 
     made.close()
+    assert made.backend.project_name() is None
     assert made.backend.capabilities == capabilities
     assert made.backend.settings_dir() == folder
 

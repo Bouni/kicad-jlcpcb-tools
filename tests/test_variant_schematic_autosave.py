@@ -181,7 +181,7 @@ def test_schematic_autosave_refuses_unreliable_board_before_writing(
         elif change == "replacement":
             from .variant_native_support import Board
 
-            owner, attribute, replacement = ui.dialog.pcbnew, "board", Board()
+            owner, attribute, replacement = ui.editor, "board", Board()
         else:
             owner, attribute, replacement = controller.session, "read", None
         arguments = (

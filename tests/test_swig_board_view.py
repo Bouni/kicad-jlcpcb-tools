@@ -12,8 +12,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from kicad_backend import BackendError, BoardChanged, Unsupported
-from kicad_backend.swig import SwigBackend, board_view
+from kicad_backend.swig import SwigBackend, board_view, detached
 
+from .swig_copy_doubles import Net
 from .swig_doubles import editor
 
 _F_CU, _F_MASK, _B_CU, _B_MASK, _F_PASTE, _B_PASTE = 0, 1, 2, 3, 13, 15
@@ -114,6 +115,33 @@ class _Text(_Item):
     HasSolderMask = None
 
 
+class _Dimension(_Item):
+    """A dimension in inches, drawn with its text; a parsed copy is in millimetres."""
+
+    kind = "PCB_DIM_ALIGNED"
+    units, text, lines, updates = 0, "2.0000 in", "lines for its text", 0
+
+    def parsed(self, board: Any) -> Any:
+        copied = super().parsed(board)
+        copied.units, copied.lines = 1, "lines for its variable"
+        return copied
+
+    def GetUnits(self) -> int:
+        return self.units
+
+    def GetShownText(self, _allow_extra: bool) -> str:
+        return self.text
+
+    def SetUnits(self, value: int) -> None:
+        self.units = value
+
+    def Update(self) -> None:
+        self.lines, self.updates = _Dimension.lines, self.updates + 1
+
+    def TransformShapeToPolygon(self, outlines: Any, *_args: Any) -> None:
+        outlines.Format = lambda _as_code: self.lines
+
+
 class _Pad(_Item):
     """A pad on some layers; ``back`` is its size there if not the same as in front.
 
@@ -183,17 +211,48 @@ class _Pad(_Item):
         self.share = share
 
 
-class _Part:
-    """A footprint with its pads and graphics."""
+class _Zone:
+    """A filled zone, which a parsed copy does not say is to be filled again."""
 
-    def __init__(self, uuid: str, x: int, *items: _Item) -> None:
+    def __init__(self, marked: bool = False, copper: bool = True) -> None:
+        self.marked, self.copper = marked, copper
+
+    def parsed(self, _board: Any) -> "_Zone":
+        return _Zone(copper=self.copper)
+
+    def IsOnCopperLayer(self) -> bool:
+        return True
+
+    def GetIsRuleArea(self) -> bool:
+        return not self.copper
+
+    def IsFilled(self) -> bool:
+        return True
+
+    def NeedRefill(self) -> bool:
+        return self.marked
+
+    def SetNeedRefill(self, value: bool) -> None:
+        self.marked = value
+
+
+class _Part:
+    """A footprint with its pads, graphics and zones."""
+
+    def __init__(
+        self, uuid: str, x: int, *items: _Item, zones: tuple[_Zone, ...] = ()
+    ) -> None:
         self.m_Uuid = SimpleNamespace(AsString=lambda: uuid)
-        self.x, self.items = x, items
+        self.x, self.items, self.zones = x, items, zones
 
     def parsed(self, board: Any) -> "_Part":
         copied = shallow_copy(self)
         copied.items = tuple(item.parsed(board) for item in self.items)
+        copied.zones = tuple(zone.parsed(board) for zone in self.zones)
         return copied
+
+    def Zones(self) -> tuple[_Zone, ...]:
+        return self.zones
 
     def GetPosition(self) -> SimpleNamespace:
         return SimpleNamespace(x=self.x, y=0)
@@ -225,6 +284,8 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             self.tracks: list[Any] = []
             self.drawings: list[Any] = []
             self.footprints: list[Any] = []
+            self.zones: list[Any] = []
+            self.nets = {name: Net(name) for name in ("", "MAINS_L")}
 
         @staticmethod
         def __swig_destroy__(pointer: int) -> None:
@@ -266,6 +327,12 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def GetDesignSettings(self) -> Any:
             return self.settings
 
+        def GetNetsByName(self) -> dict[str, Net]:
+            return self.nets
+
+        def FindNet(self, name: str) -> Optional[Net]:
+            return self.nets.get(name)
+
         def Tracks(self) -> list[Any]:
             return self.tracks
 
@@ -275,8 +342,17 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         def Footprints(self) -> list[Any]:
             return self.footprints
 
+        def GetFootprints(self) -> list[Any]:
+            return self.footprints
+
+        def Zones(self) -> list[Any]:
+            return self.zones
+
     source = Board()
     source.this = 0
+    # KiCad saves only the nets that something is on.
+    for name in ("MAINS_L", "UNUSED"):
+        source.nets[name] = Net(name, "HV")
     Path(source.filename).write_bytes(b"original PCB bytes")
     monkeypatch.setattr(
         board_view,
@@ -290,7 +366,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             clone.properties = json.loads(document)
             clone.project = None
             clone.filename = ""
-            for name in ("tracks", "drawings", "footprints"):
+            for name in ("tracks", "drawings", "footprints", "zones"):
                 items = reversed(getattr(source, name))  # KiCad writes them sorted.
                 setattr(clone, name, [item.parsed(clone.settings) for item in items])
             clone.settings.m_SolderMaskExpansion = (
@@ -303,6 +379,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     pcbnew.PCB_IO_KICAD_SEXPR = IO
     pcbnew.PAD, pcbnew.PCB_VIA, pcbnew.PCB_TRACK = _Pad, _Via, _Track
     pcbnew.F_Cu, pcbnew.F_Mask, pcbnew.F_Paste = _F_CU, _F_MASK, _F_PASTE
+    pcbnew.SHAPE_POLY_SET, pcbnew.ERROR_INSIDE = SimpleNamespace, 0
     pcbnew.B_Cu, pcbnew.B_Mask, pcbnew.B_Paste = _B_CU, _B_MASK, _B_PASTE
     pcbnew.PAD_SHAPE_CUSTOM = _CUSTOM
     pcbnew.STRING_LINE_READER = lambda content, _source: content
@@ -319,11 +396,12 @@ def test_a_view_leaves_the_open_board_alone_and_is_released_once(
     source_before = deepcopy(native.source.__dict__)
     project_before = deepcopy(native.project.__dict__)
     view = native.backend.board_view(name)
-    clone = view.board
+    clone = view._copy()
     assert clone.GetCurrentVariant() == name
     assert clone.GetFileName() == native.source.GetFileName()
     assert clone.GetProject() is native.project
     assert clone.GetProperties() == native.project.variables
+    assert clone.nets == {"": Net(""), "MAINS_L": Net("MAINS_L", "HV")}
     assert not clone.thisown
     assert native.source.__dict__ == source_before
     assert native.project.__dict__ == project_before
@@ -333,17 +411,21 @@ def test_a_view_leaves_the_open_board_alone_and_is_released_once(
     assert native.destroyed == [clone.this]
     assert not clone._jlcpcb_release.alive
     with pytest.raises(RuntimeError, match="closed"):
-        _ = view.board
+        view._copy()
 
 
 @pytest.mark.parametrize(
-    "failure", ["variant", "connectivity", "project", "properties"]
+    "failure", ["variant", "connectivity", "project", "properties", "marks"]
 )
 def test_a_view_that_cannot_be_made_releases_its_copy(
-    native: SimpleNamespace, failure: str
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """At once, although the failure's traceback still refers to the copy."""
     native.failure = failure
+    if failure == "marks":
+        native.source.zones = [_Zone(marked=True)]
+        fail = MagicMock(side_effect=RuntimeError("marks failed"))
+        monkeypatch.setattr(_Zone, "SetNeedRefill", fail)
     with pytest.raises(RuntimeError) as caught:
         native.backend.board_view("A")
     assert caught.value.__traceback__ is not None
@@ -351,6 +433,35 @@ def test_a_view_that_cannot_be_made_releases_its_copy(
     assert not native.clones[0]._jlcpcb_release.alive
     assert native.source.variant == "B"
     assert native.project.settings == "source"
+
+
+@pytest.mark.parametrize("in_part", [False, True], ids=["board", "part"])
+def test_a_copy_says_that_the_boards_copper_can_be_outdated(
+    native: SimpleNamespace, in_part: bool
+) -> None:
+    """KiCad gives a teardrop no UUID, so nothing tells which zone was marked."""
+    zones = [_Zone(), _Zone(marked=True), _Zone(copper=False)]
+    if in_part:
+        native.source.footprints = [_Part("f1", 1, zones=tuple(zones))]
+    else:
+        native.source.zones = zones
+
+    view = native.backend.board_view("A")
+
+    copy = view._copy()
+    copied = copy.footprints[0].zones if in_part else copy.zones
+    marks = sorted((zone.copper, zone.marked) for zone in copied)
+    assert marks == [(False, False), (True, True), (True, True)]
+    assert not view.zones_filled()
+    assert [zone.marked for zone in zones] == [False, True, False]
+
+
+def test_a_marked_keepout_marks_no_zone_of_a_copy(native: SimpleNamespace) -> None:
+    """KiCad never fills one, so its mark would stay."""
+    native.source.zones = [_Zone(), _Zone(marked=True, copper=False)]
+    view = native.backend.board_view("A")
+    assert [zone.marked for zone in view._copy().zones] == [False, False]
+    assert view.zones_filled()
 
 
 def _pads(board: Any) -> dict[int, Any]:
@@ -382,7 +493,7 @@ def test_a_copy_is_plotted_with_the_margins_of_the_open_board(
     under.rules = {_B_MASK: (-30, 0.0), _B_PASTE: (-40, 0.0)}
     hole.rules = {_F_MASK: (50, 0.0), _B_MASK: (50, 0.0)}
 
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert [item.mask for item in copied.tracks] == [None, 1]
     assert [item.mask for item in copied.drawings] == [None, None, 3, None]
     assert [item.mask for item in copied.footprints[2].items] == [10, 5, None]
@@ -400,7 +511,7 @@ def test_an_item_already_right_keeps_its_margins(native: SimpleNamespace) -> Non
     pad = _Pad("p1", (_F_CU, _F_MASK, _F_PASTE))
     pad.mask, pad.paste, pad.share = 7, -8, -0.1
     native.source.footprints = [_Part("f1", 1, pad)]
-    copied = _pads(native.backend.board_view("A").board)[1]
+    copied = _pads(native.backend.board_view("A")._copy())[1]
     assert (copied.mask, copied.paste, copied.share) == (7, -8, -0.1)
 
 
@@ -433,7 +544,7 @@ def test_a_paste_margin_is_the_open_boards_to_a_nanometre(
     pad = _Pad("p1", (_F_CU, _F_PASTE), size)
     pad.rules = {_F_PASTE: (length, share)}
     native.source.footprints = [_Part("f1", 1, pad)]
-    _assert_same_paste(_pads(native.backend.board_view("A").board)[1], pad)
+    _assert_same_paste(_pads(native.backend.board_view("A")._copy())[1], pad)
 
 
 def test_a_part_repeated_with_its_uuids_is_told_apart_by_its_place(
@@ -443,7 +554,7 @@ def test_a_part_repeated_with_its_uuids_is_told_apart_by_its_place(
     pads = [_Pad("p1", (_F_CU, _F_MASK)) for _ in range(2)]
     pads[0].rules, pads[1].rules = {_F_MASK: (10, 0.0)}, {_F_MASK: (20, 0.0)}
     native.source.footprints = [_Part("f1", 1, pads[0]), _Part("f1", 2, pads[1])]
-    copied = _pads(native.backend.board_view("A").board)
+    copied = _pads(native.backend.board_view("A")._copy())
     assert {place: pad.mask for place, pad in copied.items()} == {1: 10, 2: 20}
 
 
@@ -454,7 +565,7 @@ def test_a_repeated_parts_shapes_are_told_apart_too(native: SimpleNamespace) -> 
     native.source.footprints = [
         _Part("f1", place, shape) for place, shape in enumerate(shapes, 1)
     ]
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert {part.x: part.items[0].mask for part in copied.footprints} == {1: 10, 2: 20}
 
 
@@ -463,7 +574,7 @@ def test_tracks_with_one_uuid_are_told_apart_by_place(native: SimpleNamespace) -
     native.source.tracks = [_Item("t1", x=1), _Item("t1", x=2)]
     for track in native.source.tracks:
         track.rules = {_F_MASK: (track.x * 10, 0.0)}
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert {track.x: track.mask for track in copied.tracks} == {1: 10, 2: 20}
 
 
@@ -474,7 +585,7 @@ def test_items_that_cannot_be_told_apart_are_refused_if_rules_set_them_apart(
     tracks = [_Item("t1"), _Item("t1")]
     tracks[0].rules = tracks[1].rules = {_F_MASK: (10, 0.0)}
     native.source.tracks = tracks
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert [track.mask for track in copied.tracks] == [10, 10]
     tracks[1].rules = {_F_MASK: (20, 0.0)}
     with pytest.raises(BackendError, match="share a UUID .* open it again"):
@@ -489,7 +600,7 @@ def test_items_the_copy_has_right_already_need_not_be_told_apart(
     tracks = [_Item("t1") for _ in range(3)]
     tracks[1].mask = tracks[2].mask = 200
     native.source.tracks = tracks
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert [track.mask for track in copied.tracks] == [200, 200, None]
 
 
@@ -500,7 +611,7 @@ def test_a_pad_gets_only_the_margins_the_copy_has_wrong(
     pads = [_Pad(uuid, (_F_CU, _F_MASK, _F_PASTE)) for uuid in ("p1", "p2")]
     pads[0].rules, pads[1].rules = {_F_MASK: (10, 0.0)}, {_F_PASTE: (20, 0.0)}
     native.source.footprints = [_Part("f1", 1, *pads)]
-    copied = native.backend.board_view("A").board.footprints[0].Pads()
+    copied = native.backend.board_view("A")._copy().footprints[0].Pads()
     assert [(pad.mask, pad.paste) for pad in copied] == [(10, None), (None, 20)]
 
 
@@ -518,7 +629,7 @@ def test_a_pad_is_found_though_the_copy_lost_its_number(
     pad = _Pad("p1", (_F_CU, _F_MASK))
     pad.rules = {_F_MASK: (10, 0.0)}
     native.source.footprints = [_Part("f1", 1, pad)]
-    assert _pads(native.backend.board_view("A").board)[1].mask == 10
+    assert _pads(native.backend.board_view("A")._copy())[1].mask == 10
 
 
 def test_vias_get_their_margin_as_the_copys_board_margin(
@@ -532,7 +643,7 @@ def test_vias_get_their_margin_as_the_copys_board_margin(
     track, pad = _Item("t1"), _Pad("p1", (_F_CU, _F_MASK))
     native.source.tracks = [*vias, track]
     native.source.footprints = [_Part("f1", 1, pad)]
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     track_copied, _tented, small, large = copied.tracks
     assert (large.GetSolderMaskExpansion(), small.GetSolderMaskExpansion()) == (
         -200,
@@ -554,7 +665,7 @@ def test_items_that_follow_the_boards_margin_get_none_of_their_own(
     native.source.settings.m_SolderMaskExpansion = 5
     native.source.tracks = tracks
     native.source.footprints = [_Part("f1", 1, pad)]
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert copied.settings.m_SolderMaskExpansion == 5
     pad = _pads(copied)[1]
     assert [item.mask for item in (*copied.tracks, pad)] == [None] * 3
@@ -570,7 +681,7 @@ def test_a_via_taken_for_a_track_has_its_rules_margin(
     for number, via in enumerate(vias, 1):
         via.rules, via.board = {_F_MASK: (10 * number, 0.0)}, native.source.settings
     native.source.tracks = vias
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert [via.as_track() for via in copied.tracks] == [30, 20, 10]
     assert [via.GetSolderMaskExpansion() for via in copied.tracks] == [5] * 3
 
@@ -582,7 +693,7 @@ def test_a_via_open_only_on_the_back_gets_its_margin_too(
     via = _Via("v1", _B_MASK)
     via.rules = {_F_MASK: (30, 0.0)}
     native.source.tracks = [via]
-    copied = native.backend.board_view("A").board
+    copied = native.backend.board_view("A")._copy()
     assert copied.tracks[0].GetSolderMaskExpansion() == 30
 
 
@@ -641,7 +752,7 @@ def test_a_pad_with_a_size_for_each_side_can_have_one_margin(
     pad.rules = {_F_MASK: (-2000, 0.0), _B_MASK: (-2000, 0.0)}
     native.source.settings.m_SolderMaskExpansion = board
     native.source.footprints = [_Part("f1", 1, pad)]
-    copied = _pads(native.backend.board_view("A").board)[1]
+    copied = _pads(native.backend.board_view("A")._copy())[1]
     assert copied.GetSolderMaskExpansion(_F_MASK) == -(front // 2)
     assert copied.GetSolderMaskExpansion(_B_MASK) == -(back // 2)
 
@@ -676,7 +787,7 @@ def test_a_pad_with_a_size_for_each_side_can_have_one_paste_rule(
     pad = _Pad("p1", (_F_CU, _B_CU, _F_PASTE, _B_PASTE), *sizes)
     pad.rules = {_F_PASTE: rule, _B_PASTE: rule}
     native.source.footprints = [_Part("f1", 1, pad)]
-    _assert_same_paste(_pads(native.backend.board_view("A").board)[1], pad)
+    _assert_same_paste(_pads(native.backend.board_view("A")._copy())[1], pad)
 
 
 @pytest.mark.parametrize("back", [(), (_B_CU, _B_PASTE)], ids=["front", "both"])
@@ -705,7 +816,7 @@ def test_a_custom_pads_paste_margin_can_be_more_than_half_its_anchor(
     pad = _Pad("p1", (_F_CU, _F_PASTE, *back), anchor, land, custom=(_F_CU,))
     pad.rules = {_F_PASTE: rule, _B_PASTE: rule}
     native.source.footprints = [_Part("f1", 1, pad)]
-    _assert_same_paste(_pads(native.backend.board_view("A").board)[1], pad)
+    _assert_same_paste(_pads(native.backend.board_view("A")._copy())[1], pad)
 
 
 def test_a_copys_text_is_broken_only_between_its_items() -> None:
@@ -716,7 +827,7 @@ def test_a_copys_text_is_broken_only_between_its_items() -> None:
         PCB_IO_KICAD_SEXPR=lambda: SimpleNamespace(DoLoad=lambda *_args: MagicMock()),
     )
     content = '(a "1)(2 \\")(\\\\")(b "\\\\")(c)(d ")("(e)(f))'
-    board_view._parse_board(content, "copy", pcbnew)
+    detached.parse_board(content, "copy", pcbnew)
     assert parsed == ['(a "1)(2 \\")(\\\\")\n(b "\\\\")\n(c)\n(d ")("(e)\n(f))']
 
 
@@ -724,13 +835,13 @@ def test_a_board_with_too_long_an_item_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """KiCad would abort rather than fail, so it is not asked to read the copy."""
-    monkeypatch.setattr(board_view, "_LINE_LIMIT", 20)
+    monkeypatch.setattr(detached, "_LINE_LIMIT", 20)
     pcbnew = MagicMock()
     # KiCad counts bytes and the line's end, 19 of them here and then 20.
-    board_view._parse_board('(a "' + "µ" * 6 + '")\n(b)', "copy", pcbnew)
+    detached.parse_board('(a "' + "µ" * 6 + '")\n(b)', "copy", pcbnew)
     pcbnew.reset_mock()
     with pytest.raises(BackendError, match="too long"):
-        board_view._parse_board('(a "x' + "µ" * 6 + '")\n(b)', "copy", pcbnew)
+        detached.parse_board('(a "x' + "µ" * 6 + '")\n(b)', "copy", pcbnew)
     assert pcbnew.mock_calls == []
 
 
@@ -738,7 +849,7 @@ class _Native:
     """An object of the open board whose every read is announced, then answered.
 
     What a read returns can point into the board too, so that is another one.
-    A tuple stands for a copy of the board's data, which can be used freely.
+    A tuple or a dict stands for data that is used without asking in between.
     """
 
     def __init__(self, read: Any, on_read: Callable[[str], None]) -> None:
@@ -754,7 +865,7 @@ class _Native:
         return self.__getattr__("this")
 
     def _answered(self, value: Any) -> Any:
-        if value is None or isinstance(value, (bool, int, str, tuple)):
+        if value is None or isinstance(value, (bool, int, str, tuple, dict)):
             return value
         return _Native(value, self._on_read)
 
@@ -789,32 +900,48 @@ def _open_board() -> Any:
         m_Uuid=SimpleNamespace(AsString=lambda: "board-uuid"),
         GetFileName=lambda: "board.kicad_pcb",
         GetProject=SimpleNamespace,
-        GetCopperLayerCount=lambda: 2,
+        GetDesignSettings=object,
+        GetPageSettings=object,
+        GetTitleBlock=object,
+        GetProperties=object,
+        GetLayerType=layers.get,
         # The board's own set, as KiCad's is, so using it reads the board.
         GetEnabledLayers=lambda: SimpleNamespace(used=str, Seq=lambda: tuple(layers)),
         GetLayerName=layers.get,
+        GetNetsByName=dict,
         Tracks=lambda: [_Item("t1"), _Via("v1", _B_MASK), _Item("t2", opening=False)],
         Drawings=lambda: [_Shape("s1"), _Text("x2")],
         Footprints=lambda: [part],
-        Format=str,  # Stands for all that KiCad's writer reads.
+        Zones=tuple,
     )
 
 
-def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
+def _view_closing_in(
+    stop: int, fails: bool = False
+) -> tuple[list[str], list[MagicMock]]:
     """Make a view whose board closes in native call ``stop``, counted from one.
 
-    Return the calls and the copies KiCad parsed. Reading the board after it
-    closed fails the test; using a copy or the writer then does not.
+    That call fails too with ``fails``. Return the calls and the copies KiCad
+    parsed. Reading the board after it closed fails the test; using a copy or
+    the writer then does not.
     """
     calls: list[str] = []
+    late: list[str] = []
     copies: list[MagicMock] = []
 
     def closed() -> bool:
         return 0 < stop <= len(calls)
 
-    def read(name: str) -> None:
-        assert not closed(), f"{name} after the board closed in {calls[stop - 1]}"
+    def called(name: str) -> None:
         calls.append(name)
+        if fails and closed():
+            raise RuntimeError("The board is gone.")
+
+    def read(name: str) -> None:
+        if closed():
+            # An error here would give way to the guard's, as KiCad's own does.
+            late.append(name)
+        called(name)
 
     def guard() -> None:
         if closed():
@@ -822,11 +949,11 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
 
     def announce(owner: MagicMock, *names: str) -> None:
         for name in names:
-            getattr(owner, name).side_effect = lambda *_args, name=name: calls.append(
-                name
-            )
+            getattr(owner, name).side_effect = lambda *_args, name=name: called(name)
 
     source = _Native(_open_board(), read)
+    # One step reads the footprints, then the zones, so only these are counted.
+    source.GetFootprints = tuple
 
     def get_board() -> _Native:
         read("GetBoard")
@@ -837,7 +964,6 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
         copy = MagicMock()
         announce(
             copy,
-            "SetCopperLayerCount",
             "SetLayerName",
             "SetCurrentVariant",
             "SetFileName",
@@ -860,7 +986,8 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
     writer = MagicMock()
     announce(writer, "FormatBoardToFormatter", "SetOutputFormatter")
     writer.DoLoad.side_effect = parse
-    writer.Format.side_effect = lambda board: board.Format()
+    # It stands for all that KiCad's writer reads of a board or an item.
+    writer.Format.side_effect = lambda _source: read("Format")
     pcbnew = SimpleNamespace(
         SEXPR_BOARD_FILE_VERSION=20250000,
         GetMajorMinorVersion=lambda: "10.0",
@@ -880,22 +1007,91 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
     refused = pytest.raises(PermissionError) if stop else nullcontext()
     with refused:
         board_view.SwigBoardView(get_board, pcbnew, "A", guard)
+    assert not late, f"read after the board closed in {calls[stop - 1]}"
     return calls, copies
 
 
 _NATIVE_CALLS = _view_closing_in(0)[0]
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["answers", "fails"])
 @pytest.mark.parametrize(
     "stop",
     range(1, len(_NATIVE_CALLS) + 1),
     ids=[f"{number}-{name}" for number, name in enumerate(_NATIVE_CALLS, 1)],
 )
-def test_a_board_closed_while_a_view_is_made_is_not_read_again(stop: int) -> None:
-    """Nor is its project, whichever call it closes in; a copy made is released."""
-    _calls, copies = _view_closing_in(stop)
+def test_a_board_closed_while_a_view_is_made_is_not_read_again(
+    stop: int, fails: bool
+) -> None:
+    """Nor is its project, whichever step it closes in; a copy made is released.
+
+    The caller hears its own guard, also when that call fails.
+    """
+    _calls, copies = _view_closing_in(stop, fails)
     for copy in copies[1:]:  # The first one only gives the writer its layers.
         copy._jlcpcb_release.assert_called_once_with()
+
+
+def test_a_copys_dimensions_are_drawn_as_the_boards(native: SimpleNamespace) -> None:
+    """KiCad works out those that differ again, in the units they had."""
+    metric, tight = _Dimension("d2"), _Dimension("d3")
+    metric.units, metric.lines = 1, "lines for its variable"
+    tight.lines = "lines for its variable"
+    native.source.drawings = [_Dimension("d1"), metric, tight]
+    native.source.footprints = [_Part("f1", 1, _Pad("p1", ()), _Dimension("d4"))]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
+
+    copy = native.backend.board_view("A")._copy()
+
+    part = copy.footprints[0]
+    dimensions = [*copy.drawings, *part.GraphicalItems()]
+    drawn = {
+        item.m_Uuid.AsString(): (item.units, item.updates)
+        for item in dimensions
+        if item.kind == _Dimension.kind
+    }
+    assert drawn == {"d1": (0, 1), "d2": (1, 0), "d3": (0, 1), "d4": (0, 1)}
+
+
+def test_a_copys_dimension_is_drawn_again_for_the_views_variant(
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its text can name the variant, though its lines are as on the board."""
+    dimension = _Dimension("d1")
+    dimension.units, dimension.lines = 1, "lines for its variable"
+    monkeypatch.setattr(_Dimension, "text", "A mm")
+    dimension.text = "B mm"  # Another variant is open.
+    native.source.drawings = [dimension]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
+    parse = _Dimension.parsed
+
+    def parsed(source: _Dimension, board: Any) -> Any:
+        copied = parse(source, board)
+        copied.text = "A mm"
+        return copied
+
+    monkeypatch.setattr(_Dimension, "parsed", parsed)
+    (copied,) = native.backend.board_view("A")._copy().drawings
+    assert (copied.units, copied.updates) == (1, 1)
+
+
+def test_a_dimension_that_moved_in_the_copy_is_refused(
+    native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody could tell how it is drawn on the board."""
+    native.source.drawings = [_Dimension("d1")]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
+    parse = _Dimension.parsed
+
+    def parsed(source: _Dimension, board: Any) -> Any:
+        copied = parse(source, board)
+        copied.GetStart = lambda: SimpleNamespace(x=1, y=2)
+        return copied
+
+    monkeypatch.setattr(_Dimension, "parsed", parsed)
+    with pytest.raises(BackendError, match="does not match it"):
+        native.backend.board_view("A")
+    assert native.destroyed == [native.clones[0].this]
 
 
 @pytest.mark.parametrize("replaced", [False, True], ids=["closed", "replaced"])
@@ -903,6 +1099,8 @@ def test_a_board_gone_while_it_is_copied_gives_no_view(
     native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, replaced: bool
 ) -> None:
     """KiCad frees the project the copy has just borrowed, so it is not read."""
+    native.source.drawings = [_Dimension("d1")]
+    native.source.properties = {"REVISION": "(dimension"}  # They are its content.
     board = type(native.source)
     attach = board.SetProject
     after = board() if replaced else None
@@ -914,6 +1112,7 @@ def test_a_board_gone_while_it_is_copied_gives_no_view(
     freed = MagicMock(side_effect=AssertionError("Read the freed project"))
     monkeypatch.setattr(board, "SetProject", closing)
     monkeypatch.setattr(board, "SynchronizeProperties", freed)
+    monkeypatch.setattr(_Dimension, "Update", freed)
 
     with pytest.raises(BoardChanged):
         native.backend.board_view("A")
@@ -949,7 +1148,7 @@ def test_a_view_is_not_compared_with_another_board(native: SimpleNamespace) -> N
     replacement.properties = dict(native.source.properties)
     native.pcbnew.GetBoard = lambda: replacement
     freed = MagicMock(side_effect=AssertionError("Read the freed project"))
-    view.board.SynchronizeProperties = freed
+    view._copy().SynchronizeProperties = freed
 
     for changed in (view.board_changed, view.text_variables_changed):
         with pytest.raises(BoardChanged, match="closed, replaced"):

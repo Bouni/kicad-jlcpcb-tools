@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from importlib import import_module
 import json
 from pathlib import Path
 import sys
@@ -325,8 +326,7 @@ def _clear_callbacks(
     _after.clear()
     _Display.areas = [(3840, 2160)]
     # The real constructor requires a saved PCB before creating native controls.
-    # Board parsing is supplied by the provider double; retain a real identity
-    # throughout the close/reopen workflow without touching a user project.
+    # A fake backend has it open, throughout the close/reopen workflow.
     board_path = tmp_path_factory.mktemp("layout-board") / "layout.kicad_pcb"
     board_path.write_text("(kicad_pcb)\n", encoding="utf-8")
     monkeypatch.setattr(f"{__name__}._board_path", board_path)
@@ -497,11 +497,17 @@ def _open_selector(
     return selector
 
 
+def _backend(**options: str) -> Any:
+    """Return a backend that has the saved board open."""
+    fake = import_module(f"{mainwindow.__package__}.kicad_backend.fake")
+    return fake.FakeBackend(info=fake.board_info(str(_board_path), **options))
+
+
 def _open_main(
     monkeypatch: pytest.MonkeyPatch,
     settings: dict,
     fail_at: Optional[str] = None,
-    commit: Optional[Callable[[Callable[[], None]], None]] = None,
+    backend: Any = None,
 ) -> Any:
     control = _control(scale=2, client_width=0, stretch=True)
     monkeypatch.setattr(mainwindow.dv.DataViewCtrl, "return_value", control)
@@ -544,77 +550,45 @@ def _open_main(
         monkeypatch.setattr(
             control.AppendTextColumn, "side_effect", append_with_restore_failure
         )
-    provider = MagicMock()
-    assert _board_path is not None
-    provider.get_pcbnew().GetBoard().GetFileName.return_value = str(_board_path)
-    provider.get_pcbnew().GetMajorMinorVersion.return_value = "10.0"
+    backend = backend or _backend()
     window = object.__new__(mainwindow.JLCPCBTools)
     if fail_at:
         with pytest.raises(RuntimeError, match="UI construction failed"):
-            mainwindow.JLCPCBTools.__init__(window, None, provider)
+            mainwindow.JLCPCBTools.__init__(window, None, backend)
     else:
-        mainwindow.JLCPCBTools.__init__(window, None, provider, commit=commit)
+        mainwindow.JLCPCBTools.__init__(window, None, backend)
     window.library = SimpleNamespace(categories=[])
     window._catalog_ready = True
     window.save_settings = MagicMock()
     return window
 
 
-def test_a_kicad_with_no_dialect_is_refused_before_the_window_opens() -> None:
-    """The window names the KiCad versions it works with instead of opening."""
-    provider = MagicMock()
-    assert _board_path is not None
-    provider.get_pcbnew().GetBoard().GetFileName.return_value = str(_board_path)
-    provider.get_pcbnew().GetMajorMinorVersion.return_value = "11.0"
-    backend = sys.modules[f"{mainwindow.__package__}.kicad_backend"]
-    window = object.__new__(mainwindow.JLCPCBTools)
-
-    with pytest.raises(
-        backend.Unsupported, match=r"KiCad 7 to 10; this is KiCad 11\.0"
-    ):
-        mainwindow.JLCPCBTools.__init__(window, None, provider)
-
-
-def test_the_window_shares_its_lock_and_hands_its_backend_the_plugins_commit(
+def test_the_window_refuses_a_board_that_gained_variants(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The backend and session share one board lock, and the backend gets KiCad's wrapper.
-
-    That the wrapper is open while a footprint is written is checked by
-    test_variant_controller's action-boundary test, on a board that can be
-    written. The window's check refuses a board that gained variants, and
-    that reason stays, whatever the editor holds afterwards.
-    """
-
-    def commit(write: Callable[[], None]) -> None:
-        write()
-
-    window = _open_main(monkeypatch, {}, commit=commit)
+    """That reason stays, whatever the editor holds afterwards, for writes too."""
+    backend = _backend()
+    window = _open_main(monkeypatch, {}, backend=backend)
     window.session.check_board()
-    board = window.pcbnew.GetBoard()
-    board.GetVariantNamesForUI.return_value = ["Default", "A"]
 
-    assert window.backend._commit is commit
-    assert window.backend.lock is window.session.lock
+    variant = sys.modules[type(backend).__module__].VariantDefinition("A", "")
+    for backend.variants in ((variant,), ()):
+        with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
+            window.session.check_board()
+    backend.board = None
     with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
         window.session.check_board()
-    board.GetVariantNamesForUI.return_value = ["Default"]
     with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
-        window._legacy_board()
-    monkeypatch.setattr(window.pcbnew, "GetBoard", lambda: None)
-    with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
-        window._legacy_board()
-    with pytest.raises(mainwindow.BoardChanged, match="now contains variants"):
-        window.backend.apply("assign", [])
+        backend.apply("assign", [])
 
 
 def test_the_window_refuses_a_board_it_was_not_opened_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The session knows which board the window opened, and refuses another."""
-    window = _open_main(monkeypatch, {})
-    window.session.check_board()
-    window.pcbnew.GetBoard().GetFileName.return_value = "saved-as.kicad_pcb"
+    """Opening the window settles the board, before anything else checks it."""
+    backend = _backend()
+    window = _open_main(monkeypatch, {}, backend=backend)
+    backend.board = _backend(token="another-board").board
 
     with pytest.raises(mainwindow.BoardChanged, match="closed, replaced"):
         window.session.check_board()
@@ -1162,12 +1136,9 @@ def test_a_window_that_cannot_read_its_board_leaves_no_footprint_check_running(
         raise OSError("the board is gone")
 
     monkeypatch.setattr(mainwindow.JLCPCBTools, "init_data", fail)
-    provider = MagicMock()
-    provider.get_pcbnew().GetBoard().GetFileName.return_value = str(_board_path)
-    provider.get_pcbnew().GetMajorMinorVersion.return_value = "10.0"
     window = object.__new__(mainwindow.JLCPCBTools)
     with pytest.raises(OSError, match="the board is gone"):
-        mainwindow.JLCPCBTools.__init__(window, None, provider)
+        mainwindow.JLCPCBTools.__init__(window, None, _backend())
     assert window.session is not session
     check.stop.assert_called_once_with()
     window.Destroy.assert_called_once()

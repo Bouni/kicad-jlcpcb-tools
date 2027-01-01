@@ -95,7 +95,12 @@ def save_api(
         """Retain lifetime and write valid immutable PNG bytes for real loading."""
 
         def __init__(
-            self, _board: object, _pcbnew: object, *, appearance: object = None
+            self,
+            _output: object,
+            _settings_dir: str,
+            *,
+            appearance: object = None,
+            guard: object = None,
         ) -> None:
             self.closed = False
 
@@ -139,7 +144,7 @@ def save_api(
             )
 
     monkeypatch.setattr(integration, "read_theme_context", appearance)
-    monkeypatch.setattr(render, "SectionRenderer", Renderer)
+    monkeypatch.setattr(render, "open_renderer", Renderer)
     monkeypatch.setattr(api.dialog, "analyze", analyze)
     monkeypatch.setattr(api.wx, "MessageBox", notice)
     monkeypatch.setattr(
@@ -151,11 +156,9 @@ def save_api(
         _selected_output_variant=lambda: state.variant,
         _snapshot=snapshot,
         _source_revision=source_revision,
-        snapshot_output_board=lambda _board: state.snapshot,
+        snapshot_output=lambda _view: state.snapshot,
         backend=FakeBackend(),
-        parent=SimpleNamespace(
-            pcbnew=SimpleNamespace(GetBoard=lambda: object()),
-        ),
+        board_path="",
     )
     controls.backend.board_view = Owner
     captures = integration.CaptureSession(controls, tmp_path)

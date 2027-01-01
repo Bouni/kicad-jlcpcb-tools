@@ -813,12 +813,15 @@ The feature is isolated in `impedance/`:
   `jlcpcb_calculator.py` correlates asynchronous vendor results, and
   `width_checks.py` provides nominal dimensional comparisons. See
   [Stackup selection and width checks](stackup-width-checks.md).
-- `pcbnew_adapter.py` extracts the live board into plain records. `render.py`
-  plots the native layers off-screen with `pcbnew.PLOT_CONTROLLER`, composites
-  their native colors, adds the annotation, and rasterizes through KiCad's
-  `wx.svg`. `board_copy.py` takes an independently owned native snapshot of
-  current in-memory items and fill caches. Plotting operates on that copy, not
-  the live board or canvas. Copper layers share a non-mirrored top-view orientation.
+- `kicad_backend/swig/copper.py` reads the board's copper into plain records, and
+  `board_snapshot.py` builds the snapshot that is matched and approved from them.
+  `source_reader.py` reads the board again before each use, and builds a new
+  snapshot only when something read has changed.
+- `render.py` composites the layers the board backend plots, adds the annotation,
+  and rasterizes through KiCad's `wx.svg`. `kicad_backend/swig/layer_plots.py`
+  plots them off-screen with `pcbnew.PLOT_CONTROLLER`, from a copy of the board as
+  it is in memory, zone fills included, and never from the live board or canvas.
+  Copper layers share a non-mirrored top-view orientation.
 - `kicad_backend/swig/net_classes.py` reads native class membership, constraints,
   and pair identity into records without changing assignments. `net_metadata.py`
   checks that they cover every routed net and digests the classes, so an approval
@@ -827,10 +830,11 @@ The feature is isolated in `impedance/`:
   layers a capture shows, so an approval notices a board that looks different.
   `kicad_backend/swig/detached.py` scopes temporary native board lifetimes
   without promoting borrowed SWIG wrappers to Python ownership.
-  `kicad_backend/swig/board_view.py` makes the copy that shows an output variant,
-  for the review and for fabrication's plots, while the PCB editor goes on
-  showing its own. `kicad_backend/swig/text_context.py` preserves resolved live
-  text on independent copies, and `palette.py` shares theme lookup and color
+  `kicad_backend/swig/board_view.py` makes the copy that images of the open board
+  are plotted from, and the one that shows an output variant, for the review and
+  for fabrication's plots, while the PCB editor goes on showing its own.
+  `kicad_backend/swig/text_context.py` reads each text as KiCad draws it, with its
+  variables filled in, and `palette.py` shares theme lookup and color
   decoding while keeping capture opacity/dimming validation independent of stackup
   copper-color validation.
 - `service.py` owns the immutable `CapturedImage` and `ReportRow` contracts and
@@ -950,13 +954,14 @@ error instead of dropping or remapping geometry. On KiCad 9 and older the
 toolbar reads **Needs KiCad 10**, and Configure and Generate say why before
 any review opens.
 
-Variable-bearing tables that the native bindings expose only as opaque cells,
-and dimension text that changes when detached, fail explicitly rather than
-silently rendering incorrect content or invoking geometry-changing setters.
+Variable-bearing tables that the native bindings expose only as opaque cells
+fail explicitly on a layer an image shows, rather than silently rendering
+incorrect content or invoking geometry-changing setters. KiCad fills in the
+variables of other text itself. Dimensions are drawn in the units, and with the
+lines, they have in the editor.
 Palette selection/background use saved PCB Editor preferences with native cached
 foreground colors; failed preference saves or external edits can make those
-sources diverge. Native plot-cleanup failures require restarting KiCad; uncertain
-resources are retained until exit rather than risking premature native deletion.
+sources diverge.
 
 ### Generate example captures
 

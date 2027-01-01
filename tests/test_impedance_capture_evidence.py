@@ -32,8 +32,8 @@ def _session(harness: SimpleNamespace, directory: Path) -> tuple[Any, Any, Any]:
         return state.snapshot
 
     controls = SimpleNamespace(
-        parent=harness.parent,
         backend=harness.backend,
+        board_path=harness.board_path,
         _selected_output_variant=lambda: state.variant,
         _snapshot=snapshot,
     )
@@ -127,7 +127,7 @@ def test_renderer_construction_cannot_publish_after_session_invalidation(
     """Native constructor reentry must release its unpublished candidate once."""
     captures, state, section = _session(harness, tmp_path)
     render = importlib.import_module(f"{harness.integration.__package__}.render")
-    original = render.SectionRenderer
+    original = render.open_renderer
 
     def construct(*args: Any, **kwargs: Any) -> Any:
         """Invalidate the actual session before its renderer constructor returns."""
@@ -139,7 +139,7 @@ def test_renderer_construction_cannot_publish_after_session_invalidation(
             captures.snapshot()
         return candidate
 
-    monkeypatch.setattr(render, "SectionRenderer", construct)
+    monkeypatch.setattr(render, "open_renderer", construct)
     try:
         if operation == "batch":
             evidence = captures.verify_captures(captures.snapshot(), (section,))
@@ -182,8 +182,9 @@ def test_obsolete_renderer_constructor_preserves_a_newer_nested_preview(
     captures, state, section = _session(harness, tmp_path)
     selected = replace(section, section_id="selected-during-construction")
     render = importlib.import_module(f"{harness.integration.__package__}.render")
-    original = render.SectionRenderer
+    original = render.open_renderer
     nested: list[Any] = []
+    attempts: list[None] = []
 
     def newer_preview() -> None:
         """Publish the newer request through the real session and renderer."""
@@ -193,6 +194,10 @@ def test_obsolete_renderer_constructor_preserves_a_newer_nested_preview(
 
     def construct(*args: Any, **kwargs: Any) -> Any:
         """Complete a real nested render while the older candidate is unpublished."""
+        attempts.append(None)
+        if failure == "board_access" and len(attempts) == 1:
+            newer_preview()
+            raise RuntimeError("obsolete board read failed")
         candidate = original(*args, **kwargs)
         if len(harness.renderers) == 1 and failure != "board_access":
             if failure == "candidate_close":
@@ -214,21 +219,7 @@ def test_obsolete_renderer_constructor_preserves_a_newer_nested_preview(
                 raise RuntimeError("obsolete renderer constructor failed")
         return candidate
 
-    monkeypatch.setattr(render, "SectionRenderer", construct)
-    if failure == "board_access":
-        captures.controls.board_path = harness.board_path
-        entered = False
-
-        def get_board() -> Any:
-            """Fail the obsolete native getter after its callback finishes newer work."""
-            nonlocal entered
-            if not entered:
-                entered = True
-                newer_preview()
-                raise RuntimeError("obsolete board getter failed")
-            return harness.board
-
-        monkeypatch.setattr(harness.pcbnew, "GetBoard", get_board)
+    monkeypatch.setattr(render, "open_renderer", construct)
     try:
         interruption = {"interrupt": KeyboardInterrupt, "exit": SystemExit}.get(failure)
         if operation == "batch" and interruption is None:
@@ -275,7 +266,7 @@ def test_renderer_cleanup_cannot_replace_the_original_cancellation(
     """Dispose the unpublished candidate while preserving the initiating signal."""
     captures, _state, section = _session(harness, tmp_path)
     render = importlib.import_module(f"{harness.integration.__package__}.render")
-    original = render.SectionRenderer
+    original = render.open_renderer
     variant = captures.controls._selected_output_variant
 
     def cancelled_variant() -> Any:
@@ -297,7 +288,7 @@ def test_renderer_cleanup_cannot_replace_the_original_cancellation(
         captures.controls._selected_output_variant = cancelled_variant
         return candidate
 
-    monkeypatch.setattr(render, "SectionRenderer", construct)
+    monkeypatch.setattr(render, "open_renderer", construct)
     try:
         with pytest.raises(interruption, match="original cancellation"):
             captures.preview(section)
@@ -308,26 +299,13 @@ def test_renderer_cleanup_cannot_replace_the_original_cancellation(
         captures.close()
 
 
-@pytest.mark.parametrize("identity", [None, "", "unreadable"])
+@pytest.mark.parametrize("identity", ["", "not\0a path"])
 def test_missing_stable_board_identity_keeps_the_native_cold_path_working(
-    harness: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    identity: Any,
+    harness: SimpleNamespace, tmp_path: Path, identity: str
 ) -> None:
     """An optional cache must not fabricate a cwd identity or block capture."""
     captures, _state, section = _session(harness, tmp_path)
-    if identity is None:
-        board = object()
-    elif identity == "unreadable":
-
-        def failed_filename() -> str:
-            raise RuntimeError("native identity unavailable")
-
-        board = SimpleNamespace(GetFileName=failed_filename)
-    else:
-        board = SimpleNamespace(GetFileName=lambda: identity)
-    monkeypatch.setattr(harness.parent.pcbnew, "GetBoard", lambda: board)
+    captures.controls.board_path = identity
     captures.preview(section)
     assert captures.verify_captures(captures.snapshot(), (section,)).current
     assert not captures.owned_captures._images
@@ -884,8 +862,11 @@ def test_output_mode_transition_uses_matching_snapshot_and_render_board(
         current = captures.snapshot()
         section = harness.matching.analyze(_configuration(harness), current).sections[0]
         captures.preview(section)
-        expected = "A" if change == "none_to_variant" else "B"
-        assert harness.renderers[-1].board.variant == expected
+        plotted = harness.renderers[-1].output
+        if change == "none_to_variant":
+            assert plotted.variant == "A"
+        else:
+            assert plotted is harness.backend
         assert harness.renderers[0].closed
         assert all(owner.closed for owner in state.owners[:-1])
     finally:

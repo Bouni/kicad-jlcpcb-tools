@@ -99,9 +99,6 @@ def configuration_window(
         mainwindow.Library, "_start_initial_remote_corrections", lambda *_: None
     )
     monkeypatch.setattr(mainwindow, "PLUGIN_PATH", str(tmp_path))
-    monkeypatch.setattr(
-        mainwindow.kicad_pcbnew, "GetBuildVersion", lambda: "test", raising=False
-    )
     with stock_modules() as models:
 
         def create(
@@ -532,9 +529,6 @@ def test_real_constructor_scopes_cache_and_readiness_to_initialized_library(
 
     module = layout_ui.mainwindow
     monkeypatch.setattr(module.JLCPCBTools, "SetTitle", MagicMock(), raising=False)
-    monkeypatch.setattr(
-        module.kicad_pcbnew, "GetBuildVersion", lambda: "test", raising=False
-    )
     with stock_modules() as models:
         monkeypatch.setattr(
             module, "PartListDataModel", models.datamodel.PartListDataModel
@@ -571,16 +565,11 @@ def test_real_constructor_scopes_cache_and_readiness_to_initialized_library(
         library.get_parts_db_info.return_value = None
         library.get_part_details.return_value = details(1000)
         monkeypatch.setattr(module, "Library", MagicMock(return_value=library))
-        provider = MagicMock()
         board_path = tmp_path / "test.kicad_pcb"
         board_path.write_text("(kicad_pcb)\n", encoding="utf-8")
-        board = MagicMock(spec=["GetFileName", "GetFootprints", "GetVariantNamesForUI"])
-        board.GetFileName.return_value = str(board_path)
-        board.GetFootprints.return_value = []
-        board.GetVariantNamesForUI.return_value = ["< Default >"]
-        provider.get_pcbnew().GetBoard.return_value = board
-        provider.get_pcbnew().GetMajorMinorVersion.return_value = "10.0"
-        window = module.JLCPCBTools(None, provider)
+        fake = importlib.import_module(f"{module.__package__}.kicad_backend.fake")
+        backend = fake.FakeBackend(info=fake.board_info(str(board_path)))
+        window = module.JLCPCBTools(None, backend)
         assert window._catalog_details == {}
         with pytest.raises(TypeError, match="Lcsc"):
             window._catalog_details["C1"] = {}

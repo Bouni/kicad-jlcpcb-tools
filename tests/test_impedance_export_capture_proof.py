@@ -278,7 +278,7 @@ def test_full_export_keeps_combined_and_original_out_of_excel(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
     )
     manufacturing = _png()
     composite = _png(entries[0].width_px, entries[0].height_px, b"\x20\x90\x40")
@@ -345,13 +345,13 @@ def test_repeated_export_reuses_exact_owned_pngs_without_constructing_renderer(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: cold,
+        renderer_factory=lambda _output, _settings_dir: cold,
         **options,
     )
     expected_html = first.html_report.read_bytes()
     expected_images = _html_images(first.html_report)
 
-    def no_renderer(_board: Any, _pcbnew: Any) -> Any:
+    def no_renderer(_output: Any, _settings_dir: str) -> Any:
         raise AssertionError("Warm export unnecessarily created a renderer")
 
     second = service.export_reports(
@@ -403,7 +403,7 @@ def _warm_spacing_export(
         object(),
         object(),
         directory,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         **options,
     )
     assert renderer.closed
@@ -496,7 +496,7 @@ def test_deferred_export_handles_missing_or_invalid_owned_comparisons(
                 object(),
                 object(),
                 tmp_path,
-                renderer_factory=lambda _board, _pcbnew: renderer,
+                renderer_factory=lambda _output, _settings_dir: renderer,
                 writer=writer,
                 **options,
             )
@@ -510,7 +510,7 @@ def test_deferred_export_handles_missing_or_invalid_owned_comparisons(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             **options,
         )
         assert _html_images(result.html_report) == expected_html_images
@@ -567,7 +567,7 @@ def test_deferred_original_enforces_total_bytes_before_either_report_writer(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
             **options,
         )
@@ -601,7 +601,7 @@ def test_deferred_export_remains_valid_when_ownership_budget_skips_or_evicts_png
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         **options,
     )
     assert renderer.closed and len(renderer.originals) == 1
@@ -661,7 +661,7 @@ def test_deferred_original_failure_preserves_reports_when_combined_png_is_warm(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
             **options,
         )
@@ -702,7 +702,7 @@ def test_deferred_original_revision_change_invalidates_all_export_evidence(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
             **options,
         )
@@ -731,7 +731,7 @@ def test_original_export_failure_preserves_both_previous_reports(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
         )
     assert renderer.closed and seen == []
@@ -762,7 +762,7 @@ def test_spacing_capture_failures_stop_both_writers_and_keep_previous_reports(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
         )
     assert renderer.closed
@@ -806,7 +806,7 @@ def test_export_keeps_spacing_images_out_of_canonical_workbook_rows(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         writer=write_xlsx,
     )
     assert renderer.closed and renderer.sections == list(plan.sections)
@@ -872,7 +872,7 @@ def test_changed_known_capture_stops_both_report_writers(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
         )
     assert renderer.closed
@@ -914,7 +914,7 @@ def test_current_captures_and_legacy_history_share_owned_rows(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         writer=writer,
     )
     assert renderer.closed and renderer.sections == list(plan.sections)
@@ -944,7 +944,7 @@ def test_appearance_is_bound_to_rendered_capture_batch(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
             appearance_context=appearance,
         )
@@ -1070,7 +1070,7 @@ def test_latest_viewed_pixels_override_older_layer_capture_at_export(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         writer=writer,
     )
     assert len(seen) == 2
@@ -1099,7 +1099,7 @@ def test_omitted_approved_sibling_keeps_current_layer_label_during_export(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         writer=writer,
     )
     assert len(seen) == 2 and len(seen[0]) == 2
@@ -1135,7 +1135,7 @@ def test_unreadable_appearance_prevents_writers_and_releases_renderer(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=writer,
             appearance_context=appearance,
         )

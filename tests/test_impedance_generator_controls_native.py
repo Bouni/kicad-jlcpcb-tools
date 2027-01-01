@@ -16,8 +16,12 @@ from typing import Any
 import pytest
 
 from kicad_backend.swig import SwigBackend
-from kicad_backend.swig.detached import NativeBoardOwner
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from tests.impedance_backend_support import open_controls
+from tests.native_kicad_support import (
+    loaded_board,
+    native_bindings,
+    requires_native_plotting,
+)
 from tests.native_wx_support import isolated_native, pump, run_native
 
 pytestmark = [
@@ -62,23 +66,16 @@ def _api(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
 
 
-def _load(pcbnew: Any, path: Path) -> NativeBoardOwner:
-    """Keep loaded board ownership independent of pcbnew's global editor."""
-    board = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-    assert board is not None
-    board.SetFileName(str(path))
-    return NativeBoardOwner(board, pcbnew.BOARD.__swig_destroy__)
-
-
 @contextmanager
 def _fixture_board(pcbnew: Any, path: Path, board_format: str) -> Iterator[Any]:
     """Exercise both the supplied older board format and a native saved revision."""
     path.write_bytes(_FIXTURE.read_bytes())
     if board_format == "current":
-        with _load(pcbnew, path) as board:
+        with loaded_board(pcbnew, path) as board:
             pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, str(path), board)
         assert path.read_bytes() != _FIXTURE.read_bytes()
-    with _load(pcbnew, path) as board:
+    with loaded_board(pcbnew, path) as board:
+        board.SetFileName(str(path))
         assert len(board.Generators()) == 1
         assert len(board.GetTracks()) == 4
         yield board
@@ -142,6 +139,7 @@ def _controls(api: SimpleNamespace, frame: Any, provider: Any, dbfile: Path) -> 
     """Construct the production toolbar owner and attach real persisted storage."""
     frame.pcbnew = provider
     frame.settings = {}
+    frame.session = SimpleNamespace(check_board=lambda _guard=None: None)
 
     def prepare_copper_zones() -> bool:
         """Confirm the fixture has no zones requiring preparation."""
@@ -150,7 +148,7 @@ def _controls(api: SimpleNamespace, frame: Any, provider: Any, dbfile: Path) -> 
 
     frame.prepare_copper_zones = prepare_copper_zones
     toolbar = frame.CreateToolBar()
-    controls = api.integration.ImpedanceControls(frame, toolbar, SwigBackend(provider))
+    controls = open_controls(api.integration, frame, toolbar, SwigBackend(provider))
     controls.attach_store(SimpleNamespace(dbfile=dbfile))
     toolbar.Realize()
     assert controls.checkbox.IsEnabled()
@@ -326,8 +324,6 @@ def test_native_generator_lookup_failure_restores_controls_and_discards_cached_s
                 original = controls._live_snapshot()
                 assert controls._live_snapshot() is original
                 reader = controls._live_source_reader
-                builds, hits = reader.statistics.builds, reader.statistics.hits
-                failed_reads = reader.statistics.failures
                 calls: list[str] = []
                 with monkeypatch.context() as fault:
                     native_generators = pcbnew.BOARD.Generators
@@ -349,9 +345,7 @@ def test_native_generator_lookup_failure_restores_controls_and_discards_cached_s
                 assert not controls.checkbox.GetValue()
                 assert controls.checkbox.IsEnabled()
                 assert controls.configure_button.IsEnabled()
-                assert reader.statistics.builds == builds
-                assert reader.statistics.hits == hits
-                assert reader.statistics.failures == failed_reads + 1
+                assert reader._snapshot is original
                 assert repository.load() == (saved, revision)
 
                 generator = board.ResolveItem(pcbnew.KIID(_GENERATOR_UUID))
@@ -365,7 +359,6 @@ def test_native_generator_lookup_failure_restores_controls_and_discards_cached_s
                 assert len(snapshots) == 2
                 assert snapshots[-1] != original
                 assert drafts[-1] == saved
-                assert reader.statistics.builds == builds + 1
                 assert not controls.checkbox.GetValue()
                 assert repository.load() == (saved, revision)
             finally:

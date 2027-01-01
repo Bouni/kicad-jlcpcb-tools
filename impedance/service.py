@@ -21,6 +21,7 @@ from .model import (
 )
 
 if TYPE_CHECKING:
+    from ..kicad_backend import BoardOutput
     from .spacing_checks import SpacingCheck, SpacingContext
     from .spacing_review import SpacingReviewEntry, SpacingReviewImage
     from .width_checks import WidthCheck
@@ -364,7 +365,7 @@ class Renderer(Protocol):
         ...
 
 
-RendererFactory = Callable[[Any, Any], Renderer]
+RendererFactory = Callable[["BoardOutput", str], Renderer]
 WorkbookWriter = Callable[[Sequence[ReportRow], Path], Path]
 
 
@@ -560,8 +561,8 @@ def validate_current(
 
 def export_reports(
     plan: ExportPlan,
-    board: Any,
-    pcbnew_module: Any,
+    output: "BoardOutput",
+    settings_dir: str,
     scratch_dir: Path,
     renderer_factory: Optional[RendererFactory] = None,
     writer: Optional[WorkbookWriter] = None,
@@ -569,12 +570,16 @@ def export_reports(
     capture_cache: Optional[OwnedCaptureCache] = None,
     capture_identity: Optional[tuple[str, Optional[str]]] = None,
     source_context: Optional[Callable[[], BoardSnapshot]] = None,
+    board_name: str = "PCB",
 ) -> ExportArtifacts:
-    """Render once and create both reports before the caller publishes the ZIP."""
-    from .board_items import settings_dir
+    """Render once and create both reports before the caller publishes the ZIP.
+
+    ``output`` is the board the fabrication files come from, and ``settings_dir``
+    is KiCad's settings folder, for the colors of the images.
+    """
     from .html_report import OUTPUT_FILENAME as HTML_FILENAME, write_html_report
     from .palette import read_theme_context
-    from .render import SectionRenderer
+    from .render import open_renderer
     from .review_tracking import (
         capture_fingerprint,
         expected_capture_digest,
@@ -605,7 +610,7 @@ def export_reports(
     if not scratch_dir.is_dir():
         raise ValidationError("The impedance export scratch directory does not exist.")
     if appearance_context is None and renderer_factory is None:
-        appearance_context = lambda: read_theme_context(settings_dir(pcbnew_module))
+        appearance_context = lambda: read_theme_context(settings_dir)
     appearance = appearance_context() if appearance_context is not None else None
     if capture_cache is not None and (
         capture_identity is None
@@ -627,7 +632,7 @@ def export_reports(
         """Do not create native plots when all required PNGs are already owned."""
         nonlocal renderer
         if renderer is None:
-            renderer = (renderer_factory or SectionRenderer)(board, pcbnew_module)
+            renderer = (renderer_factory or open_renderer)(output, settings_dir)
         return renderer
 
     def owned_key(item: object, dimensions: tuple[int, int]) -> Any:
@@ -797,8 +802,6 @@ def export_reports(
     rows = report_rows(plan, images)
     workbook = scratch_dir / OUTPUT_FILENAME
     html_report = scratch_dir / HTML_FILENAME
-    filename = getattr(board, "GetFileName", None)
-    board_name = Path(filename()).name if callable(filename) else "PCB"
     outputs = (
         ((writer or write_workbook)(rows, workbook), workbook),
         (

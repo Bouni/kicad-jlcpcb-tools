@@ -17,8 +17,8 @@ from impedance.model import (
     Trace,
     ValidationError,
 )
-from impedance.pcbnew_adapter import _copper_features, snapshot_board
 from impedance.service import prepare
+from tests.impedance_snapshot_support import copper_features, snapshot_board
 
 Point = tuple[int, int]
 Contour = tuple[Point, ...]
@@ -124,7 +124,7 @@ def _scenario(
         SHAPE_POLY_SET=NativePolygon,
         ERROR_INSIDE="inside",
     )
-    features = _copper_features(board, module, {"F.Cu": 0, "B.Cu": 31})
+    features = copper_features(board, module, {"F.Cu": 0, "B.Cu": 31})
     trace = Trace("route", "F.Cu", "RF", width, (start, end))
     snapshot = BoardSnapshot(
         ("F.Cu", "B.Cu"),

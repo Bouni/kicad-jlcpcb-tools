@@ -19,7 +19,6 @@ from .cli_checks import erc_inputs, run_checks
 from .core.file_lock import file_lock
 from .correction_data import AnyCorrection
 from .fabrication import Fabrication, FabricationInputs
-from .fabrication_archive import ArchiveEntry
 from .generate_hooks import format_hook_error
 from .generation_review import (
     Finding,
@@ -220,30 +219,30 @@ def generate_board(args: Namespace, settings: dict[str, Any]) -> None:
             keep_plots=args.keep_plots,
             lookup=catalog,
         )
+        impedance = stack.enter_context(
+            closing(
+                ImpedanceExport.for_project(
+                    session, db, args.variant if variants else None
+                )
+            )
+        )
         run = session.open_generation(
             fabrication,
             variants,
-            count_placeholders=backend.count_order_number_placeholders,
+            impedance=impedance,
             run_drc=lambda: run_checks(
                 backend, args.board, schematic, drc=settings["gerber"]["force_drc"]
             ),
         )
         stack.callback(run.end)
-        impedance = stack.enter_context(
-            closing(
-                ImpedanceExport.for_project(
-                    backend, db, args.variant if variants else None
-                )
-            )
-        )
         run.begin(corrections)
         run.check()
         legacy = _legacy_findings(session, variants)
         run.findings.extend(legacy)
         if settings["jlcfootprint"].get("enabled"):
             run.findings.append(command_line_not_checked_finding())
-        plan = impedance.preflight(args.layers)
-        if args.require_impedance and plan is None:
+        has_reports = run.check_impedance(args.layers)
+        if args.require_impedance and not has_reports:
             raise RuntimeError(
                 f"No enabled controlled-impedance review for this PCB in {db}."
             )
@@ -255,38 +254,15 @@ def generate_board(args: Namespace, settings: dict[str, Any]) -> None:
         if args.run_hooks:
             check_inputs()
 
-        reports = None
-
-        def verify() -> None:
-            """Reject edits to the saved intent, including a concurrent enable."""
-            if plan is None:
-                impedance.verify_disabled()
-            else:
-                impedance.verify_current(plan, args.layers)
-                if reports is not None:
-                    impedance.verify_export(plan, reports)
-
-        verify()
         run.plot(args.layers)
-        entries = ()
-        if plan is not None:
-            reports = impedance.export_reports(
-                plan, fabrication, args.layers, directory
-            )
-            entries = tuple(
-                ArchiveEntry(path, path.name)
-                for path in (reports.workbook, reports.html_report)
-            )
-        verify()
-        run.archive(entries)
+        run.archive()
         run.write_parts()
         check_inputs()
-        verify()
         sys.stdout.write(
-            f"Variant: {args.variant or 'Default'}. Controlled impedance: {'enabled' if plan else 'disabled'}.\n"
+            f"Variant: {args.variant or 'Default'}. Controlled impedance: {'enabled' if has_reports else 'disabled'}.\n"
         )
         if args.check_only:
-            fabrication.validate_publication()
+            run.validate_publication()
             sys.stdout.write("Checks passed. No files published.\n")
             return
         # Separate checkouts can target the same release folder. Protect the

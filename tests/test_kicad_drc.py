@@ -1,8 +1,8 @@
-"""The DRC counter returns KiCad's error violations with their messages."""
+"""The DRC report gives KiCad's error violations with their messages."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -38,18 +38,14 @@ def kicad_drc() -> Iterator[ModuleType]:
         yield loaded["kicad_drc"]
 
 
-def _pcbnew(report: str, written: list[Path], *, succeeds: bool = True) -> Any:
+def _writer(report: str, written: list[Path]) -> Callable[[str], None]:
     """Write the given report text wherever KiCad is asked to write one."""
-    board = SimpleNamespace(GetFileName=lambda: "board.kicad_pcb")
 
-    def write_report(_board: Any, path: str, _units: int, _all: bool) -> bool:
+    def write_report(path: str) -> None:
         written.append(Path(path))
         Path(path).write_text(report, encoding="utf-8")
-        return succeeds
 
-    return SimpleNamespace(
-        GetBoard=lambda: board, EDA_UNITS_MM=1, WriteDRCReport=write_report
-    )
+    return write_report
 
 
 def test_error_violations_return_count_and_messages(
@@ -57,9 +53,9 @@ def test_error_violations_return_count_and_messages(
 ) -> None:
     """Only error-severity blocks count, each with its code and message."""
     written: list[Path] = []
-    counter = kicad_drc.DRCViolationCounter(_pcbnew(REPORT, written), str(tmp_path))
+    found = kicad_drc.error_violations(_writer(REPORT, written), str(tmp_path))
 
-    assert counter.get_error_violations("board.kicad_pcb") == (
+    assert found == (
         2,
         [
             "[clearance]: Clearance violation (netclass 'Default' clearance "
@@ -75,9 +71,9 @@ def test_clean_report_returns_no_violations(
 ) -> None:
     """A report with no violations returns a zero count and no messages."""
     report = "** Found 0 DRC violations **\n\n** End of Report **\n"
-    counter = kicad_drc.DRCViolationCounter(_pcbnew(report, []), str(tmp_path))
+    found = kicad_drc.error_violations(_writer(report, []), str(tmp_path))
 
-    assert counter.get_error_violations("board.kicad_pcb") == (0, [])
+    assert found == (0, [])
 
 
 def test_report_without_severities_counts_every_violation(
@@ -85,9 +81,9 @@ def test_report_without_severities_counts_every_violation(
 ) -> None:
     """Without per-item severity the total is returned, with no messages."""
     report = "** Found 4 DRC violations **\n\n** End of Report **\n"
-    counter = kicad_drc.DRCViolationCounter(_pcbnew(report, []), str(tmp_path))
+    found = kicad_drc.error_violations(_writer(report, []), str(tmp_path))
 
-    assert counter.get_error_violations("board.kicad_pcb") == (4, [])
+    assert found == (4, [])
 
 
 UNLABELLED = """** Found 3 DRC violations **
@@ -106,9 +102,9 @@ UNLABELLED = """** Found 3 DRC violations **
 def test_a_violation_without_a_severity_counts_as_an_error(kicad_drc, tmp_path):
     """A block KiCad gives no severity is never taken for a clean board."""
     written: list[Path] = []
-    counter = kicad_drc.DRCViolationCounter(_pcbnew(UNLABELLED, written), str(tmp_path))
+    found = kicad_drc.error_violations(_writer(UNLABELLED, written), str(tmp_path))
 
-    assert counter.get_error_violations("board.kicad_pcb") == (
+    assert found == (
         2,
         [
             "[clearance]: Clearance violation (netclass 'Default' clearance "
@@ -168,19 +164,32 @@ def test_kicad7_warnings_are_not_errors(
     kicad_drc: ModuleType, tmp_path: Path, report: str, expected: Any
 ) -> None:
     """KiCad 7's errors count and its warnings do not, as on later KiCads."""
-    counter = kicad_drc.DRCViolationCounter(_pcbnew(report, []), str(tmp_path))
+    found = kicad_drc.error_violations(_writer(report, []), str(tmp_path))
 
-    assert counter.get_error_violations("board.kicad_pcb") == expected
+    assert found == expected
 
 
-def test_failed_report_raises_and_removes_the_report(
+def test_an_empty_report_is_not_a_clean_board(
     kicad_drc: ModuleType, tmp_path: Path
 ) -> None:
-    """A KiCad failure raises instead of returning a count."""
+    """KiCad says nothing of a report it could not write."""
+    with pytest.raises(RuntimeError, match="created but empty"):
+        kicad_drc.error_violations(_writer("", []), str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_check_that_fails_raises_and_leaves_no_report(
+    kicad_drc: ModuleType, tmp_path: Path
+) -> None:
+    """KiCad can fail after it has written part of the report."""
     written: list[Path] = []
-    pcbnew = _pcbnew(REPORT, written, succeeds=False)
-    counter = kicad_drc.DRCViolationCounter(pcbnew, str(tmp_path))
+    write = _writer(REPORT, written)
+
+    def fail(path: str) -> None:
+        write(path)
+        raise RuntimeError("WriteDRCReport returned failure")
 
     with pytest.raises(RuntimeError, match="WriteDRCReport returned failure"):
-        counter.get_error_violations("board.kicad_pcb")
+        kicad_drc.error_violations(fail, str(tmp_path))
     assert written and not any(path.exists() for path in written)
+    assert list(tmp_path.iterdir()) == []

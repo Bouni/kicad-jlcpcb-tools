@@ -10,6 +10,7 @@ thread under KiCad.
 """
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import logging
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from ..kicad_backend import (
@@ -29,8 +30,10 @@ from .preferences import Preferences
 if TYPE_CHECKING:
     from ..fabrication import Fabrication
     from ..generation_review import Finding
-    from .generation import Generation
+    from .generation import Generation, ImpedanceReview
     from .variants import VariantCache, VariantSession
+
+logger = logging.getLogger(__name__)
 
 
 def failure_text(error: BaseException, label: str) -> str:
@@ -221,6 +224,18 @@ class PluginSession:
             return False
         return True
 
+    def select(self, keys: Collection[str]) -> None:
+        """Select footprints in the PCB editor, in place of what it has selected.
+
+        The board is checked first, as for an edit. A selection that then
+        fails is only logged, since nothing rests on it.
+        """
+        self.check_board()
+        try:
+            self.backend.select(keys)
+        except Exception as error:
+            logger.warning("Could not select PCB footprints: %s", error)
+
     def open_variants(self, cache: "VariantCache") -> "VariantSession":
         """Open a variant matrix session over the project's variant store."""
         from .variants import VariantSession
@@ -232,8 +247,8 @@ class PluginSession:
         fabrication: "Fabrication",
         variants: Optional["VariantSession"] = None,  # noqa: UP045
         *,
-        count_placeholders: Callable[[], int],
-        run_drc: Callable[[], "list[Finding]"],
+        impedance: Optional["ImpedanceReview"] = None,  # noqa: UP045
+        run_drc: Optional[Callable[[], "list[Finding]"]] = None,  # noqa: UP045
     ) -> "Generation":
         """Open one run of Generate; see ``Generation`` for its steps."""
         from .generation import Generation
@@ -242,9 +257,20 @@ class PluginSession:
             self,
             fabrication,
             variants,
-            count_placeholders=count_placeholders,
-            run_drc=run_drc,
+            impedance=impedance,
+            run_drc=run_drc or self.drc_findings,
         )
+
+    def drc_findings(self) -> "list[Finding]":
+        """Save and check the board if the settings force it; see ``forced_drc``."""
+        from .drc import forced_drc
+
+        return forced_drc(self)
+
+    def count_order_number_placeholders(self) -> int:
+        """Count the board's order and serial number placeholders."""
+        self.check_board()
+        return self.backend.count_order_number_placeholders()
 
     def write(
         self,

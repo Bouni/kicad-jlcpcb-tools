@@ -2,8 +2,7 @@
 
 The snapshot's reads of the board and its footprints are made here, and
 nothing returned holds a SWIG object. What differs between KiCad majors is
-read through the caller's dialect, and design variants through ``variants``. Code outside the backend still makes its
-own SWIG reads for what the records do not hold yet.
+read through the caller's dialect, and design variants through ``variants``.
 """
 
 from collections import Counter
@@ -14,6 +13,7 @@ from inspect import getattr_static
 from typing import Any, Optional
 
 from .. import BoardChanged
+from ..guards import Check, each, unguarded
 from ..records import (
     BoardInfo,
     BoardLayer,
@@ -51,10 +51,6 @@ _PAD_SHAPES = (
 # IDs changed in KiCad 9 (47 and 46 before, 31 and 29 after), so the layers are
 # found by name, never by number.
 _COURTYARD_NAMES = frozenset({"F.Courtyard", "B.Courtyard"})
-
-
-def unguarded() -> None:
-    """Allow every read, for a caller whose board stays open meanwhile."""
 
 
 def board_identity(board: Any, guard: Callable[[], None] = unguarded) -> str:
@@ -181,18 +177,27 @@ class _CourtyardLayers:
         return self._known[layer]
 
 
-def board_layer(board: Any, layer: int) -> BoardLayer:
+def board_layer(board: Any, layer: int, check: Check = unguarded) -> BoardLayer:
     """Name one of KiCad's layer numbers, which changed in KiCad 9."""
-    return BoardLayer(
-        str(board.GetStandardLayerName(layer)), str(board.GetLayerName(layer))
-    )
+    name = str(board.GetStandardLayerName(layer))
+    check()
+    return BoardLayer(name, str(board.GetLayerName(layer)))
 
 
-def read_layers(board: Any) -> BoardLayers:
-    """Read which layers a board has and what it calls them."""
+def read_layers(board: Any, check: Check = unguarded) -> BoardLayers:
+    """Read which layers a board has and what it calls them.
+
+    ``check`` is called before each of the board's getters.
+    """
+    check()
+    copper = int(board.GetCopperLayerCount())
+    check()
+    enabled = board.GetEnabledLayers()  # The board's own set, not a copy of it.
+    check()
+    layers = enabled.Seq()
     return BoardLayers(
-        int(board.GetCopperLayerCount()),
-        tuple(board_layer(board, layer) for layer in board.GetEnabledLayers().Seq()),
+        copper,
+        tuple(board_layer(board, layer, check) for layer in each(layers, check)),
     )
 
 
@@ -236,15 +241,6 @@ def read_state(footprint: Any, dialect: Dialect) -> ComponentState:
         exclude_from_bom=bool(attributes & _EXCLUDE_FROM_BOM),
         exclude_from_pos=bool(attributes & _EXCLUDE_FROM_POS),
     )
-
-
-def footprints_by_key(board: Any, keys: Iterable[str]) -> dict[str, Any]:
-    """Return the board's footprints with these keys, by key.
-
-    Footprints are keyed as a snapshot keys them (``footprint_keys``), in
-    board order.
-    """
-    return {key: footprint for key, (footprint, _count) in targets(board, keys).items()}
 
 
 def targets(board: Any, keys: Iterable[str]) -> dict[str, tuple[Any, int]]:

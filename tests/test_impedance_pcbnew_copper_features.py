@@ -8,7 +8,7 @@ import pytest
 
 from impedance.matching import is_pad_via_stub
 from impedance.model import CopperFeature, Trace
-from impedance.pcbnew_adapter import _copper_features
+from tests.impedance_snapshot_support import copper_features
 
 
 class _Point:
@@ -71,7 +71,7 @@ def test_copper_features_emit_via_and_pad_flashes_per_layer() -> None:
     )
     layers = {"F.Cu": 0, "B.Cu": 31}
 
-    features = _copper_features(board, pcbnew, layers)
+    features = copper_features(board, pcbnew, layers)
 
     assert {feature.kind for feature in features} == {"via", "pad"}
     vias = [feature for feature in features if feature.kind == "via"]
@@ -158,7 +158,7 @@ def _features(pad: Any = None, via: Any = None) -> tuple[CopperFeature, ...]:
         ),
     )
     module = SimpleNamespace(PAD_SHAPE_CIRCLE=0, PAD_SHAPE_OVAL=1, PAD_SHAPE_RECT=2)
-    return _copper_features(board, module, {"F.Cu": 0, "B.Cu": 31})
+    return copper_features(board, module, {"F.Cu": 0, "B.Cu": 31})
 
 
 @pytest.mark.parametrize("kind", ["pad", "via"])

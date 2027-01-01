@@ -1,13 +1,13 @@
-"""No new runtime module is handed KiCad's pcbnew module or its live objects.
+"""No runtime module is handed KiCad's pcbnew module or its live objects.
 
 Ruff's TID251 rule and test_pcbnew_imports.py stop a module importing pcbnew.
 Neither sees its caller pass it the module, a live board or a footprint, as an
 argument or through the window, nor an import of the SWIG backend that reads
 them. KiCad 11 has none of these, so that code moves behind kicad_backend as
-well (#884), and this scan lists the modules still to move.
+well (#884), and this scan keeps them there.
 
 It goes by name and by annotation, so it can't see a live object passed under
-another name, or one more use in a module already listed.
+another name.
 """
 
 import ast
@@ -37,42 +37,6 @@ _PLAIN_TYPES = {
     "FootprintRecord",
     "str",
 }
-# Whatever its name, one annotated with this has a live board.
-_LIVE_TYPE = "BoardView"
-# What gives live objects: pcbnew itself, the window's accessors for code still
-# to move, fabrication's report board, and the backend's board view, whose board is
-# KiCad's until impedance reads and plots through the view itself.
-_LIVE_ACCESSORS = (
-    "GetBoard",
-    "_legacy_board",
-    "_legacy_footprints",
-    "get_report_board",
-    "board_view",
-)
-# The modules still handling them, under the step of #884 that moves each one.
-_HOLDERS = {
-    # Impedance slice 2: copper, freshness and context reads.
-    "impedance/pcbnew_adapter.py",
-    "impedance/source_evidence.py",
-    # Impedance slice 3: layer plots and the empty-zone preview.
-    "copper_zone_dialog.py",
-    "copper_zone_preview.py",
-    "impedance/board_copy.py",
-    "impedance/board_items.py",
-    "impedance/render.py",
-    "impedance/service.py",
-    # Impedance slice 4: what impedance takes from the window, and the variant's
-    # board, which fabrication hands it.
-    "fabrication.py",
-    "impedance/integration.py",
-    # PR 5: DRC, saving, selection, schematic and project lookups.
-    "kicad_drc.py",
-    "mainwindow.py",
-    "schematic_safety.py",
-    "schematicexport.py",
-    "standalone_impl.py",
-    "variant/controller.py",
-}
 
 
 def _holds_live(name: str, annotation: Optional[ast.expr]) -> bool:  # noqa: UP045
@@ -80,18 +44,23 @@ def _holds_live(name: str, annotation: Optional[ast.expr]) -> bool:  # noqa: UP0
     text = ast.unparse(annotation) if annotation else ""
     types = {word.rpartition(".")[2] for word in re.findall(r"[\w.]+", text)}
     plain = bool(types) and types <= {*_PLAIN_TYPES, "Optional", "None"}
-    return (
-        "pcbnew" in name or _LIVE_TYPE in types or (name in _LIVE_OBJECTS and not plain)
-    )
+    return "pcbnew" in name or (name in _LIVE_OBJECTS and not plain)
 
 
 def _handoff(node: ast.AST, importers: set[str]) -> str:
     """Return the name by which a node takes or gets a live object, or ""."""
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         # The backend's own modules name it without the package: from .swig import x.
+        # The action plugin has pcbnew and the backend's class, to import from it.
         package = getattr(node, "module", None) or ""
-        names = [f"{package}.{alias.name}".split(".") for alias in node.names]
-        return "swig" if any("swig" in name for name in names) else ""
+        names = {
+            part
+            for alias in node.names
+            for part in f"{package}.{alias.name}".split(".")
+        }
+        return next(
+            (name for name in ("swig", "SwigBackend", "pcbnew") if name in names), ""
+        )
     loaded = _named_import(node, importers)
     if loaded is not None:
         return "swig" if "swig" in loaded.split(".") else ""
@@ -112,7 +81,7 @@ def _handoff(node: ast.AST, importers: set[str]) -> str:
         name = str(node.args[1].value)
     else:
         return ""
-    return name if "pcbnew" in name or name in _LIVE_ACCESSORS else ""
+    return name if "pcbnew" in name or name == "GetBoard" else ""
 
 
 def handoffs(source: str) -> list[str]:
@@ -143,16 +112,12 @@ def _holders(root: Path = ROOT) -> dict[str, list[str]]:
     }
 
 
-def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
-    """A new holder fails here; moving one behind the backend shrinks the list."""
-    found = _holders()
-
-    new = {module: found[module] for module in found.keys() - _HOLDERS}
-    assert new == {}, (
+def test_no_module_is_handed_pcbnew_or_a_live_object() -> None:
+    """Only the action plugin and the SWIG backend handle them."""
+    assert _holders() == {}, (
         "Reach the board through kicad_backend instead. Plain data needs another "
         "name or, for a board or footprint, an annotation in _PLAIN_TYPES"
     )
-    assert _HOLDERS - found.keys() == set(), "Take these off _HOLDERS"
 
 
 @pytest.mark.parametrize(
@@ -172,14 +137,6 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ("read(api.GetBoard)", ["line 1: GetBoard"]),
         ('hasattr(api, "GetBoard")', ["line 1: GetBoard"]),
         ('setattr(window, "pcbnew", api)', ["line 1: pcbnew"]),
-        ("board = window._legacy_board()", ["line 1: _legacy_board"]),
-        ('getattr(window, "_legacy_board", None)', ["line 1: _legacy_board"]),
-        ("window._legacy_footprints(keys)", ["line 1: _legacy_footprints"]),
-        ("fabrication.get_report_board()", ["line 1: get_report_board"]),
-        ("backend.board_view(name)", ["line 1: board_view"]),
-        ("def f(view: BoardView): ...", ["line 1: view"]),
-        ('class A:\n    view: Optional["BoardView"]', ["line 2: view"]),
-        ("def f(make: Callable[[str], BoardView]): ...", ["line 1: make"]),
         ("def f(board): ...", ["line 1: board"]),
         ("def f(board: Any): ...", ["line 1: board"]),
         ("def f(board: object): ...", ["line 1: board"]),
@@ -193,6 +150,8 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ("from .kicad_backend import swig", ["line 1: swig"]),
         ("from .swig import SwigBackend", ["line 1: swig"]),
         ("from . import swig", ["line 1: swig"]),
+        ("from .plugin import pcbnew", ["line 1: pcbnew"]),
+        ("from .plugin import SwigBackend", ["line 1: SwigBackend"]),
         ("import kicad_backend.swig.read", ["line 1: swig"]),
         ('import_module("..kicad_backend.swig", __package__)', ["line 1: swig"]),
         (

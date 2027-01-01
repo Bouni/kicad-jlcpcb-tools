@@ -26,7 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.impedance_backend_support import WindowBackend
+from kicad_backend.swig.detached import empty_board
+from tests.impedance_backend_support import WindowBackend, open_controls
 from tests.impedance_native_metrics import (
     NativeMetrics,
     annotate_budget_evidence,
@@ -42,6 +43,7 @@ from tests.impedance_performance_fixtures import (
     routed_draft,
     routed_workbook,
 )
+from tests.impedance_snapshot_support import snapshot_board
 from tests.native_wx_support import pump, run_native, wait_until
 
 if TYPE_CHECKING:
@@ -88,10 +90,10 @@ def _ready_toolbar_host(frame: Any, wx: Any) -> dict[str, object]:
 
 
 def _ready_plugin_host(
-    main: Any, provider: Any, wx: Any, cleanup: ExitStack
+    main: Any, backend: Any, wx: Any, cleanup: ExitStack
 ) -> tuple[Any, dict[str, Any]]:
     """Share the real visible host setup without constructing impedance controls twice."""
-    frame = main.JLCPCBTools(None, provider)
+    frame = main.JLCPCBTools(None, backend)
 
     def close_host() -> None:
         if frame:
@@ -148,11 +150,11 @@ def _assert_save_source_freshness(sample: dict[str, Any]) -> None:
     functions = sample["save_functions"]
     counts = {
         name: functions.get(name, {}).get("calls", 0)
-        for name in ("source_currentness", "source_evidence", "snapshot")
+        for name in ("source_currentness", "source_read", "snapshot")
     }
     sample["save_source_freshness"] = counts
     assert counts["source_currentness"] == 1, counts
-    assert counts["source_evidence"] == 1, counts
+    assert counts["source_read"] == 1, counts
     assert counts["snapshot"] == 0, counts
 
 
@@ -368,8 +370,8 @@ def test_native_control_open_and_save_budgets(
         frame.pcbnew = SimpleNamespace(
             GetBoard=lambda: SimpleNamespace(GetFileName=lambda: str(board_path)),
         )
-        host_controls = integration_api.ImpedanceControls(
-            frame, frame.CreateToolBar(), WindowBackend(frame.pcbnew)
+        host_controls = open_controls(
+            integration_api, frame, frame.CreateToolBar(), WindowBackend(frame.pcbnew)
         )
         host_controls.attach_store(SimpleNamespace(dbfile=database.path))
         assert host_controls.configure_button.IsEnabled()
@@ -549,13 +551,15 @@ def test_native_kicad_configure_and_save_budgets(
                 "integration": "integration",
                 "database": "database",
                 "repository": "repository",
-                "adapter": "pcbnew_adapter",
-                "source": "source_evidence",
+                "snapshots": "board_snapshot",
+                "reader": "source_reader",
                 "render": "render",
-                "copy": "board_copy",
                 "service": "service",
             }.items()
         }
+    )
+    swig = importlib.import_module(
+        package_name.rpartition("impedance")[0] + "kicad_backend.swig"
     )
     monkeypatch.setattr(
         api.dialog.ImpedanceDialog, "_sync_catalog_count", lambda *_: None
@@ -570,12 +574,12 @@ def test_native_kicad_configure_and_save_budgets(
     _instrument_dialog(package_name, monkeypatch, metrics, current)
 
     for owner, attribute, label in (
-        (api.adapter, "snapshot_board", "snapshot"),
+        (api.reader, "build_snapshot", "snapshot"),
         (api.integration.ImpedanceControls, "_live_snapshot", "source_currentness"),
-        (api.source, "acquire_source_evidence", "source_evidence"),
+        (api.integration, "read_source", "source_read"),
         (api.render.SectionRenderer, "render", "render"),
-        (api.render.SectionRenderer, "_plot_layer", "native_plot"),
-        (api.render, "copy_for_render", "board_copy"),
+        (swig.SwigLayerPlotter, "plot", "native_plot"),
+        (swig.SwigBackend, "layer_plotter", "board_copy"),
         (api.render, "compose_layer_svgs", "svg_composition"),
         (api.render, "annotated_svg", "svg_annotation"),
         (api.render, "_wx_rasterize", "rasterization"),
@@ -598,7 +602,7 @@ def test_native_kicad_configure_and_save_budgets(
         """Close all captures and controls before releasing the disposable board."""
         workbook = routed_workbook(api, hashlib.sha256(_PNG).hexdigest())
         path = tmp_path / "native-representative.kicad_pcb"
-        with api.copy.empty_board(pcbnew) as board, ExitStack() as cleanup:
+        with empty_board(pcbnew) as board, ExitStack() as cleanup:
             populate_native_board(board, pcbnew, workbook, path)
             provider = FixtureBoardProvider(pcbnew, board)
 
@@ -609,7 +613,7 @@ def test_native_kicad_configure_and_save_budgets(
 
             # Establish the prior approved source, not the next opening's result.
             fill_planes()
-            source = api.adapter.snapshot_board(board, provider)
+            source = snapshot_board(board, provider, snapshots=api.snapshots)
             assert len(source.traces) == len(workbook.snapshot.traces)
             assert not source.net_class_error
             assert {spec.net_class for spec in workbook.draft.specifications} <= set(
@@ -619,7 +623,10 @@ def test_native_kicad_configure_and_save_budgets(
             if approved:
                 history_dir = tmp_path / "prior-review"
                 history_dir.mkdir()
-                with api.render.SectionRenderer(board, provider) as renderer:
+                backend = swig.SwigBackend(provider)
+                with api.render.open_renderer(
+                    backend, backend.settings_dir()
+                ) as renderer:
 
                     def previous_pixels(section: Section) -> str:
                         image = renderer.render(
@@ -658,11 +665,13 @@ def test_native_kicad_configure_and_save_budgets(
             monkeypatch.setattr(
                 shared_preview.WorkbookPreview, "__init__", count_preview
             )
-            frame, host_ready = _ready_plugin_host(plugin.main, provider, wx, cleanup)
-            frame.prepare_copper_zones = metrics.timed(
-                "copper_preparation", frame.prepare_copper_zones
+            frame, host_ready = _ready_plugin_host(
+                plugin.main, swig.SwigBackend(provider), wx, cleanup
             )
             controls = frame._impedance
+            controls._prepare_copper_zones = metrics.timed(
+                "copper_preparation", controls._prepare_copper_zones
+            )
             assert controls.repository is not None
             assert controls.repository.load() == repository.load()
             assert f"{package_name}.workbook_grid" not in sys.modules
@@ -815,6 +824,8 @@ def _run_first_use(output: Path) -> None:
         )
         patch.setitem(sys.modules, prefix, package)
         patch.syspath_prepend(str(root / "lib"))
+        # plugin.py imports the backend first, then the window.
+        importlib.import_module(f"{prefix}.kicad_backend.swig")
         main = importlib.import_module(f"{prefix}.mainwindow")
         package_name = f"{prefix}.impedance"
         # These modules are dependencies of ordinary plugin startup. Looking them
@@ -824,13 +835,11 @@ def _run_first_use(output: Path) -> None:
                 name: sys.modules[f"{package_name}.{module}"]
                 for name, module in {
                     "model": "model",
-                    "copy": "board_copy",
                     "database": "database",
                     "repository": "repository",
                     "catalog": "catalog_cache",
                     "matching": "matching",
-                    "adapter": "pcbnew_adapter",
-                    "source": "source_evidence",
+                    "reader": "source_reader",
                     "render": "render",
                     "integration": "integration",
                 }.items()
@@ -844,13 +853,14 @@ def _run_first_use(output: Path) -> None:
                     "columns": "partselector_columns",
                     "library": "library",
                     "store": "store",
+                    "swig": "kicad_backend.swig",
                 }.items()
             },
         )
 
         def exercise(_host: Any, wx: Any) -> None:
             snapshot, config = routed_draft(SimpleNamespace(model=api.model))
-            with api.copy.empty_board(pcbnew) as board, ExitStack() as cleanup:
+            with empty_board(pcbnew) as board, ExitStack() as cleanup:
                 path = output / "representative.kicad_pcb"
                 populate_native_board(
                     board,
@@ -873,9 +883,11 @@ def _run_first_use(output: Path) -> None:
                         (config.stackup,), api.catalog.catalog_checked_at()
                     ),
                 )
-                frame, ready = _ready_plugin_host(main, provider, wx, cleanup)
+                frame, ready = _ready_plugin_host(
+                    main, plugin.swig.SwigBackend(provider), wx, cleanup
+                )
                 controls = frame._impedance
-                assert frame.pcbnew is provider and provider.GetBoard() is board
+                assert provider.GetBoard() is board
                 assert controls.repository.load() == (config, revision)
                 cold_modules = {
                     **{name: name in sys.modules for name in ("wx.grid", "wx.svg")},
@@ -892,18 +904,18 @@ def _run_first_use(output: Path) -> None:
                 assert not any(cold_modules.values()), cold_modules
                 for owner, attribute, label in (
                     (api.matching, "analyze", "matching"),
-                    (api.adapter, "snapshot_board", "snapshot"),
+                    (api.reader, "build_snapshot", "snapshot"),
                     (
                         api.integration.ImpedanceControls,
                         "_live_snapshot",
                         "source_currentness",
                     ),
-                    (api.source, "acquire_source_evidence", "source_evidence"),
+                    (api.integration, "read_source", "source_read"),
                     (api.render.SectionRenderer, "render", "render"),
                     (api.integration, "read_theme_context", "appearance"),
                     (api.repository.ImpedanceRepository, "load", "settings_load"),
                     (api.repository.ImpedanceRepository, "save", "settings_save"),
-                    (frame, "prepare_copper_zones", "copper_preparation"),
+                    (controls, "_prepare_copper_zones", "copper_preparation"),
                 ):
                     patch.setattr(
                         owner,

@@ -31,6 +31,7 @@ from bom_estimation.pricing import (
     price_sort_collation,
     price_sort_key,
 )
+from kicad_backend.swig.read import board_identity
 
 ROOT = Path(__file__).parent.parent
 
@@ -320,7 +321,6 @@ def mainwindow_stubs(
             "loadBitmapScaled": lambda *_args: None,
             "warning_colour": lambda: None,
         },
-        "kicad_drc": {"DRCViolationCounter": object},
         "lcsc_entry_dialog": {"LcscEntryDialog": object},
         "library": {
             "Library": object,
@@ -337,7 +337,6 @@ def mainwindow_stubs(
         "schematicexport": {"SchematicExport": object},
         "schematic_safety": {
             "SchematicLockedError": RuntimeError,
-            "authenticated_project_name": lambda *args: None,
             "backup_schematics": lambda *args, **kwargs: None,
             "resolve_project_schematics": lambda *args: [],
         },
@@ -358,16 +357,14 @@ def mainwindow_stubs(
 class _WindowBoard:
     """The backend of a window built without its constructor, until a test gives one.
 
-    It only names the board the window's ``pcbnew`` has open, as a backend's
-    ``info`` does, for the session's board check, and holds the board's lock,
-    which the session uses.
+    It only names the board of the editor the test keeps as the window's
+    ``pcbnew``, as a backend's ``info`` does, for the session's board check, and
+    holds the board's lock, which the session uses.
     """
 
-    def __init__(
-        self, window: Any, board_identity: Callable[[Any], str], lock: Any
-    ) -> None:
+    def __init__(self, window: Any, closed: type[Exception], lock: Any) -> None:
         self._window = window
-        self._board_identity = board_identity
+        self._closed = closed
         self.lock = lock
 
     def info(
@@ -378,9 +375,28 @@ class _WindowBoard:
         if guard is not None:
             guard()
         board = self._window.pcbnew.GetBoard()
+        if board is None:
+            raise self._closed("The PCB editor no longer has an open board")
         return SimpleNamespace(
-            board_token=self._board_identity(board), file_name=board.GetFileName()
+            board_token=board_identity(board), file_name=board.GetFileName()
         )
+
+
+def swig_backend(mainwindow: types.ModuleType, pcbnew: Any, **options: Any) -> Any:
+    """Return a SWIG backend over ``pcbnew``, from the package of the window.
+
+    The window is handed its backend, so it imports no SWIG module itself.
+    """
+    package = str(mainwindow.__package__)
+    # A scoped load has already unregistered the package.
+    with temporary_modules(package_stubs(package)):
+        swig = importlib.import_module(f"{package}.kicad_backend.swig")
+    return swig.SwigBackend(pcbnew, **options)
+
+
+def board_lock(session: type, *token: str) -> Any:
+    """Return a board lock of the package that ``session``, its session class, is in."""
+    return session.__init__.__globals__["BoardLock"](*token)
 
 
 def attach_session(window: Any, backend: Any = None) -> Any:
@@ -394,11 +410,10 @@ def attach_session(window: Any, backend: Any = None) -> Any:
     """
     # The window's own module, which a scoped load has already unregistered.
     mainwindow = type(window).__init__.__globals__
+    session = mainwindow["PluginSession"]
     if backend is None:
-        backend = _WindowBoard(
-            window, mainwindow["board_identity"], mainwindow["BoardLock"]()
-        )
-    window.session = mainwindow["PluginSession"](
+        backend = _WindowBoard(window, mainwindow["BoardChanged"], board_lock(session))
+    window.session = session(
         backend,
         window,
         mainwindow["_WindowCatalog"](window),

@@ -1,6 +1,7 @@
 """Exercise impedance configuration, export sequencing, and rollback at the UI seam."""
 
 from dataclasses import replace
+import importlib
 from pathlib import Path
 import sqlite3
 import sys
@@ -13,10 +14,10 @@ import pytest
 from copper_zones import EmptyCopperZone
 from impedance.service import ExportArtifacts
 
-from .impedance_backend_support import WindowBackend
+from .impedance_backend_support import WindowBackend, open_controls
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import _make_window
-from .wx_harness import load_mainwindow, module, wx_stubs
+from .wx_harness import board_lock, load_mainwindow, module, wx_stubs
 
 
 @pytest.fixture
@@ -45,11 +46,11 @@ def _window(runtime: Any, plan: Any = None) -> tuple[Any, list[str]]:
         verify_current=MagicMock(),
         verify_disabled=MagicMock(),
         verify_report_captures=MagicMock(),
+        render_reports=MagicMock(
+            side_effect=lambda _plan, _view, directory: _reports(directory)
+        ),
         on_configure=MagicMock(),
         prepared_source_revision=MagicMock(),
-    )
-    window._impedance_plan_for_generation = MethodType(
-        runtime.JLCPCBTools._impedance_plan_for_generation, window
     )
     return window, steps
 
@@ -76,32 +77,27 @@ def _reports(scratch: Path) -> ExportArtifacts:
 
 @pytest.mark.parametrize("reason", ["appearance changed", "report output changed"])
 def test_changed_completed_capture_never_replaces_archive_or_counts_generation(
-    runtime: Any, monkeypatch: pytest.MonkeyPatch, reason: str
+    runtime: Any, reason: str
 ) -> None:
     """The actual generation handler stops after rendered-proof verification fails."""
     plan = object()
     window, _steps = _window(runtime, plan)
     window._impedance.verify_report_captures.side_effect = ValueError(reason)
-    scratch_paths = []
-
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
-        scratch_paths.append(scratch)
-        return _reports(scratch)
-
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
     runtime.JLCPCBTools.generate_fabrication_data(window)
     window._impedance.verify_report_captures.assert_called_once()
     window.fabrication.zip_gerber_excellon.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
-    assert scratch_paths and all(not path.exists() for path in scratch_paths)
+    (rendered,) = window._impedance.render_reports.call_args_list
+    assert not rendered.args[2].exists()
     assert reason in runtime.wx.MessageBox.call_args.args[0]
     window.fabrication.end_ordinary_generation.assert_called_once()
 
 
 def _reviewed_plan(runtime: Any) -> Any:
     """Prepare a real reviewed configuration in the window's isolated package."""
-    service = sys.modules[runtime.export_impedance_reports.__module__]
-    model = sys.modules[f"{service.__package__}.model"]
+    package = runtime.ImpedanceControls.__module__.rsplit(".", 1)[0]
+    service = importlib.import_module(f"{package}.service")
+    model = importlib.import_module(f"{package}.model")
     snapshot = model.BoardSnapshot(
         ("F.Cu", "B.Cu"),
         (model.Trace("clock", "F.Cu", "CLK", 150000, ((0, 0), (2000000, 0))),),
@@ -161,7 +157,6 @@ def _reviewed_plan(runtime: Any) -> Any:
 )
 def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     runtime: Any,
-    monkeypatch: Any,
     enabled: bool,
     checkpoint: int,
     expected_stage: str,
@@ -183,7 +178,6 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     )
     verification.side_effect = [None] * checkpoint + [error]
     caught_errors: list[BaseException] = []
-    scratch_paths: list[Path] = []
 
     def record_error(*_args: Any) -> None:
         """Observe the exception the real handler logs without replacing it."""
@@ -191,14 +185,7 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
         assert exception is not None
         caught_errors.append(exception)
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
-        """Complete image/workbook staging before the second enabled guard."""
-        scratch_paths.append(scratch)
-        return _reports(scratch)
-
     window.logger.exception.side_effect = record_error
-    exporter = MagicMock(side_effect=export)
-    monkeypatch.setattr(runtime, "export_impedance_reports", exporter)
     runtime.JLCPCBTools.generate_fabrication_data(window)
 
     runtime.wx.MessageBox.assert_called_once()
@@ -228,8 +215,10 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     else:
         window.fabrication.generate_geber.assert_called_once_with(4)
         window.fabrication.generate_excellon.assert_called_once_with()
-    assert exporter.call_count == int(enabled and checkpoint == 1)
-    assert all(not path.exists() for path in scratch_paths)
+    # The reports are complete by the second check of a reviewed board.
+    rendered = window._impedance.render_reports.call_args_list
+    assert len(rendered) == int(enabled and checkpoint == 1)
+    assert all(not call.args[2].exists() for call in rendered)
     window.fabrication.zip_gerber_excellon.assert_not_called()
     window.fabrication.write_cpl.assert_not_called()
     window.fabrication.generate_bom.assert_not_called()
@@ -239,13 +228,11 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
     runtime.wx.EndBusyCursor.assert_called_once_with()
 
 
-def test_disabled_does_not_generate_workbook(runtime: Any, monkeypatch: Any) -> None:
+def test_disabled_does_not_generate_workbook(runtime: Any) -> None:
     """A disabled board follows the existing archive path without image work."""
     window, steps = _window(runtime)
-    export = MagicMock()
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
     runtime.JLCPCBTools.generate_fabrication_data(window)
-    export.assert_not_called()
+    window._impedance.render_reports.assert_not_called()
     window.fabrication.zip_gerber_excellon.assert_called_once_with(())
     assert steps.index("Filling copper zones") < steps.index(
         "Checking controlled-impedance configuration"
@@ -268,7 +255,7 @@ def test_disabled_does_not_generate_workbook(runtime: Any, monkeypatch: Any) -> 
 
 
 def test_zone_fill_precedes_impedance_preflight_so_approval_can_match(
-    runtime: Any, monkeypatch: Any
+    runtime: Any,
 ) -> None:
     """Preflight must see the post-fill board; a dirty fill alone must not open Configure."""
     plan = object()
@@ -287,10 +274,6 @@ def test_zone_fill_precedes_impedance_preflight_so_approval_can_match(
     window.fabrication.fill_zone_regions.side_effect = fill_zones
     window._impedance.preflight.side_effect = preflight
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
-        return _reports(scratch)
-
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
     runtime.JLCPCBTools.generate_fabrication_data(window)
 
     assert observed == ["fill", "preflight"]
@@ -329,7 +312,8 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
     def drc_findings() -> list[Any]:
         assert observed == ["fill", "preflight"]
         observed.append("drc")
-        return runtime.drc_findings(1, ["Clearance violation"])
+        report = runtime.needs_review.__globals__["drc_findings"]
+        return report(1, ["Clearance violation"])
 
     pane = review_pane(runtime.wx.ID_OK if generate_anyway else runtime.wx.ID_CANCEL)
     show = pane.ShowModal
@@ -341,15 +325,11 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
         window.fabrication.generate_geber.assert_not_called()
         return show(dialog)
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
-        return _reports(scratch)
-
     monkeypatch.setattr(pane, "ShowModal", show_findings)
     monkeypatch.setattr(runtime, "GenerationReviewDialog", pane)
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
     window.fabrication.fill_zone_regions.side_effect = fill_zones
     window._impedance.preflight.side_effect = preflight
-    window.drc_review_findings.side_effect = drc_findings
+    window.session.drc_findings.side_effect = drc_findings
 
     runtime.JLCPCBTools.generate_fabrication_data(window)
 
@@ -409,18 +389,13 @@ def test_stale_review_opens_configure_without_generation_error(
 
 
 def test_stale_review_continues_after_configure_restores_approval(
-    runtime: Any, monkeypatch: Any
+    runtime: Any,
 ) -> None:
     """Saving a current approval in Configure lets the same Generate finish."""
     plan = object()
     window, _steps = _window(runtime, plan)
     error = _stale_review_error(runtime)
     window._impedance.preflight.side_effect = [error, plan]
-
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
-        return _reports(scratch)
-
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
 
     runtime.JLCPCBTools.generate_fabrication_data(window)
 
@@ -452,16 +427,15 @@ def test_concurrent_enable_blocks_disabled_archive(runtime: Any) -> None:
     assert "settings changed" in runtime.wx.MessageBox.call_args.args[0]
 
 
-def test_enabled_embeds_workbook_before_scratch_cleanup(
-    runtime: Any, monkeypatch: Any
-) -> None:
+def test_enabled_embeds_workbook_before_scratch_cleanup(runtime: Any) -> None:
     """The workbook exists for packaging and scratch files vanish afterward."""
     plan = object()
     window, steps = _window(runtime, plan)
     paths = []
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def render(_plan: Any, view: Any, scratch: Path) -> ExportArtifacts:
         """Stand in for the separately tested renderer and workbook backend."""
+        assert view is None, "The open board's, without variants"
         (scratch / "snippet.png").write_bytes(b"image")
         reports = _reports(scratch)
         paths.extend((reports.workbook, reports.html_report))
@@ -475,7 +449,7 @@ def test_enabled_embeds_workbook_before_scratch_cleanup(
         assert entries[1].source.read_text(encoding="utf-8") == "<html>report</html>"
         assert entries[1].archive_name == "Required_impedance_control.html"
 
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
+    window._impedance.render_reports.side_effect = render
     window.fabrication.zip_gerber_excellon.side_effect = archive
     runtime.JLCPCBTools.generate_fabrication_data(window)
     runtime.wx.MessageBox.assert_not_called()
@@ -497,13 +471,13 @@ def test_enabled_embeds_workbook_before_scratch_cleanup(
     "failure", ["preflight", "after_hook", "render", "before_zip", "zip"]
 )
 def test_failure_stops_publication_and_restores_controls(
-    runtime: Any, monkeypatch: Any, failure: str
+    runtime: Any, failure: str
 ) -> None:
     """No failed impedance run increments the counter or runs the post hook."""
     window, _steps = _window(runtime, object())
     scratch_paths = []
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def render(_plan: Any, _view: Any, scratch: Path) -> ExportArtifacts:
         """Leave partial files to exercise real temporary-directory cleanup."""
         scratch_paths.append(scratch)
         reports = _reports(scratch)
@@ -511,7 +485,7 @@ def test_failure_stops_publication_and_restores_controls(
             raise RuntimeError("render failed")
         return reports
 
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
+    window._impedance.render_reports.side_effect = render
     if failure == "preflight":
         window._impedance.preflight.side_effect = RuntimeError("invalid setup")
     elif failure == "after_hook":
@@ -539,7 +513,7 @@ def test_failure_stops_publication_and_restores_controls(
             "Checking controlled-impedance configuration\n\ninvalid setup"
         )
         window.fabrication.fill_zone_regions.assert_called_once()
-        window.drc_review_findings.assert_not_called()
+        window.session.drc_findings.assert_not_called()
         window.run_generate_hook.assert_not_called()
         window._impedance.on_configure.assert_not_called()
     if failure != "zip":
@@ -571,13 +545,14 @@ def test_parts_store_initialization_preserves_assignment_migration(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=board_lock(runtime.PluginSession),
+            check_board=MagicMock(),
+            backend=object(),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
         pcbnew=SimpleNamespace(GetBoard=lambda: board),
-        _legacy_board=lambda: board,
         _impedance=SimpleNamespace(attach_store=MagicMock()),
         library=SimpleNamespace(state=object()),
     )
@@ -632,7 +607,7 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(),
+            lock=board_lock(runtime.PluginSession),
             check_board=MagicMock(),
             backend=WindowBackend(provider),
         ),
@@ -640,10 +615,9 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
         pcbnew=provider,
-        _legacy_board=lambda: board,
     )
-    window._impedance = runtime.ImpedanceControls(
-        window, MagicMock(), window.session.backend
+    window._impedance = open_controls(
+        runtime, window, MagicMock(), window.session.backend
     )
     runtime.JLCPCBTools.init_store(window)
 
@@ -674,13 +648,14 @@ def test_variant_store_attaches_impedance_before_controller_startup(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=board_lock(runtime.PluginSession),
+            check_board=MagicMock(),
+            backend=object(),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
         pcbnew=SimpleNamespace(GetBoard=lambda: board),
-        _legacy_board=lambda: board,
         _impedance=SimpleNamespace(attach_store=MagicMock()),
     )
 
@@ -729,7 +704,9 @@ def test_variant_store_recovery_reattaches_disabled_impedance_controls(
         project_path=str(tmp_path),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=board_lock(runtime.PluginSession),
+            check_board=MagicMock(),
+            backend=object(),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
@@ -761,7 +738,7 @@ def _storage_window(runtime: Any, tmp_path: Path) -> SimpleNamespace:
     window = SimpleNamespace(
         _variant_mode=False,
         session=SimpleNamespace(
-            lock=runtime.BoardLock(),
+            lock=board_lock(runtime.PluginSession),
             check_board=MagicMock(),
             backend=object(),
             footprints=MagicMock(),
@@ -769,7 +746,6 @@ def _storage_window(runtime: Any, tmp_path: Path) -> SimpleNamespace:
         project_path=str(tmp_path),
         fabrication=object(),
         pcbnew=SimpleNamespace(GetBoard=lambda: board),
-        _legacy_board=lambda: board,
         assembly_lookup=SimpleNamespace(invalidate=MagicMock()),
         _assembly_metadata_cache=MagicMock(return_value=object()),
         _migrate_legacy_assignments=MagicMock(),

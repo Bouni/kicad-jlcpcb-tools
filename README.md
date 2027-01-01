@@ -571,7 +571,7 @@ Standalone mode is under development.
 
 ### Limitations
 
-- All board / footprint / value data are hardcoded stubs, see standalone_impl.py
+- The board is a demo with one part, held in memory (see `__main__.py`), so the files it generates hold placeholder text
 
 ### How to use
 

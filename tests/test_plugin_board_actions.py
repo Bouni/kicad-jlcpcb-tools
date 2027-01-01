@@ -137,7 +137,7 @@ def harness() -> Iterator[Any]:
         def __init__(self) -> None:
             self.defaults()
 
-    def make_window(parent: Any, **kwargs: Any) -> Any:
+    def make_window(parent: Any, backend: Any) -> Any:
         if state.open_failure is not None:
             raise state.open_failure
 
@@ -148,7 +148,7 @@ def harness() -> Iterator[Any]:
             window.iconized = value
 
         window = SimpleNamespace(
-            commit=kwargs.get("commit", lambda action: action()),
+            commit=backend._commit,
             Center=lambda: None,
             shown=False,
             iconized=False,

@@ -11,6 +11,7 @@ that fails returns a record that says why.
 
 from typing import Any, Optional
 
+from ..guards import Check, each, unguarded
 from ..records import CoupledNets, NetClassFacts, NetClassMembership, NetClassSettings
 
 _PCB_PARAMETERS = (
@@ -37,6 +38,11 @@ def _call(value: Any, name: str, *arguments: Any) -> Any:
     if not callable(getter):
         raise _UnreadableNets(f"KiCad does not expose {name} for net classes.")
     return getter(*arguments)
+
+
+def _nets_by_name(board: Any, check: Check) -> Any:
+    """Return a board's nets by name, in the two steps GetNetsByName takes at once."""
+    return check(_call(check(_call(board, "GetNetInfo")), "NetsByName"))
 
 
 def _name(value: Any, label: str, allow_empty: bool = False) -> str:
@@ -151,9 +157,13 @@ def _constituents(native: Any) -> tuple[tuple[str, ...], tuple[Any, ...]]:
     return tuple(sorted(names)), values
 
 
-def _read_net_classes(board: Any) -> NetClassFacts:
+def _read_net_classes(board: Any, check: Check) -> NetClassFacts:
     """Resolve every named board net, retaining configured unrouted classes."""
-    settings = getattr(_call(board, "GetDesignSettings"), "m_NetSettings", None)
+    check()
+    design_settings = check(_call(board, "GetDesignSettings"))
+    # These are a shared pointer, as is each net class they give, so they are
+    # still there once the board is gone.
+    settings = getattr(design_settings, "m_NetSettings", None)
     configured_classes = _map_values(
         _call(settings, "GetNetclasses"), "configured net classes"
     )
@@ -171,9 +181,11 @@ def _read_net_classes(board: Any) -> NetClassFacts:
 
     memberships: dict[str, NetClassMembership] = {}
     net_codes: set[int] = set()
-    for net in _map_values(_call(board, "GetNetsByName"), "board nets"):
-        name = _name(_call(net, "GetNetname"), "net name", allow_empty=True)
-        code = _integer(_call(net, "GetNetCode"), "net code")
+    check()
+    native_nets = _nets_by_name(board, check)
+    for net in each(_map_values(native_nets, "board nets"), check):
+        name = _name(check(_call(net, "GetNetname")), "net name", allow_empty=True)
+        code = _integer(check(_call(net, "GetNetCode")), "net code")
         if not name or code == 0:
             continue
         if name in memberships or code in net_codes or code < 0:
@@ -190,11 +202,12 @@ def _read_net_classes(board: Any) -> NetClassFacts:
     return NetClassFacts(tuple(definitions.items()), tuple(memberships.values()))
 
 
-def read_net_classes(board: Any) -> NetClassFacts:
+def read_net_classes(board: Any, check: Check = unguarded) -> NetClassFacts:
     """Read the board's net classes and which of them each named net has."""
     try:
-        return _read_net_classes(board)
+        return _read_net_classes(board, check)
     except Exception as error:
+        check()  # A board that is gone can answer with an error too.
         return NetClassFacts(error=str(error) or repr(error))
 
 
@@ -206,14 +219,14 @@ def _pair_getter(value: Any, method: str) -> Any:
     return getter
 
 
-def _pair_identity(native: Any) -> tuple[str, int]:
+def _pair_identity(native: Any, check: Check) -> tuple[str, int]:
     """Copy the native net identity and reject malformed or unassigned partners."""
     name = _name(
-        _pair_getter(native, "GetNetname")(),
+        check(_pair_getter(native, "GetNetname")()),
         "differential-pair net name",
         allow_empty=True,
     )
-    code = _pair_getter(native, "GetNetCode")()
+    code = check(_pair_getter(native, "GetNetCode")())
     if isinstance(code, bool) or not isinstance(code, int) or code < 0:
         raise _UnreadableNets("KiCad returned an invalid differential-pair net code.")
     if bool(name) != (code > 0):
@@ -223,14 +236,15 @@ def _pair_identity(native: Any) -> tuple[str, int]:
     return name, code
 
 
-def _read_coupled_nets(board: Any) -> CoupledNets:
+def _read_coupled_nets(board: Any, check: Check) -> CoupledNets:
     """Resolve known nets once each, then verify that pairing is reciprocal."""
     coupled_net = getattr(board, "DpCoupledNet", None)
     if not callable(coupled_net):
         raise _UnreadableNets(
             "KiCad does not expose native differential-pair recognition (DpCoupledNet)."
         )
-    native_map = _pair_getter(board, "GetNetsByName")()
+    check()
+    native_map = _nets_by_name(board, check)
     # Installed SWIG map.items() produces opaque owned wxString keys; values()
     # exposes typed NETINFO_ITEM wrappers whose direct getters return strings.
     native_values = tuple(_pair_getter(native_map, "values")())
@@ -238,8 +252,8 @@ def _read_coupled_nets(board: Any) -> CoupledNets:
     codes = {}
     seen_names: set[str] = set()
     seen_codes: set[int] = set()
-    for native in native_values:
-        name, code = _pair_identity(native)
+    for native in each(native_values, check):
+        name, code = _pair_identity(native, check)
         if name in seen_names or code in seen_codes:
             raise _UnreadableNets(
                 "KiCad returned duplicate differential-pair net identities."
@@ -251,14 +265,14 @@ def _read_coupled_nets(board: Any) -> CoupledNets:
         nets[name] = native
         codes[name] = code
     partners: dict[str, Optional[str]] = {}
-    for name, native in nets.items():
+    for name, native in each(nets.items(), check):
         # The installed borrowed NETINFO_ITEM result is Python None for null.
         # No ownership promotion, mutation or secondary local suffix rule.
-        mate = coupled_net(native)
+        mate = check(coupled_net(native))
         if mate is None:
             partners[name] = None
             continue
-        mate_name, mate_code = _pair_identity(mate)
+        mate_name, mate_code = _pair_identity(mate, check)
         if not mate_name or mate_name not in codes or codes[mate_name] != mate_code:
             raise _UnreadableNets(
                 f"KiCad returned an unknown partner for net '{name}'."
@@ -279,9 +293,10 @@ def _read_coupled_nets(board: Any) -> CoupledNets:
     return CoupledNets(tuple(nets), tuple(sorted(pairs)))
 
 
-def read_coupled_nets(board: Any) -> CoupledNets:
+def read_coupled_nets(board: Any, check: Check = unguarded) -> CoupledNets:
     """Read which named nets KiCad pairs as differential."""
     try:
-        return _read_coupled_nets(board)
+        return _read_coupled_nets(board, check)
     except Exception as error:
+        check()
         return CoupledNets(error=str(error) or repr(error))

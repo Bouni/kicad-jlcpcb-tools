@@ -1,20 +1,33 @@
 """Reuse only pure serialized-record work while rereading live context each time."""
 
-from collections.abc import Iterator
-from pathlib import Path
+from collections.abc import Iterable, Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from impedance import pcbnew_adapter as adapter
 from impedance.model import BoardSnapshot
 from impedance.render_context import unplotted_layers
 from impedance.review_tracking import source_fingerprint
+from kicad_backend import BackendError
 from kicad_backend.swig import context_records
+from tests.impedance_snapshot_support import snapshot_board
 from tests.test_impedance_context_fidelity import ContextZone
 from tests.test_impedance_pcbnew_copper_features import LayerPad, LayerVia
 from tests.test_impedance_text_context import NativeText
+
+
+def _digest(
+    board: Any, vias: Iterable[Any], layers: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Return what the context digest hashes of a board, in the order it does."""
+    return tuple(
+        sorted(
+            context_records.read_context_records(
+                board, board.module, vias, unplotted_layers(layers)
+            )
+        )
+    )
 
 
 class _ContextBoard:
@@ -74,8 +87,8 @@ class _ContextBoard:
         self.settings_reads += 1
         return SimpleNamespace(GetBoardThickness=lambda: self.thickness)
 
-    def digest(self, layers: tuple[str, ...] = ("F.Cu", "B.Cu")) -> str:
-        return adapter._context_digest(self, self.module, (), layers)
+    def digest(self, layers: tuple[str, ...] = ("F.Cu", "B.Cu")) -> tuple[str, ...]:
+        return _digest(self, (), layers)
 
 
 @pytest.fixture(autouse=True)
@@ -132,16 +145,12 @@ def test_repeated_fresh_context_reads_normalize_identical_records_once(
     assert reads == [record], "The exact same pure native record was parsed again"
 
 
-def test_warm_record_cache_cannot_hide_live_or_external_context_changes(
-    tmp_path: Path,
-) -> None:
-    """Effective text, settings, source bytes, layers and project files stay live."""
+def test_warm_record_cache_cannot_hide_live_context_changes() -> None:
+    """Effective text, settings, source bytes and layers stay live."""
     board = _ContextBoard(
         "GetFootprints",
         '(footprint "native" (fp_line (start 0 0) (end 1 1) (layer "In1.Cu")))',
     )
-    board_path = tmp_path / "board.kicad_pcb"
-    board.GetFileName = lambda: str(board_path)
     current = board.digest()
     assert board.digest() == current
     board.text.context["VERSION"] = "revision C"
@@ -155,10 +164,6 @@ def test_warm_record_cache_cannot_hide_live_or_external_context_changes(
     board.item.serialized = board.item.serialized.replace("end 1 1", "end 2 1")
     # Inactive copper graphics are intentionally absent from the digest.
     assert board.digest() == current
-    changed = board.digest(("F.Cu", "In1.Cu", "B.Cu"))
-    assert changed != current
-    current = changed
-    (tmp_path / "project.kicad_pro").write_text('{"text_variables":{"REV":"D"}}')
     assert board.digest(("F.Cu", "In1.Cu", "B.Cu")) != current
 
 
@@ -236,7 +241,7 @@ def test_warm_pure_records_never_mask_fresh_native_getter_failure(
         else board
     )
     monkeypatch.setattr(target, boundary, fail)
-    with pytest.raises((adapter.BoardSnapshotError, RuntimeError), match="native read"):
+    with pytest.raises(RuntimeError, match="native read"):
         board.digest()
 
 
@@ -245,7 +250,7 @@ def test_missing_native_serializer_is_still_rejected_after_a_warm_read() -> None
     board = _ContextBoard("GetFootprints", '(footprint "native" (at 1 2))')
     board.digest()
     del board.module.PCB_IO_KICAD_SEXPR
-    with pytest.raises(adapter.BoardSnapshotError, match="fingerprint PCB context"):
+    with pytest.raises(BackendError, match="fingerprint PCB context"):
         board.digest()
 
 
@@ -273,7 +278,7 @@ def test_failed_record_normalization_is_never_retained(
     monkeypatch.setattr(context_records, "record_tokens", observed)
     messages = []
     for _ in range(2):
-        with pytest.raises(adapter.BoardSnapshotError) as error:
+        with pytest.raises(BackendError) as error:
             board.digest()
         messages.append(str(error.value))
     assert messages[0] == messages[1]
@@ -487,8 +492,8 @@ def test_full_snapshot_reads_changed_pad_geometry_despite_identical_context_text
     board.module.PAD_SHAPE_CIRCLE = 0
     board.module.PAD_SHAPE_OVAL = 1
     board.module.PAD_SHAPE_RECT = 2
-    original = adapter.snapshot_board(board, board.module)
-    assert adapter.snapshot_board(board, board.module) == original
+    original = snapshot_board(board, board.module)
+    assert snapshot_board(board, board.module) == original
     pad.reads.clear()
     if changed == "size":
         pad.sizes[0] = (1_200_000, 900_000)
@@ -496,7 +501,7 @@ def test_full_snapshot_reads_changed_pad_geometry_despite_identical_context_text
         pad.shapes[0] = 1
     else:
         pad.positions[0] = (600_000, 100_000)
-    current = adapter.snapshot_board(board, board.module)
+    current = snapshot_board(board, board.module)
     assert current.context_digest == original.context_digest
     assert current.copper_features != original.copper_features
     assert source_fingerprint(current) != source_fingerprint(original)
@@ -535,8 +540,8 @@ def test_generator_and_via_records_remain_fresh_with_modern_or_legacy_serializer
 
     monkeypatch.setattr(context_records, "_without_fill_cache", observed)
 
-    def digest() -> str:
-        return adapter._context_digest(board, board.module, vias, ("F.Cu", "B.Cu"))
+    def digest() -> tuple[str, ...]:
+        return _digest(board, vias, ("F.Cu", "B.Cu"))
 
     original = digest()
     first_reads = board.formats, board.outputs
@@ -704,7 +709,7 @@ def test_full_snapshot_reads_item_wide_native_values_once_per_boundary(
 ) -> None:
     """Repeated layer flashes must not duplicate successful item-wide native reads."""
     board, pad, via = _geometry_snapshot_fixture()
-    snapshot = adapter.snapshot_board(board, board.module)
+    snapshot = snapshot_board(board, board.module)
     assert len(snapshot.copper_features) == 4
     counts = {
         "tracks": board.track_reads,
@@ -724,13 +729,13 @@ def test_repeated_snapshots_reread_item_wide_native_values_and_preserve_exact_ou
 ):
     """Only one synchronous walk shares values; subsequent reads observe all edits."""
     board, pad, via = _geometry_snapshot_fixture()
-    original: BoardSnapshot = adapter.snapshot_board(board, board.module)
-    assert adapter.snapshot_board(board, board.module) == original
+    original: BoardSnapshot = snapshot_board(board, board.module)
+    assert snapshot_board(board, board.module) == original
     pad.uuid = "edited-pad"
     pad.rotation = 45.0
     via.uuid = "edited-via"
     via.position = (100_000, 200_000)
-    current = adapter.snapshot_board(board, board.module)
+    current = snapshot_board(board, board.module)
     assert current.context_digest == original.context_digest
     assert source_fingerprint(current) != source_fingerprint(original)
     assert {feature.feature_id for feature in current.copper_features} == {
@@ -752,41 +757,32 @@ def test_repeated_snapshots_reread_item_wide_native_values_and_preserve_exact_ou
     assert pad.uuid_reads == via.uuid_reads == 3
 
 
-@pytest.mark.parametrize("getter", ["pad-rotation", "via-position"])
-def test_failed_item_wide_getter_is_retried_on_later_layers_and_next_snapshot(
-    getter: str,
+@pytest.mark.parametrize("failure", ["raises", "not-finite"])
+@pytest.mark.parametrize("kind", ["pad", "via"])
+def test_an_unreadable_item_has_no_lands_until_it_can_be_read_again(
+    kind: str, failure: str
 ) -> None:
-    """Only successful precise native values may be reused inside a layer walk."""
+    """A pad without its angle, or a via without its place, covers nothing."""
     board, pad, via = _geometry_snapshot_fixture()
     owner, name = (
-        (pad, "GetOrientationDegrees")
-        if getter == "pad-rotation"
-        else (via, "GetPosition")
+        (pad, "GetOrientationDegrees") if kind == "pad" else (via, "GetPosition")
     )
     original = getattr(owner, name)
-    calls = []
 
-    def transient() -> Any:
-        calls.append(getter)
-        if len(calls) == 1:
-            raise RuntimeError("one native read failed")
-        return original()
+    def unreadable() -> Any:
+        if failure == "raises":
+            raise RuntimeError("native read failed")
+        return SimpleNamespace(x=float("nan"), y=0) if kind == "via" else float("nan")
 
-    setattr(owner, name, transient)
-    first = adapter.snapshot_board(board, board.module)
-    kind = "pad" if getter == "pad-rotation" else "via"
-    assert [
-        feature.layer for feature in first.copper_features if feature.kind == kind
-    ] == ["B.Cu"]
-    assert len(calls) == 2
-    second = adapter.snapshot_board(board, board.module)
-    assert {
-        feature.layer for feature in second.copper_features if feature.kind == kind
-    } == {
-        "F.Cu",
-        "B.Cu",
-    }
-    assert len(calls) == 3
+    def kinds() -> list[str]:
+        """Say what kind each land of a fresh snapshot is of."""
+        features = snapshot_board(board, board.module).copper_features
+        return sorted(feature.kind for feature in features)
+
+    setattr(owner, name, unreadable)
+    assert kinds() == ["via" if kind == "pad" else "pad"] * 2
+    setattr(owner, name, original)
+    assert kinds() == ["pad", "pad", "via", "via"]
 
 
 @pytest.mark.parametrize(
@@ -804,21 +800,7 @@ def test_snapshot_output_matches_frozen_preoptimization_geometry_and_ids(
         monkeypatch.setattr(_SnapshotPad, "m_Uuid", None)
         monkeypatch.setattr(_SnapshotVia, "m_Uuid", None)
     board, _pad, _via = _geometry_snapshot_fixture()
-    assert (
-        source_fingerprint(adapter.snapshot_board(board, board.module))
-        == legacy_fingerprint
-    )
-
-
-def test_nonfinite_rotation_is_retried_instead_of_reused_on_another_layer() -> None:
-    """A returned NaN is not successful native geometry evidence."""
-    board, pad, _via = _geometry_snapshot_fixture()
-    rotations = iter((float("nan"), 30.0))
-    pad.GetOrientationDegrees = lambda: next(rotations)
-    snapshot = adapter.snapshot_board(board, board.module)
-    flashes = [feature for feature in snapshot.copper_features if feature.kind == "pad"]
-    assert len(flashes) == 1
-    assert (flashes[0].layer, flashes[0].rotation_deg) == ("B.Cu", 30.0)
+    assert source_fingerprint(snapshot_board(board, board.module)) == legacy_fingerprint
 
 
 @pytest.mark.parametrize("kind", ["pad", "via"])
@@ -827,7 +809,7 @@ def test_new_native_uuid_read_failure_still_propagates_after_a_successful_snapsh
 ) -> None:
     """Native UUID errors retain their existing fail-closed snapshot behavior."""
     board, pad, via = _geometry_snapshot_fixture()
-    adapter.snapshot_board(board, board.module)
+    snapshot_board(board, board.module)
 
     def fail() -> str:
         raise RuntimeError("native UUID is no longer readable")
@@ -835,4 +817,4 @@ def test_new_native_uuid_read_failure_still_propagates_after_a_successful_snapsh
     item = pad if kind == "pad" else via
     item._uuid = fail
     with pytest.raises(RuntimeError, match="UUID is no longer readable"):
-        adapter.snapshot_board(board, board.module)
+        snapshot_board(board, board.module)

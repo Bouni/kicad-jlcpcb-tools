@@ -5,6 +5,7 @@ from dataclasses import replace
 import sqlite3
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -52,6 +53,17 @@ def test_another_board_is_refused_and_the_held_snapshot_kept(
         with pytest.raises(app.api.BoardChanged) as raised:
             session.check_board()
         assert str(raised.value) == app.api.BOARD_REPLACED
+
+
+def test_another_boards_placeholders_are_not_counted(app: SimpleNamespace) -> None:
+    """Their number decides how this board is ordered."""
+    session = app.session(app.fake.component("R1"))
+    session.backend.count_order_number_placeholders = MagicMock()
+    session.backend.board = app.fake.board_info(token="another-board")
+
+    with pytest.raises(app.api.BoardChanged):
+        session.count_order_number_placeholders()
+    session.backend.count_order_number_placeholders.assert_not_called()
 
 
 def test_a_closed_board_is_refused_until_the_plugin_is_reopened(
@@ -441,3 +453,39 @@ def test_an_operation_whose_board_read_fails_stops_before_writing(
     ]
     assert session.backend.applied == []
     assert not session.lock.tripped
+
+
+def test_a_view_selects_footprints_on_the_sessions_board(
+    app: SimpleNamespace,
+) -> None:
+    """Another board keeps its selection, and trips the lock as a read does."""
+    session = app.session(app.fake.component("R1"), app.fake.component("R2"))
+    r1, r2 = (component.key for component in session.read_board().components)
+
+    session.select([r2])
+    assert session.backend.selected == (r2,)
+
+    session.backend.board = app.fake.board_info(token="another-board")
+    with pytest.raises(app.api.BoardChanged, match="Reopen JLCPCB Tools"):
+        session.select([r1])
+    assert session.backend.selected == (r2,)
+    assert session.lock.tripped
+
+
+def test_a_selection_that_fails_is_only_logged(
+    app: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing the plugin does rests on what the editor shows as selected."""
+    session = app.session(app.fake.component("R1"))
+
+    def fail(_keys: object) -> None:
+        raise RuntimeError("no footprints")
+
+    monkeypatch.setattr(session.backend, "select", fail)
+
+    session.select([])
+
+    assert "Could not select PCB footprints: no footprints" in caplog.text
+    assert not session.lock.tripped and not session.notices

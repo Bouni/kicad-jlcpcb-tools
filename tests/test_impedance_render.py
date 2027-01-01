@@ -13,25 +13,19 @@ import re
 import struct
 from types import SimpleNamespace
 from typing import Any, Optional
-import weakref
 from xml.etree import ElementTree as ET
 
 import pytest
 
 from impedance import render as renderer_module
+from impedance.board_snapshot import sample_arc
 from impedance.model import BoardSnapshot, Bounds, Section, Trace
-from impedance.pcbnew_adapter import (
-    BoardSnapshotError,
-    copper_layers,
-    sample_arc,
-    snapshot_board,
-)
+from impedance.project_context import ProjectContextError
 from impedance.render import (
     RenderError,
     SectionRenderer,
     _wx_rasterize,
     annotated_svg,
-    board_outline_bounds,
     section_viewport,
 )
 from kicad_backend import BackendError
@@ -40,16 +34,13 @@ from kicad_backend.swig.context_records import (
     _footprint_context_record,
     _without_fill_cache,
 )
+from kicad_backend.swig.copper import copper_layers
+from tests.impedance_render_support import SVG, THEME, LayerSvgs, section_renderer
+from tests.impedance_snapshot_support import snapshot_board
 from tests.test_impedance_controls import harness as _capture_harness
 from tests.test_impedance_text_context import Footprint, NativeText
 
 capture_harness = _capture_harness
-
-SVG = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="240mm" height="120mm" '
-    'viewBox="0 0 24000 12000"><path d="M 10000,4000 L 11000,4000" '
-    'fill="none" stroke="#c83434" stroke-width="20"/></svg>'
-)
 
 
 def _svg_paint(node: ET.Element) -> dict[str, str]:
@@ -272,13 +263,12 @@ def test_native_trace_png_reuses_prepared_layer_before_applying_emphasis(
         )
         + "</svg>",
     )
-    module = pcbnew()
-    fake_plotter(module, tmp_path, sources={0: native})
     config, snapshot = _config(), _parallel(250_000)
     entry = spacing_review_entries(
         config, snapshot, analyze(config, snapshot).sections
     )[0]
-    with SectionRenderer(FakeBoard(), module) as renderer:
+    plotter = LayerSvgs({"F.Cu": native})
+    with section_renderer(plotter) as renderer:
         renderer.spacing_svg(entry)
         full = renderer.svg(section())
         expected_bitmap = svg.SVGimage.CreateFromBytes(full.encode()).ConvertToBitmap(
@@ -308,7 +298,8 @@ def test_native_trace_png_reuses_prepared_layer_before_applying_emphasis(
         renderer.render(section(), destination)
         actual = wx.Image(str(destination))
         assert bytes(actual.GetData()) == bytes(expected.GetData())
-        assert emphasized == [1]
+        # One of the 501 shapes on F.Cu, and the only one of each layer around it.
+        assert emphasized == [len(plotter.plotted)] == [4]
         assert parsed == []
         monkeypatch.setattr(renderer_module, "_emphasize_native_traces", emphasize)
         assert renderer.svg(section()) == full
@@ -340,8 +331,6 @@ def test_native_png_respects_public_svg_overrides(
     wx = pytest.importorskip("wx")
     app = wx.GetApp() or wx.App(False)
     assert app
-    module = pcbnew()
-    fake_plotter(module, tmp_path)
     config, snapshot = _config(), _parallel(250_000)
     entry = spacing_review_entries(
         config, snapshot, analyze(config, snapshot).sections
@@ -366,7 +355,7 @@ def test_native_png_respects_public_svg_overrides(
             {method: lambda *args, **kwargs: supplied},
         )
     )
-    with renderer_type(FakeBoard(), module) as renderer:
+    with section_renderer(kind=renderer_type) as renderer:
         if scope == "instance":
             monkeypatch.setattr(renderer, method, lambda *args, **kwargs: supplied)
         destination = tmp_path / "override.png"
@@ -406,39 +395,26 @@ def test_wrapped_four_argument_default_backend_keeps_public_svg_contract(
 
     if not explicit:
         monkeypatch.setattr(renderer_module, "_wx_rasterize", four_arguments)
-    module = pcbnew()
-    fake_plotter(module, tmp_path)
     config, snapshot = _config(), _parallel(250_000)
     entry = spacing_review_entries(
         config, snapshot, analyze(config, snapshot).sections
     )[0]
-    with SectionRenderer(
-        FakeBoard(), module, rasterizer=four_arguments if explicit else None
-    ) as renderer:
+    with section_renderer(rasterizer=four_arguments if explicit else None) as renderer:
         expected = renderer.spacing_svg(entry)
         renderer.render_spacing(entry, tmp_path / "wrapped.png")
     assert captured == [expected]
 
 
 @pytest.fixture(autouse=True)
-def detached_render_board(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
-    """Keep native-copy mechanics in their own suite while tracking renderer ownership."""
-    copies = []
-
-    def copy_board(board: Any, pcbnew_module: Any) -> Any:
-        """Return a distinct board and record every requested copy."""
-        assert pcbnew_module is not None
-        detached = deepcopy(board)
-        copies.append((board, detached))
-        return SimpleNamespace(board=detached, close=lambda: None)
-
-    monkeypatch.setattr(renderer_module, "copy_for_render", copy_board, raising=False)
+def selected_theme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[renderer_module.ThemeContext]:
+    """Keep one theme selected in KiCad, which a test can replace in the list."""
+    themes = [THEME]
     monkeypatch.setattr(
-        renderer_module,
-        "read_theme_context",
-        lambda module: renderer_module.ThemeContext("_builtin_default", "#001023"),
+        renderer_module, "read_theme_context", lambda _settings_dir: themes[-1]
     )
-    return copies
+    return themes
 
 
 class FakeTrack:
@@ -528,7 +504,7 @@ class FakeBoard:
 
     def GetEnabledLayers(self) -> Any:
         """Return the layer stack in physical order."""
-        return SimpleNamespace(CuStack=lambda: self.layers)
+        return SimpleNamespace(CuStack=lambda: self.layers, Seq=lambda: self.layers)
 
     def GetFootprints(self) -> tuple[Any, ...]:
         """Return serialized context placeholders."""
@@ -722,7 +698,7 @@ def test_hidden_field_edits_preserve_saved_approval_and_cached_captures(
     controls = SimpleNamespace(
         _selected_output_variant=lambda: None,
         _snapshot=lambda: metadata_snapshot(board),
-        parent=SimpleNamespace(pcbnew=SimpleNamespace(GetBoard=lambda: board)),
+        board_path="",
         backend=FakeBackend(),
     )
     captures = capture_harness.integration.CaptureSession(controls, tmp_path)
@@ -1177,7 +1153,7 @@ def test_missing_context_serializer_fails_with_actionable_error() -> None:
     """Do not silently review an incomplete board fingerprint."""
     module = pcbnew()
     del module.PCB_IO_KICAD_SEXPR
-    with pytest.raises(BoardSnapshotError, match="fingerprint PCB context"):
+    with pytest.raises(BackendError, match="fingerprint PCB context"):
         snapshot_board(FakeBoard(context=(SimpleNamespace(serialized="pad"),)), module)
 
 
@@ -1214,7 +1190,7 @@ def test_invalid_external_project_is_an_actionable_snapshot_error(
     board = FakeBoard()
     board.GetFileName = lambda: str(tmp_path / "board.kicad_pcb")
     (tmp_path / "project.kicad_pro").write_text("{malformed", encoding="utf-8")
-    with pytest.raises(BoardSnapshotError, match="project|Project"):
+    with pytest.raises(ProjectContextError, match="project|Project"):
         snapshot_board(board, pcbnew())
 
 
@@ -1274,21 +1250,10 @@ def test_stackup_changes_invalidate_review_but_plot_preferences_do_not() -> None
     class Serializer(FakeSerializer):
         """Support formatting to a caller-owned memory buffer."""
 
-        def LoadBoard(
-            self,
-            filename: str,
-            append_to: Any = None,
-            properties: Any = None,
-            project: Any = None,
-        ) -> Any:
-            """Return an empty board through the native file-loader constructor path."""
-            assert append_to is None and properties is None and project is None
-            assert (
-                Path(filename)
-                .read_text(encoding="utf-8")
-                .lstrip()
-                .startswith("(kicad_pcb")
-            )
+        def DoLoad(self, content: str, *nothing: Any) -> Any:
+            """Return an empty board that belongs to no project."""
+            assert content.startswith("(kicad_pcb")
+            assert nothing == (None, None, None, 0)
             return SettingsBoard()
 
         def FormatBoardToFormatter(self, output: Output, board: Any) -> None:
@@ -1299,7 +1264,11 @@ def test_stackup_changes_invalidate_review_but_plot_preferences_do_not() -> None
     class SettingsBoard(FakeBoard):
         """Copy settings into a detached board while retaining live geometry."""
 
-        thisown = False
+        this, thisown = None, False
+
+        @staticmethod
+        def __swig_destroy__(_this: Any) -> None:
+            """Release the board."""
 
         def GetDesignSettings(self) -> str:
             """Return a simple value representing the live stackup."""
@@ -1311,17 +1280,19 @@ def test_stackup_changes_invalidate_review_but_plot_preferences_do_not() -> None
 
         def SetEnabledLayers(self, layers: Any) -> None:
             """Copy enabled runtime layer IDs."""
-            self.layers = tuple(layers.CuStack())
+            self.layers = tuple(layers.Seq())
+
+        def __getattr__(self, name: str) -> Any:
+            """Take and give every other setting as a value of no interest."""
+            if name[3:] in {"PageSettings", "TitleBlock", "Properties"}:
+                return lambda *_value: None
+            if name in {"GetLayerName", "GetLayerType", "SetLayerName", "SetLayerType"}:
+                return lambda *_values: None
+            raise AttributeError(name)
 
     module = pcbnew()
     module.PCB_IO_KICAD_SEXPR, module.STRING_FORMATTER = Serializer, Output
-
-    def unusable_board_constructor() -> None:
-        """Fail if fingerprinting depends on the constructor that returns null in KiCad."""
-        raise AssertionError("Fingerprinting must use the raw native board loader.")
-
-    module.BOARD = unusable_board_constructor
-    setattr(unusable_board_constructor, "__swig_destroy__", lambda board: None)
+    module.STRING_LINE_READER = lambda content, _name: content
     board = SettingsBoard()
     board.serialized = '(kicad_pcb (general (thickness 1.6)) (layers (0 "F.Cu" signal)) (setup (stackup (layer "F.Cu" (thickness 0.035))) (pcbplotparams (outputdirectory "old"))))'
     original = snapshot_board(board, module)
@@ -1966,18 +1937,6 @@ def test_whole_route_zoom_expands_with_length_not_copper_width() -> None:
     assert widths == sorted(set(widths))
 
 
-def test_outline_bounds_use_board_edges_not_page_size() -> None:
-    """Use native board extent for the crop instead of the SVG page size."""
-    box = SimpleNamespace(
-        GetX=lambda: -10, GetY=lambda: 20, GetWidth=lambda: 200, GetHeight=lambda: 100
-    )
-    board = SimpleNamespace(GetBoardEdgesBoundingBox=lambda: box)
-    assert board_outline_bounds(board) == (-10, 20, 190, 120)
-    assert board_outline_bounds(object()) is None
-    box.GetWidth = lambda: 0
-    assert board_outline_bounds(board) is None
-
-
 @pytest.mark.parametrize(
     "bounds", [(0, 0, 0, 1), (0, 0, 1, 0), (0, 0, float("inf"), 10)]
 )
@@ -2504,154 +2463,6 @@ def test_context_layer_names_omit_fabrication_layers() -> None:
     )
 
 
-def test_native_palette_ignores_unloaded_live_and_snapshot_options() -> None:
-    """Non-null default plot palettes cannot override the configured native theme."""
-    original_palette, default_palette = object(), object()
-    original = SimpleNamespace(ColorSettings=lambda: original_palette)
-    detached = SimpleNamespace(ColorSettings=lambda: default_palette)
-    assert (
-        renderer_module._native_color_settings(
-            SimpleNamespace(GetColorSettings=lambda name: default_palette),
-            detached,
-            original,
-        )
-        is default_palette
-    )
-
-
-def test_native_palette_falls_back_to_known_builtin_theme() -> None:
-    """Use KiCad's own palette when neither source nor controller exposes one."""
-    requests = []
-    palette = object()
-
-    def get_color_settings(name: str) -> object:
-        """Record the precise native theme identifier."""
-        requests.append(name)
-        return palette
-
-    module = SimpleNamespace(GetColorSettings=get_color_settings)
-    assert renderer_module._native_color_settings(module, SimpleNamespace()) is palette
-    assert requests == ["_builtin_default"]
-
-
-def fake_plotter(
-    module: Any,
-    tmp_path: Path,
-    fail: Optional[str] = None,
-    sources: Optional[dict[int, str]] = None,
-) -> list[Any]:
-    """Install an isolated fake plot-controller factory and return its instances."""
-    instances = []
-    stroke_mode = 17
-
-    class Options:
-        """Capture only controller-local configuration changes."""
-
-        def __init__(self) -> None:
-            self.values: dict[str, Any] = {}
-
-        def __getattr__(self, name: str) -> Any:
-            """Expose only setters audited in KiCad's installed native bindings."""
-            if name not in {
-                "SetOutputDirectory",
-                "SetFormat",
-                "SetUseAuxOrigin",
-                "SetScale",
-                "SetScaleSelection",
-                "SetAutoScale",
-                "SetMirror",
-                "SetNegative",
-                "SetPlotFrameRef",
-                "SetPlotValue",
-                "SetPlotReference",
-                "SetPlotFPText",
-                "SetBlackAndWhite",
-                "SetSvgFitPageToBoard",
-                "SetA4Output",
-                "SetFineScaleAdjustX",
-                "SetFineScaleAdjustY",
-                "SetWidthAdjust",
-                "SetTextMode",
-                "SetColorSettings",
-            }:
-                raise AttributeError(name)
-
-            def setter(value: Any) -> None:
-                """Store one plot option."""
-                self.values[name] = value
-
-            return setter
-
-    class Controller:
-        """Write deterministic SVG and capture lifecycle calls."""
-
-        def __init__(self, board: Any) -> None:
-            self.options = Options()
-            self.closed = False
-            self.board = board
-            self.color = False
-            self.filename = tmp_path / "unused.svg"
-            instances.append(self)
-
-        def GetPlotOptions(self) -> Options:
-            """Return independent plot settings."""
-            return self.options
-
-        def SetLayer(self, layer: int) -> None:
-            """Capture the runtime layer ID."""
-            self.layer = layer
-
-        def SetColorMode(self, value: bool) -> None:
-            """Select whether the SVG retains native drawing colors."""
-            self.color = value
-
-        def OpenPlotfile(self, suffix: str, file_format: int, description: str) -> bool:
-            """Create the requested temporary SVG path."""
-            assert suffix and description and file_format == module.PLOT_FORMAT_SVG
-            self.filename = (
-                Path(self.options.values["SetOutputDirectory"]) / "board-impedance.svg"
-            )
-            return fail != "open"
-
-        def PlotLayer(self) -> bool:
-            """Apply color and text settings while creating native plot geometry."""
-            if fail != "missing":
-                source = (sources or {}).get(self.layer, SVG)
-                if not self.color or self.options.values.get("SetBlackAndWhite", True):
-                    source = re.sub(r"#[0-9a-fA-F]{6}", "#000000", source)
-                for field, option in (
-                    ("reference", "SetPlotReference"),
-                    ("value", "SetPlotValue"),
-                    ("footprint-text", "SetPlotFPText"),
-                ):
-                    if not self.options.values.get(option, False):
-                        source = re.sub(
-                            rf'<path data-field="{field}"[^>]*/>', "", source
-                        )
-                if self.options.values.get("SetTextMode") != stroke_mode:
-                    source = re.sub(
-                        r'<path data-field="([^"]+)"[^>]*/>',
-                        r"<text>\1</text>",
-                        source,
-                    )
-                self.filename.write_text(source, encoding="utf-8")
-            return fail != "plot"
-
-        def GetPlotFileName(self) -> str:
-            """Return the temporary plot filename."""
-            return str(self.filename)
-
-        def ClosePlot(self) -> None:
-            """Record closure even when plotting fails."""
-            self.closed = True
-
-    module.PLOT_CONTROLLER = Controller
-    module.PLOT_FORMAT_SVG = 4
-    module.PLOT_TEXT_MODE_STROKE = stroke_mode
-    module.GetColorSettings = lambda name: object()
-    return instances
-
-
 def png_rasterizer(source: Path, destination: Path, width: int, height: int) -> None:
     """Stub only rasterization, retaining header and dimension validation."""
     assert source.read_text(encoding="utf-8").startswith("<svg")
@@ -2663,62 +2474,38 @@ def png_rasterizer(source: Path, destination: Path, width: int, height: int) -> 
     )
 
 
-def test_renderer_caches_each_layer_closes_plot_and_cleans_temporaries(
-    tmp_path: Path,
-    detached_render_board: list[tuple[Any, Any]],
-) -> None:
+def test_renderer_plots_each_layer_once(tmp_path: Path) -> None:
     """Reuse expensive SVG plotting across multiple rows in one export."""
-    module, board = pcbnew(), FakeBoard()
-    original = deepcopy(board.__dict__)
-    controllers = fake_plotter(module, tmp_path)
-    renderer = SectionRenderer(board, module, png_rasterizer)
+    plotter = LayerSvgs()
+    renderer = section_renderer(plotter, png_rasterizer)
     renderer.render(section(), tmp_path / "one.png")
     renderer.render(section(), tmp_path / "two.png")
     renderer.render(section("B.Cu"), tmp_path / "bottom.png")
-    assert len(controllers) == 2
-    assert all(
-        controller.closed and not controller.filename.exists()
-        for controller in controllers
-    )
-    assert {controller.layer for controller in controllers} == {0, 2}
-    assert controllers[0].options.values["SetMirror"] is False
-    assert controllers[0].options.values["SetUseAuxOrigin"] is False
-    assert controllers[0].options.values["SetA4Output"] is False
-    assert len(detached_render_board) == 1
-    source, detached = detached_render_board[0]
-    assert source is board
-    assert detached is not board
-    assert all(controller.board is detached for controller in controllers)
-    assert board.__dict__ == original
+    assert plotter.plotted == ["F.Cu", "B.SilkS", "F.SilkS", "Edge.Cuts", "B.Cu"]
 
 
-def test_context_svg_can_render_without_inventing_a_routed_section(
-    tmp_path: Path,
-) -> None:
+def test_context_svg_can_render_without_inventing_a_routed_section() -> None:
     """Diagnostics reuse native selected-layer context independently of routes."""
-    module = pcbnew()
-    controllers = fake_plotter(module, tmp_path)
-    with SectionRenderer(FakeBoard(), module, png_rasterizer) as renderer:
+    plotter = LayerSvgs()
+    with section_renderer(plotter) as renderer:
         source = renderer.context_svg("F.Cu")
         assert renderer.context_svg("F.Cu") == source
         root = ET.fromstring(source)  # noqa: S314 -- generated local SVG fixture.
         assert root.get("data-impedance-active-copper-layer") == "F.Cu"
-    assert len(controllers) == 1
+    assert plotter.plotted.count("F.Cu") == 1
 
 
 def test_renderer_composes_each_copper_context_once_and_shares_noncopper_plots(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    detached_render_board: list[tuple[Any, Any]],
 ) -> None:
     """Section annotations reuse completed context without importing other copper."""
-    module = pcbnew()
-    module.F_SilkS, module.B_SilkS, module.Edge_Cuts = 37, 39, 44
-    sources = {
-        layer: SVG.replace("<path ", f'<path data-object="layer-{layer}" ')
-        for layer in (0, 2, 37, 39, 44)
-    }
-    controllers = fake_plotter(module, tmp_path, sources=sources)
+    layers = ("F.Cu", "B.Cu", "F.SilkS", "B.SilkS", "Edge.Cuts")
+    plotter = LayerSvgs(
+        {
+            layer: SVG.replace("<path ", f'<path data-object="{layer}" ')
+            for layer in layers
+        }
+    )
     compose = renderer_module.compose_layer_svgs
     compositions = []
 
@@ -2730,90 +2517,72 @@ def test_renderer_composes_each_copper_context_once_and_shares_noncopper_plots(
         return compose(sources, active_layer, **settings)
 
     monkeypatch.setattr(renderer_module, "compose_layer_svgs", composed_context)
-    with SectionRenderer(FakeBoard(), module) as renderer:
+    with section_renderer(plotter) as renderer:
         front = renderer.svg(section())
         renderer.svg(replace(section(), section_id="other-section"))
         back = renderer.svg(section("B.Cu"))
         assert renderer.svg(section()) == front
         assert renderer.svg(section("B.Cu")) == back
-        assert 'data-object="layer-0"' in front
-        assert 'data-object="layer-2"' not in front
-        assert 'data-object="layer-2"' in back
-        assert 'data-object="layer-0"' not in back
+        assert 'data-object="F.Cu"' in front
+        assert 'data-object="B.Cu"' not in front
+        assert 'data-object="B.Cu"' in back
+        assert 'data-object="F.Cu"' not in back
     assert compositions == ["F.Cu", "B.Cu"]
-    assert sorted(controller.layer for controller in controllers) == [0, 2, 37, 39, 44]
-    assert len(detached_render_board) == 1
+    assert sorted(plotter.plotted) == sorted(layers)
 
 
-def test_renderer_uses_detached_outline_for_all_captures(
-    tmp_path: Path, detached_render_board: list[tuple[Any, Any]]
-) -> None:
-    """Editing live outline geometry cannot change a previously bound capture."""
-
-    class OutlineBoard(FakeBoard):
-        """Return the actual mutable outline state, including from copied boards."""
-
-        width = 240_000_000
-
-        def GetBoardEdgesBoundingBox(self) -> Any:
-            """Expose a complete native-style outline rectangle."""
-            return SimpleNamespace(
-                GetX=lambda: 0,
-                GetY=lambda: 0,
-                GetWidth=lambda: self.width,
-                GetHeight=lambda: 120_000_000,
-            )
-
-    module, board = pcbnew(), OutlineBoard()
-    fake_plotter(module, tmp_path)
-    with SectionRenderer(board, module) as renderer:
-        first = renderer.svg(section())
-        board.width *= 10
-        assert renderer.svg(section()) == first
-        assert renderer.svg(section("B.Cu")) == first.replace('"F.Cu"', '"B.Cu"')
-    assert len(detached_render_board) == 1
-    assert detached_render_board[0][1].width == 240_000_000
+def test_captures_are_framed_by_the_edges_of_the_plotted_board() -> None:
+    """Not by the page of its SVG, nor by what lies on a board without edges."""
+    edges = (0, 0, 240_000_000, 120_000_000)
+    boards = (
+        LayerSvgs(edges_nm=edges),
+        LayerSvgs(edges_nm=edges, extent_nm=(0, 0, 1, 1)),
+        LayerSvgs(extent_nm=edges),
+        LayerSvgs(),
+    )
+    framed, both, unframed, bare = (section_renderer(board) for board in boards)
+    assert framed.svg(section()) == both.svg(section()) != unframed.svg(section())
+    assert unframed.svg(section()) == bare.svg(section())
+    assert framed.viewport(section()) != bare.viewport(section())
+    assert [it.board_bounds for it in (framed, both, unframed, bare)] == [
+        edges,
+        edges,
+        edges,
+        None,
+    ]
 
 
 @pytest.mark.parametrize("change_during_plot", [False, True])
 def test_renderer_rejects_changed_appearance_before_publishing_native_context(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    change_during_plot: bool,
+    selected_theme: list[renderer_module.ThemeContext], change_during_plot: bool
 ) -> None:
     """A lazy physical plot must agree with the caller's checked appearance."""
-    module = pcbnew()
-    fake_plotter(module, tmp_path)
-    expected = renderer_module.ThemeContext("selected", "#001023")
-    current = [expected]
-    monkeypatch.setattr(
-        renderer_module, "read_theme_context", lambda module: current[0]
-    )
-    original_plot = module.PLOT_CONTROLLER.PlotLayer
+    changed = replace(THEME, palette_digest="changed")
 
-    def plot(controller: Any) -> bool:
-        """Model a persisted appearance change during native plotting."""
-        result = original_plot(controller)
-        if change_during_plot:
-            current[0] = replace(expected, palette_digest="changed")
-        return result
+    class Plotter(LayerSvgs):
+        """Have the user pick other colors while KiCad plots."""
 
-    module.PLOT_CONTROLLER.PlotLayer = plot
+        def plot(self, layer: str) -> str:
+            """Plot, and change the colors if the test wants that."""
+            if change_during_plot:
+                selected_theme.append(changed)
+            return super().plot(layer)
+
+    plotter = Plotter()
     if not change_during_plot:
-        current[0] = replace(expected, palette_digest="changed")
-    with SectionRenderer(FakeBoard(), module, appearance=expected) as renderer:
+        selected_theme.append(changed)
+    with section_renderer(plotter) as renderer:
         with pytest.raises(RenderError, match="appearance.*changed"):
             renderer.context_svg("F.Cu")
         assert "F.Cu" not in renderer._layer_svg
+    assert plotter.plotted == ["F.Cu"] * change_during_plot
 
 
 def test_renderer_never_caches_unfinished_copper_composition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A composition failure may be retried without treating raw copper as context."""
-    module = pcbnew()
-    module.Edge_Cuts = 44
-    controllers = fake_plotter(module, tmp_path)
+    plotter = LayerSvgs()
     compose = renderer_module.compose_layer_svgs
     attempts = []
 
@@ -2827,7 +2596,7 @@ def test_renderer_never_caches_unfinished_copper_composition(
         return compose(sources, active_layer, **settings)
 
     monkeypatch.setattr(renderer_module, "compose_layer_svgs", composed_context)
-    with SectionRenderer(FakeBoard(), module) as renderer:
+    with section_renderer(plotter) as renderer:
         with pytest.raises(RenderError, match="Incomplete context"):
             renderer.context_svg("F.Cu")
         assert "F.Cu" not in renderer._layer_svg
@@ -2835,187 +2604,36 @@ def test_renderer_never_caches_unfinished_copper_composition(
         complete = renderer.context_svg("F.Cu")
         assert renderer.context_svg("F.Cu") == complete
     assert attempts == ["F.Cu", "F.Cu"]
-    assert [controller.layer for controller in controllers].count(44) == 1
+    assert plotter.plotted.count("Edge.Cuts") == 1
 
 
-def test_renderer_checks_closed_and_native_failure_before_cached_context(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A completed cached context cannot bypass native lifecycle guards."""
-    module = pcbnew()
-    fake_plotter(module, tmp_path)
-    renderer = SectionRenderer(FakeBoard(), module)
+def test_a_closed_renderer_draws_nothing() -> None:
+    """Not even from layers it had plotted, and it closes its plotter."""
+    plotter = LayerSvgs()
+    renderer = section_renderer(plotter)
     renderer.context_svg("F.Cu")
-    monkeypatch.setattr(renderer_module, "_FATAL_PLOT_STATE", (object(), object()))
-    with pytest.raises(RenderError, match="Restart KiCad"):
-        renderer.context_svg("F.Cu")
-    monkeypatch.setattr(renderer_module, "_FATAL_PLOT_STATE", None)
-    renderer.close()
-    with pytest.raises(RenderError, match="closed"):
-        renderer.context_svg("F.Cu")
-
-
-@pytest.mark.parametrize("failure", [None, "open", "plot", "missing", "palette"])
-def test_renderer_scope_releases_controllers_before_detached_board(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Optional[str]
-) -> None:
-    """A successful or failed preview never leaves dependent native plotters alive."""
-    module, board = pcbnew(), FakeBoard()
-    instances = fake_plotter(module, tmp_path, failure)
-    factory = module.PLOT_CONTROLLER
-    references = []
-    releases = []
-
-    def create_controller(detached: Any) -> Any:
-        """Observe controller lifetime without extending it from the test."""
-        controller = factory(detached)
-        instances.pop()
-        references.append(weakref.ref(controller))
-        return controller
-
-    def release_board() -> None:
-        """Reject early board deletion even on the active exception path."""
-        assert all(reference() is None for reference in references)
-        releases.append("board")
-
-    module.PLOT_CONTROLLER = create_controller
-    if failure == "palette":
-        module.GetColorSettings = lambda name: None
-    monkeypatch.setattr(
-        renderer_module,
-        "copy_for_render",
-        lambda source, module: SimpleNamespace(
-            board=deepcopy(source), close=release_board
-        ),
-    )
-    renderer = SectionRenderer(board, module, png_rasterizer)
-
-    def preview() -> None:
-        """Use the actual production context-manager entry/exit contract."""
-        with renderer:
-            renderer.render(section(), tmp_path / "result.png")
-
-    if failure is None:
-        preview()
-    else:
-        with pytest.raises(RenderError):
-            preview()
-    assert releases == ["board"]
-    renderer.close()
-    assert releases == ["board"]
-    with pytest.raises(RenderError, match="closed"):
-        renderer.svg(section())
-    with pytest.raises(RenderError, match="closed"), renderer:
+    with renderer:
         pass
-
-
-def test_failed_native_close_quarantines_uncertain_resources_until_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Never delete or retry a partially closed native plotter or publish its PNG."""
-    monkeypatch.setattr(renderer_module, "_FATAL_PLOT_STATE", None, raising=False)
-    module, board = pcbnew(), FakeBoard()
-    instances = fake_plotter(module, tmp_path)
-    factory = module.PLOT_CONTROLLER
-    controllers = []
-    closed = []
-    released = []
-    destination = tmp_path / "approved.png"
-    destination.write_bytes(b"previous image")
-    detached = deepcopy(board)
-    owner = SimpleNamespace(board=detached, close=lambda: released.append(True))
-
-    def failing_close() -> None:
-        """Model a native write error that leaves its partial teardown uncertain."""
-        closed.append(True)
-        raise RuntimeError("SVG output write failed during ClosePlot")
-
-    def create_controller(detached_board: Any) -> Any:
-        """Record weakly, so production must retain the failed native wrapper."""
-        controller = factory(detached_board)
-        controller.ClosePlot = failing_close
-        instances.pop()
-        controllers.append(weakref.ref(controller))
-        return controller
-
-    monkeypatch.setattr(renderer_module, "copy_for_render", lambda board, module: owner)
-    module.PLOT_CONTROLLER = create_controller
-    renderer = SectionRenderer(board, module, png_rasterizer)
-    already_created = SectionRenderer(board, module, png_rasterizer)
-    with pytest.raises(RenderError, match="[Rr]estart.*KiCad"), renderer:
-        renderer.render(section(), destination)
-    assert closed == [True]
-    assert not released
-    assert destination.read_bytes() == b"previous image"
     renderer.close()
-    assert closed == [True] and not released
-    assert renderer_module._FATAL_PLOT_STATE is not None
-    assert controllers[0]() is not None
-    assert renderer._plot_owner is owner
-    with pytest.raises(RenderError, match="[Rr]estart.*KiCad"):
-        SectionRenderer(board, module)
-    with pytest.raises(RenderError, match="[Rr]estart.*KiCad"):
-        already_created.svg(section())
-    already_created.close()
-    # Simulate a fresh process only in this test; production never resets the fuse.
-    monkeypatch.setattr(renderer_module, "_FATAL_PLOT_STATE", None)
-
-
-@pytest.mark.parametrize(
-    "method",
-    ["GetPlotOptions", "SetLayer", "OpenPlotfile", "PlotLayer", "GetPlotFileName"],
-)
-def test_native_method_exception_closes_plot_before_releasing_its_board(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
-) -> None:
-    """A SWIG-like traceback may retain self, but successful ClosePlot detaches native resources."""
-    module, board = pcbnew(), FakeBoard()
-    controllers = fake_plotter(module, tmp_path)
-    events = []
-    factory = module.PLOT_CONTROLLER
-
-    def native_failure(self: Any, *args: Any) -> Any:
-        """Model the Python wrapper frame that retains self on a native exception."""
-        assert self.board is not board
-        if method != "GetPlotOptions":
-            assert self.options is not None
-        raise RuntimeError(f"Native {method} failed")
-
-    monkeypatch.setattr(factory, method, native_failure)
-
-    def release() -> None:
-        """Native controller ClosePlot must have completed even while its wrapper survives."""
-        assert controllers and all(controller.closed for controller in controllers)
-        events.append("released")
-
-    monkeypatch.setattr(
-        renderer_module,
-        "copy_for_render",
-        lambda board, module: SimpleNamespace(board=deepcopy(board), close=release),
-    )
-    with (
-        pytest.raises(RuntimeError, match=f"Native {method} failed") as caught,
-        SectionRenderer(board, module) as renderer,
+    assert plotter.closed
+    for use in (
+        lambda: renderer.context_svg("F.Cu"),
+        lambda: renderer.svg(section()),
+        lambda: renderer.viewport(section()),
+        renderer.__enter__,
     ):
-        renderer.svg(section())
-    assert caught.traceback is not None
-    assert events == ["released"]
-    assert renderer_module._FATAL_PLOT_STATE is None
+        with pytest.raises(RenderError, match="closed"):
+            use()
 
 
-def test_renderer_boosts_native_copper_and_preserves_rasterizable_reference_value_text(
-    tmp_path: Path,
-) -> None:
-    """Render enabled labels as strokes while boosting represented native copper."""
+def test_renderer_boosts_native_copper_and_keeps_text_strokes(tmp_path: Path) -> None:
+    """The rasterizer gets references and values as KiCad stroked them."""
     source = SVG.replace(
         "</svg>",
         '<path data-field="reference" d="M 10000,3900 L 10020,3920" stroke="#eeeeee"/>'
         '<path data-field="value" d="M 10100,3900 L 10120,3920" stroke="#cccccc"/>'
-        '<path data-field="footprint-text" d="M 10200,3900 L 10220,3920" stroke="#aaaaaa"/>'
         "</svg>",
     )
-    module = pcbnew()
-    controllers = fake_plotter(module, tmp_path, sources={0: source})
     captures = []
 
     def rasterize(source: Path, destination: Path, width: int, height: int) -> None:
@@ -3023,42 +2641,30 @@ def test_renderer_boosts_native_copper_and_preserves_rasterizable_reference_valu
         captures.append(source.read_text(encoding="utf-8"))
         png_rasterizer(source, destination, width, height)
 
-    SectionRenderer(FakeBoard(), module, rasterize).render(
+    section_renderer(LayerSvgs({"F.Cu": source}), rasterize).render(
         section(), tmp_path / "native-color.png"
     )
     assert len(captures) == 1
     root = ET.fromstring(captures[0])  # noqa: S314 -- Generated SVG only.
-    assert {
-        item.get("data-field") for item in root.iter() if item.get("data-field")
-    } == {
-        "reference",
-        "value",
-        "footprint-text",
-    }
-    assert not any(item.tag.endswith("}text") for item in root.iter())
+    fields = {item.get("data-field") for item in root.iter() if item.get("data-field")}
+    assert fields == {"reference", "value"}
     assert "#d87171" in captures[0]
-    assert all(controller.color for controller in controllers)
-    assert all(
-        controller.options.values["SetTextMode"] == module.PLOT_TEXT_MODE_STROKE
-        for controller in controllers
-    )
 
 
-def test_renderer_plots_enabled_copper_and_available_mechanical_context_once(
+def test_renderer_plots_the_layer_of_a_section_and_mechanical_context_once(
     tmp_path: Path,
 ) -> None:
     """Cache each native layer separately across preview and PNG generation."""
-    module = pcbnew()
-    colors = {0: "#c83434", 4: "#d17c26", 2: "#346ac8"}
-    sources = {
-        layer: svg_page(
-            f'<path data-object="copper-{layer}" d="M 10000,4000 L 11000,4000" fill="none" stroke="{color}" stroke-width="20"/>'
-        )
-        for layer, color in colors.items()
-    }
-    controllers = fake_plotter(module, tmp_path, sources=sources)
-    module.F_Fab, module.B_Fab = 49, 51
-    module.F_SilkS, module.B_SilkS, module.Edge_Cuts = 37, 39, 44
+    colors = {"F.Cu": "#c83434", "In1.Cu": "#d17c26", "B.Cu": "#346ac8"}
+    plotter = LayerSvgs(
+        {
+            layer: svg_page(
+                f'<path data-object="{layer}" d="M 10000,4000 L 11000,4000" fill="none" stroke="{color}" stroke-width="20"/>'
+            )
+            for layer, color in colors.items()
+        },
+        copper_layers=tuple(colors),
+    )
     captures = []
 
     def rasterize(source: Path, destination: Path, width: int, height: int) -> None:
@@ -3066,144 +2672,47 @@ def test_renderer_plots_enabled_copper_and_available_mechanical_context_once(
         captures.append(source.read_text(encoding="utf-8"))
         png_rasterizer(source, destination, width, height)
 
-    board = FakeBoard(layers=(0, 4, 2))
-    original = deepcopy(board.__dict__)
-    renderer = SectionRenderer(board, module, rasterize)
+    renderer = section_renderer(plotter, rasterize)
     preview = renderer.svg(section(), 800, 420)
     renderer.render(section(), tmp_path / "front.png")
     bottom_preview = renderer.svg(section("B.Cu"), 800, 420)
     assert captures == [preview]
-    assert len(controllers) == 5
-    assert {controller.layer for controller in controllers} == {
-        0,
-        2,
-        37,
-        39,
-        44,
-    }
-    assert 49 not in {controller.layer for controller in controllers}
-    assert 51 not in {controller.layer for controller in controllers}
-    for capture, active in ((preview, 0), (bottom_preview, 2)):
+    assert sorted(plotter.plotted) == [
+        "B.Cu",
+        "B.SilkS",
+        "Edge.Cuts",
+        "F.Cu",
+        "F.SilkS",
+    ]
+    for capture, active, boosted in (
+        (preview, "F.Cu", "#d87171"),
+        (bottom_preview, "B.Cu", "#7197d8"),
+    ):
         objects = {
-            name: (roles, opacity, element)
-            for name, roles, opacity, element in drawing_objects(capture)
+            name: (roles, element)
+            for name, roles, _opacity, element in drawing_objects(capture)
         }
-        assert "active" in objects[f"copper-{active}"][0]
-        for layer, color in colors.items():
-            if layer == active:
-                assert (
-                    objects[f"copper-{layer}"][2].get("stroke")
-                    == {
-                        "#c83434": "#d87171",
-                        "#346ac8": "#7197d8",
-                    }[color]
-                )
-            else:
-                assert f"copper-{layer}" not in objects
-    assert all(controller.closed for controller in controllers)
-    assert all(not controller.filename.parent.exists() for controller in controllers)
-    assert board.__dict__ == original
+        assert "active" in objects[active][0]
+        assert objects[active][1].get("stroke") == boosted
+        assert objects.keys().isdisjoint(colors.keys() - {active})
 
 
-@pytest.mark.parametrize("missing", ["enum", "setter"])
-def test_renderer_requires_stroke_font_capability_for_rasterizable_text(
-    tmp_path: Path, missing: str
+def test_a_layer_kicad_could_not_plot_leaves_the_previous_image(
+    tmp_path: Path,
 ) -> None:
-    """Refuse an SVG mode whose labels NanoSVG would silently omit."""
-    module = pcbnew()
-    fake_plotter(module, tmp_path)
-    if missing == "enum":
-        del module.PLOT_TEXT_MODE_STROKE
-    else:
-        original_options = module.PLOT_CONTROLLER.GetPlotOptions
-
-        def options_without_text_mode(controller: Any) -> Any:
-            """Model a supported plot controller lacking the required text setter."""
-            options = original_options(controller)
-            options.SetTextMode = None
-            return options
-
-        module.PLOT_CONTROLLER.GetPlotOptions = options_without_text_mode
-    with pytest.raises(RenderError, match="[Tt]ext|[Ss]troke"):
-        SectionRenderer(FakeBoard(), module, png_rasterizer).render(
-            section(), tmp_path / "invisible-labels.png"
-        )
-    assert not (tmp_path / "invisible-labels.png").exists()
-
-
-def test_renderer_reports_detached_board_failure_before_plotting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Surface clone failures without plotting the live board or replacing prior output."""
-    module = pcbnew()
-    controllers = fake_plotter(module, tmp_path)
-
-    def cannot_copy(board: Any, pcbnew_module: Any) -> Any:
-        """Model a native copy capability failure at the renderer's boundary."""
-        assert board is not None and pcbnew_module is module
-        raise renderer_module.BoardCopyError("Native board copy failed.")
-
-    monkeypatch.setattr(renderer_module, "copy_for_render", cannot_copy)
+    """The user gets KiCad's reason."""
+    plotter = LayerSvgs()
+    plotter.failure = "KiCad could not plot the layer"
     destination = tmp_path / "previous.png"
     destination.write_bytes(b"previous valid image")
-    with pytest.raises(RenderError, match="Native board copy failed"):
-        SectionRenderer(FakeBoard(), module, png_rasterizer).render(
-            section(), destination
-        )
-    assert not controllers
+    with pytest.raises(RenderError, match="KiCad could not plot the layer"):
+        section_renderer(plotter, png_rasterizer).render(section(), destination)
     assert destination.read_bytes() == b"previous valid image"
-
-
-@pytest.mark.parametrize(
-    "offset,mirrored", [((1, 0), False), ((0, 1), False), ((0, 0), True)]
-)
-def test_renderer_rejects_unexpected_native_plot_transform(
-    tmp_path: Path, offset: tuple[int, int], mirrored: bool
-) -> None:
-    """Check the actual plotter origin instead of relying only on options."""
-    module = pcbnew()
-    controllers = fake_plotter(module, tmp_path)
-
-    def get_plotter(controller: Any) -> Any:
-        """Expose the backend's actual transform after opening the SVG."""
-        assert controller in controllers
-        return SimpleNamespace(
-            GetPlotOffsetUserUnits=lambda: SimpleNamespace(x=offset[0], y=offset[1]),
-            GetPlotMirrored=lambda: mirrored,
-        )
-
-    module.PLOT_CONTROLLER.GetPlotter = get_plotter
-    with pytest.raises(RenderError, match="origin|mirrored"):
-        SectionRenderer(FakeBoard(), module, png_rasterizer).render(
-            section(), tmp_path / "result.png"
-        )
-    assert controllers[0].closed
-    assert not (tmp_path / "result.png").exists()
-
-
-@pytest.mark.parametrize("failure", ["open", "plot", "missing"])
-def test_renderer_cleans_up_and_preserves_previous_output_on_plot_failure(
-    tmp_path: Path, failure: str
-) -> None:
-    """Do not leak plot handles or overwrite an existing PNG on failure."""
-    module = pcbnew()
-    controllers = fake_plotter(module, tmp_path, failure)
-    destination = tmp_path / "existing.png"
-    destination.write_bytes(b"old")
-    with pytest.raises(RenderError):
-        SectionRenderer(FakeBoard(), module, png_rasterizer).render(
-            section(), destination
-        )
-    assert controllers[0].closed
-    assert not controllers[0].filename.parent.exists()
-    assert destination.read_bytes() == b"old"
 
 
 @pytest.mark.parametrize("failure", ["missing", "corrupt", "wrong_size"])
 def test_renderer_rejects_invalid_raster_output(tmp_path: Path, failure: str) -> None:
     """Avoid embedding missing, corrupt or incorrectly sized images."""
-    module = pcbnew()
-    fake_plotter(module, tmp_path)
     temporary_paths = []
 
     def rasterizer(source: Path, destination: Path, width: int, height: int) -> None:
@@ -3216,9 +2725,90 @@ def test_renderer_rejects_invalid_raster_output(tmp_path: Path, failure: str) ->
 
     destination = tmp_path / "result.png"
     with pytest.raises(RenderError):
-        SectionRenderer(FakeBoard(), module, rasterizer).render(section(), destination)
+        section_renderer(rasterizer=rasterizer).render(section(), destination)
     assert not destination.exists()
     assert all(not path.exists() for path in temporary_paths)
+
+
+class _Output:
+    """The open board or a view of it, whose layers ``plotter`` plots."""
+
+    def __init__(
+        self,
+        plotter: LayerSvgs,
+        failure: Optional[Exception] = None,
+        filled: bool = True,
+    ) -> None:
+        self.plotter, self.failure, self.filled = plotter, failure, filled
+        self.asked: list[tuple[str, Any]] = []
+        self.zone_guards: list[Any] = []
+
+    def zones_filled(self, guard: Any = None) -> bool:
+        """Say whether the board's zones are filled."""
+        self.zone_guards.append(guard)
+        return self.filled
+
+    def layer_plotter(self, theme: str, guard: Any = None) -> LayerSvgs:
+        """Note what was asked for."""
+        self.asked.append((theme, guard))
+        if self.failure is not None:
+            raise self.failure
+        return self.plotter
+
+
+def test_a_renderer_plots_in_the_selected_theme_or_the_one_reviewed(
+    selected_theme: list[renderer_module.ThemeContext],
+) -> None:
+    """The caller's is not read again here; plotting a layer compares it."""
+
+    def guard() -> None:
+        """Let everything be read."""
+
+    selected_theme.append(replace(THEME, name="selected"))
+    output = _Output(LayerSvgs())
+    with renderer_module.open_renderer(output, "settings") as renderer:
+        assert renderer.svg(section())
+    reviewed = replace(THEME, name="reviewed")
+    with (
+        renderer_module.open_renderer(
+            output, "settings", appearance=reviewed, guard=guard
+        ) as renderer,
+        pytest.raises(RenderError, match="appearance.*changed"),
+    ):
+        renderer.svg(section())
+    assert output.asked == [("selected", None), ("reviewed", guard)]
+    assert output.zone_guards == [None, guard]
+
+
+def test_unfilled_zones_are_refused_unless_the_caller_draws_them() -> None:
+    """An image without the copper of a zone would be reviewed as if it had it."""
+    output = _Output(LayerSvgs(), filled=False)
+    with pytest.raises(RenderError, match="Fill copper zones in KiCad"):
+        renderer_module.open_renderer(output, "settings")
+    assert not output.asked, "A plotter copies the board, which can take seconds"
+    with renderer_module.open_renderer(
+        output, "settings", allow_unfilled_zones=True
+    ) as renderer:
+        assert renderer.svg(section())
+
+
+def test_a_board_that_cannot_be_plotted_or_colors_that_cannot_be_read_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither reason is lost, and a bug is not taken for one."""
+    failed = _Output(LayerSvgs(), BackendError("Images of the board need KiCad 10"))
+    with pytest.raises(RenderError, match="need KiCad 10"):
+        renderer_module.open_renderer(failed, "settings")
+    with pytest.raises(KeyError):
+        renderer_module.open_renderer(_Output(LayerSvgs(), KeyError()), "settings")
+
+    def unreadable(_settings_dir: str) -> Any:
+        """Fail as for a theme that was deleted."""
+        raise renderer_module.PaletteError("No such color theme")
+
+    monkeypatch.setattr(renderer_module, "read_theme_context", unreadable)
+    with pytest.raises(RenderError, match="No such color theme"):
+        renderer_module.open_renderer(_Output(LayerSvgs()), "settings")
 
 
 def test_missing_wx_svg_reports_capability_instead_of_import_error(

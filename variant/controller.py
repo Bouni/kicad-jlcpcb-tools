@@ -506,8 +506,8 @@ class VariantMainController:
     def _on_selection_changed(self, component_ids: tuple[str, ...]) -> None:
         """Mirror completed matrix selection onto live physical PCB footprints.
 
-        The board is checked as for an edit: one the lock refuses keeps its
-        selection, and another board, or none, trips the lock and says why.
+        A board the lock refuses keeps its selection; another board, or none,
+        trips the lock and says why.
         """
         if self.closed:
             return
@@ -517,27 +517,9 @@ class VariantMainController:
             return
         try:
             self.session._check_board()
+            self.dialog.session.select(component_ids)
         except Exception as error:
             self._error(error)
-            return
-        pcbnew = self.dialog.pcbnew
-        try:
-            board = self.dialog._legacy_board()
-            footprints = tuple(board.GetFootprints())
-            wanted = set(component_ids)
-            targets = [fp for fp in footprints if str(fp.m_Uuid.AsString()) in wanted]
-            # GetCurrentSelection can also contain tracks or other board items.
-            # Include flagged footprints so a prior programmatic selection is
-            # cleared even when it is absent from the native selection tool.
-            selected = list(pcbnew.GetCurrentSelection())
-            selected.extend(fp for fp in footprints if fp.IsSelected())
-            for item in selected:
-                item.ClearSelected()
-            for footprint in targets:
-                footprint.SetSelected()
-            pcbnew.Refresh()
-        except Exception as error:
-            self.dialog.logger.warning("Could not select PCB footprints: %s", error)
 
     def _targets(self) -> tuple[Any, ...]:
         state = self.view.capture_state()
@@ -808,7 +790,7 @@ class VariantMainController:
                 context["root_uuids"] = root_uuids
             if shared_project:
                 context["shared_project"] = True
-            return SchematicExport(self.dialog).load_schematic(
+            return SchematicExport(self.dialog.session).load_schematic(
                 paths,
                 approved_locks=approved_locks,
                 variant_name="",

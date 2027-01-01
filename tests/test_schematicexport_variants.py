@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 
-from .wx_harness import load_siblings, module
+from .schematic_export_support import export_session
+from .wx_harness import load_siblings
 
 ROOT_FIRST = "11111111-1111-1111-1111-111111111111"
 ROOT_SECOND = "22222222-2222-2222-2222-222222222222"
@@ -118,7 +119,7 @@ def _schematic(version: str, root: str) -> str:
 @pytest.fixture
 def source(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SimpleNamespace]:
     """Open production capture/export against live native state and two roots."""
-    version = getattr(request, "param", "10.0.6")
+    version = getattr(request, "param", "10.0")
     store = AssignmentStore()
     paths = [tmp_path / f"{name}.kicad_sch" for name in ("first", "second")]
     originals = [_schematic(version, root) for root in (ROOT_FIRST, ROOT_SECOND)]
@@ -127,21 +128,18 @@ def source(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SimpleNam
     with load_siblings(
         "_schematic_variant_tests",
         ("schematicexport", "schematic_snapshot", "kicad_backend.fake"),
-        {"pcbnew": module("pcbnew", GetBuildVersion=lambda: version)},
+        {},
     ) as loaded:
         board = Board(loaded["kicad_backend.fake"])
-        parent = SimpleNamespace(
-            store=store,
-            board_name="board.kicad_pcb",
-            project_path=str(tmp_path),
-            _read_board=board.read,
-            _legacy_board=lambda: None,
+        session = export_session(
+            tmp_path / "board.kicad_pcb", version=version, read_board=board.read
         )
+        session.store = store
         locate = loaded["schematicexport"].atomic_write_schematic.__globals__[
             "schematic_backup_path"
         ]
         yield SimpleNamespace(
-            exporter=loaded["schematicexport"].SchematicExport(parent),
+            exporter=loaded["schematicexport"].SchematicExport(session),
             backup=lambda path: Path(locate(str(path), str(tmp_path))),
             capture=loaded["schematic_snapshot"].capture_board,
             store=store,
@@ -196,7 +194,7 @@ def test_invalid_sources_preserve_every_original_and_backup(
     assert not backups[1].exists()
 
 
-@pytest.mark.parametrize("source", ["7.0.11", "10.0.6"], indirect=True)
+@pytest.mark.parametrize("source", ["7.0", "10.0"], indirect=True)
 @pytest.mark.parametrize(
     "explicit", [False, True], ids=["native-default", "explicit-base"]
 )
@@ -237,16 +235,16 @@ def test_explicit_snapshot_is_detached_from_later_board_edits(
 
 
 def test_native_default_is_read_once(source: SimpleNamespace) -> None:
-    """The window's read checks its board and reads it once for the whole capture."""
+    """The session's read checks its board and reads it once for the whole capture."""
     calls = []
-    source.exporter.parent._legacy_board = lambda: calls.append("guard")
-    read = source.exporter.parent._read_board
+    source.exporter.session.check_board = lambda: calls.append("guard")
+    read = source.exporter.session.read_board
 
     def read_board() -> Any:
         calls.append("read")
         return read()
 
-    source.exporter.parent._read_board = read_board
+    source.exporter.session.read_board = read_board
 
     source.exporter.load_schematic(map(str, source.paths))
 
@@ -256,7 +254,7 @@ def test_native_default_is_read_once(source: SimpleNamespace) -> None:
         assert '(property "LCSC" "C123"' in path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("source", ["7.0.11", "10.0.6"], indirect=True)
+@pytest.mark.parametrize("source", ["7.0", "10.0"], indirect=True)
 @pytest.mark.parametrize(
     "secondary,expected_bom,expected_lcsc",
     [
@@ -339,13 +337,13 @@ def test_export_rejects_replaced_board_before_native_read_or_file_write(
     """Closing a board while the file dialog is open cannot export its stale data."""
 
     def changed_board() -> None:
-        """Model the owning window's stale native board guard."""
+        """Refuse the board, as the session does once another is open."""
         raise RuntimeError("Board context changed; reopen the plugin")
 
-    # The window's read checks its board first, and so does its check before
-    # rows supplied by the caller.
-    source.exporter.parent._legacy_board = changed_board
-    source.exporter.parent._read_board = changed_board
+    # The session's read checks the board first, and the exporter checks it
+    # before rows supplied by the caller.
+    source.exporter.session.check_board = changed_board
+    source.exporter.session.read_board = changed_board
     with pytest.raises(RuntimeError, match="Board context changed"):
         source.exporter.load_schematic(
             [str(path) for path in source.paths],

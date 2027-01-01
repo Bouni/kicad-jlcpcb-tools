@@ -1,5 +1,7 @@
 """Fill a board's copper zones and find those left without copper."""
 
+from collections.abc import Iterator
+from itertools import chain
 from typing import Any, Optional
 
 from .. import BackendError
@@ -17,6 +19,35 @@ def refill_zones(board: Any, pcbnew: Any) -> None:
             raise BackendError("Copper zone filling failed. Refill zones and retry.")
     finally:
         pcbnew.Refresh()
+
+
+def _copper_zones(board: Any) -> Iterator[Any]:
+    """Yield the zones that can hold copper, those of footprints last.
+
+    Rule areas and zones on technical layers hold none.
+    """
+    footprints = (footprint.Zones() for footprint in board.GetFootprints())
+    for zone in chain(board.Zones(), chain.from_iterable(footprints)):
+        if zone.IsOnCopperLayer() and not zone.GetIsRuleArea():
+            yield zone
+
+
+def zones_filled(board: Any) -> bool:
+    """Return whether every copper zone is filled, and none marked to be again."""
+    return all(
+        zone.IsFilled() and not zone.NeedRefill() for zone in _copper_zones(board)
+    )
+
+
+def refill_marked(board: Any) -> bool:
+    """Return whether KiCad has marked a copper zone to be filled again."""
+    return any(zone.NeedRefill() for zone in _copper_zones(board))
+
+
+def mark_refill(copy: Any) -> None:
+    """Mark every copper zone of a copy to be filled again."""
+    for zone in _copper_zones(copy):
+        zone.SetNeedRefill(True)
 
 
 def _copy_point(point: Any) -> _Point:

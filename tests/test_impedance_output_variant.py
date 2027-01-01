@@ -6,13 +6,17 @@ from copy import deepcopy
 from dataclasses import replace
 import importlib
 from pathlib import Path
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from zipfile import ZipFile
 
 import pytest
 
+from kicad_backend.swig.context_records import read_context_records
+from kicad_backend.swig.read import board_identity
+
+from .impedance_backend_support import open_controls, render_with, serve_snapshots
 from .test_impedance_controls import (
     PNG,
     MemoryDatabase,
@@ -24,6 +28,7 @@ from .test_impedance_controls import (
 )
 from .test_impedance_text_context import Board, NativeText, module
 from .test_mainwindow_impedance_flow import _window, runtime
+from .wx_harness import board_lock
 
 __all__ = ["harness", "runtime"]
 
@@ -57,29 +62,25 @@ def _variant_controls(
     harness.parent._variant_controller = SimpleNamespace(
         session=session, generation_started=MagicMock(), refresh=MagicMock()
     )
-    harness.parent._legacy_board = lambda _guard: live
     factory = module()
-    adapter = importlib.import_module(
-        f"{harness.integration.__package__}.pcbnew_adapter"
-    )
     model_snapshot = _snapshot(harness)
 
-    def snapshot(current: Any, _pcbnew: Any, *, netclass_source: Any = None) -> Any:
-        assert netclass_source is None or netclass_source is live
-        state.sources.append((current, netclass_source))
+    def snapshot(output: Any) -> Any:
+        variant = getattr(output, "variant", None)
+        state.sources.append(variant)
+        current = live if variant is None else output.drawn
+        records = read_context_records(current, factory, (), frozenset())
         return replace(
             model_snapshot,
-            context_digest=adapter._context_digest(
-                current, factory, (), ("F.Cu", "B.Cu")
-            )
-            + state.version,
+            context_digest=repr((sorted(records), state.version)),
         )
 
-    monkeypatch.setattr(adapter, "snapshot_board", snapshot)
+    serve_snapshots(monkeypatch, harness.integration, snapshot)
 
     class Owner:
         def __init__(self, name: str, _guard: Any = None) -> None:
-            self.board = board(name)
+            self.drawn = board(name)
+            self.variant = name
             self.closed = False
             self.close_calls = 0
             state.owners.append(self)
@@ -89,13 +90,13 @@ def _variant_controls(
             assert all(
                 renderer.closed
                 for renderer in harness.renderers
-                if renderer.board is self.board
+                if renderer.output is self
             )
             self.closed = True
 
     harness.backend.board_view = Owner
-    controls = harness.integration.ImpedanceControls(
-        harness.parent, harness.toolbar, harness.backend
+    controls = open_controls(
+        harness.integration, harness.parent, harness.toolbar, harness.backend
     )
     harness.database = MemoryDatabase(_record(_configuration(harness, enabled=True)))
     harness.store = Store(Path(harness.board_path).parent / "jlcpcb" / "project.db")
@@ -133,7 +134,7 @@ def test_configure_approves_output_a_with_editor_b_and_reopens_current(
     controls.on_configure(None)
     assert not harness.errors
     assert harness.database.saves
-    assert harness.renderers[0].board.variant == "A"
+    assert harness.renderers[0].output.variant == "A"
     assert len(state.owners) == 1, (
         "Unchanged preview checks reuse the owned output board"
     )
@@ -142,7 +143,7 @@ def test_configure_approves_output_a_with_editor_b_and_reopens_current(
     assert state.live.variant == "B"
     assert state.live.drawings[0].__dict__ == before
     assert Path(harness.board_path).read_bytes() == source_bytes
-    assert any(source is state.live for _current, source in state.sources)
+    assert set(state.sources) == {None, "A"}
     assert all(renderer.closed for renderer in harness.renderers)
     harness.modal_result = harness.wx.ID_CANCEL
     harness.modal_action = None
@@ -166,13 +167,12 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     """The window's board lifetime check must precede any output review copy."""
     controls, state = _variant_controls(harness, monkeypatch)
     parent = harness.parent
-    parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
     parent._variant_mode = True
-    lock = runtime.BoardLock(runtime.board_identity(state.live))
+    lock = board_lock(runtime.PluginSession, board_identity(state.live))
     parent.session = runtime.PluginSession(
         SimpleNamespace(
             info=lambda _guard: SimpleNamespace(
-                board_token=runtime.board_identity(parent.pcbnew.GetBoard())
+                board_token=board_identity(parent.pcbnew.GetBoard())
             ),
             lock=lock,
         ),
@@ -181,7 +181,7 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     )
     if failure == "replaced":
         prior_board = SimpleNamespace(GetFileName=state.live.GetFileName)
-        lock.board_token = runtime.board_identity(prior_board)
+        lock.board_token = board_identity(prior_board)
     else:
         lock.trip("The session refuses this board.")
 
@@ -238,7 +238,7 @@ def test_saved_approval_rejects_selection_change_even_without_variant_text(
 
     def without_text(name: str, _guard: Any) -> Any:
         owner = original_factory(name)
-        owner.board.drawings = ()
+        owner.drawn.drawings = ()
         return owner
 
     harness.backend.board_view = without_text
@@ -269,7 +269,7 @@ def test_review_cache_releases_renderer_before_replacing_variant_board(
         assert first_owner.closed
         assert harness.renderers[0].closed
         dialog.guarded_preview(section, current)
-        assert harness.renderers[-1].board.variant == "B"
+        assert harness.renderers[-1].output.variant == "B"
 
     harness.modal_action = change_and_refresh
     controls.on_configure(None)
@@ -298,12 +298,13 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     source_text = deepcopy(state.live.drawings[0].__dict__)
     window, _steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window._variant_controller = harness.parent._variant_controller
     controls.parent = window
-    archive = importlib.import_module(runtime.ArchiveEntry.__module__)
+    generation = importlib.import_module(runtime.Generation.__module__)
+    archive = importlib.import_module(generation.ArchiveEntry.__module__)
     service = importlib.import_module(harness.integration.prepare.__module__)
+    export_reports = service.export_reports
     staged = tmp_path / "staged"
     public = tmp_path / "public"
     staged.mkdir()
@@ -320,8 +321,8 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     counter = [0]
 
     class Renderer:
-        def __init__(self, board: Any, _pcbnew: Any) -> None:
-            assert board.variant == "A"
+        def __init__(self, output: Any, _settings_dir: str) -> None:
+            assert output.variant == "A"
             self.closed = False
 
         def render(self, _section: Any, destination: Path, **_size: Any) -> Path:
@@ -340,7 +341,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
             self.closed = True
 
     def export(
-        plan: Any, board: Any, pcbnew: Any, scratch: Path, **options: Any
+        plan: Any, output: Any, settings_dir: str, scratch: Path, **options: Any
     ) -> Any:
         """Exercise the real live-provenance/cache seam with the native output fake."""
         assert options["capture_identity"] == (
@@ -351,7 +352,12 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
         # These scenarios inject changes at the cold renderer boundary. Warm
         # review/export reuse has separate coverage and must not bypass this one.
         options["capture_cache"] = type(options["capture_cache"])()
-        return service.export_reports(plan, board, pcbnew, scratch, Renderer, **options)
+        reports = export_reports(
+            plan, output, settings_dir, scratch, Renderer, **options
+        )
+        report = reports.html_report.read_text(encoding="utf-8")
+        assert Path(harness.board_path).name in report
+        return reports
 
     def zip_files(entries: Any = ()) -> None:
         archive.build_archive(
@@ -377,7 +383,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
         yield counter[0] + 1
         counter[0] += 1
 
-    monkeypatch.setattr(runtime, "export_impedance_reports", export)
+    render_with(monkeypatch, harness.integration, export)
     monkeypatch.setattr(
         runtime, "ImpedanceValidationError", harness.model.ValidationError
     )
@@ -389,7 +395,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     window.store.generation_counter_transaction = generation_counter
     window.store.get_generation_count.side_effect = lambda: counter[0]
     with closing(harness.backend.board_view("A")) as view:
-        window.fabrication.get_report_board = lambda: view.board
+        window.fabrication.get_report_view = lambda: view
         runtime.JLCPCBTools.generate_fabrication_data(window)
     assert state.live.variant == "B"
     assert Path(harness.board_path).read_bytes() == source_bytes

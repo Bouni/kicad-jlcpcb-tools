@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import pytest
 
+from tests.schematic_export_support import export_session
 from tests.wx_harness import temporary_modules
 
 _ROOT = Path(__file__).parent.parent
@@ -19,17 +20,11 @@ _ROOT = Path(__file__).parent.parent
 # https://gitlab.com/kicad/code/kicad/-/blob/9.0.5/demos/royalblue54L_feather/RoyalBlue54L-Feather.kicad_sch
 _MIXED_PROJECT_FIXTURE = _ROOT / "tests/fixtures/kicad9_mixed_projects.kicad_sch"
 
-_pcbnew = types.ModuleType("pcbnew")
-_pcbnew.GetBuildVersion = lambda: "8.0"  # type: ignore[attr-defined]
-
 _package = types.ModuleType("kicadplugin")
 _package.__path__ = [str(_ROOT)]
 
 _core = types.ModuleType("kicadplugin.core")
 _core.__path__ = [str(_ROOT / "core")]
-
-_version = types.ModuleType("kicadplugin.core.version")
-_version.is_version7 = lambda version: False  # type: ignore[attr-defined]
 
 _spec = importlib.util.spec_from_file_location(
     "kicadplugin.schematicexport", _ROOT / "schematicexport.py"
@@ -39,10 +34,8 @@ _module = importlib.util.module_from_spec(_spec)
 _module.__package__ = "kicadplugin"
 with temporary_modules(
     {
-        "pcbnew": _pcbnew,
         "kicadplugin": _package,
         "kicadplugin.core": _core,
-        "kicadplugin.core.version": _version,
         "kicadplugin.schematicexport": _module,
     },
     namespaces=("kicadplugin",),
@@ -369,41 +362,6 @@ def _schematic(
 """
 
 
-def _project_api(
-    board_project: object, loaded_projects: dict[str, object]
-) -> types.SimpleNamespace:
-    """Return a minimal pcbnew API with project identity information."""
-    board = types.SimpleNamespace(GetProject=lambda: board_project)
-    manager = types.SimpleNamespace(
-        GetProject=lambda path: loaded_projects.get(Path(path).name)
-    )
-    return types.SimpleNamespace(
-        GetBoard=lambda: board, GetSettingsManager=lambda: manager
-    )
-
-
-def _ambiguous_project_api(
-    tmp_path: Path,
-    match_count: Optional[int],  # noqa: UP045
-) -> types.SimpleNamespace:
-    """Return project APIs without exactly one authenticated candidate."""
-    if match_count is None:
-        (tmp_path / "renamed_board.kicad_pro").write_text("{}", encoding="utf-8")
-        return _project_api(None, {"renamed_board.kicad_pro": None})
-
-    board_project = object()
-    project_names = (
-        ("renamed_board.kicad_pro",)
-        if match_count == 0
-        else ("renamed_board.kicad_pro", "realproject.kicad_pro")
-    )
-    loaded_projects = {}
-    for project_name in project_names:
-        (tmp_path / project_name).write_text("{}", encoding="utf-8")
-        loaded_projects[project_name] = object() if match_count == 0 else board_project
-    return _project_api(board_project, loaded_projects)
-
-
 def _fixture_parts(
     paths: Sequence[Path], parts: list[dict[str, object]]
 ) -> list[dict[str, object]]:
@@ -475,18 +433,15 @@ def _load_schematic(
     paths: Sequence[Path],
     parts: list[dict[str, object]],
     board_name: str = "board.kicad_pcb",
-    pcbnew: Optional[types.SimpleNamespace] = None,  # noqa: UP045
+    loaded_project: Optional[str] = None,  # noqa: UP045
     approved_locks: Sequence[str] = (),
 ) -> Any:
     """Load selected paths with an explicitly captured Default PCB inventory."""
-    parent = types.SimpleNamespace(
-        board_name=board_name,
-        project_path=str(tmp_path),
-        pcbnew=pcbnew,
+    exporter = SchematicExport(
+        export_session(
+            tmp_path / board_name, version=f"{version}.0", project_name=loaded_project
+        )
     )
-    exporter = SchematicExport(parent)
-    monkeypatch.setattr(_module, "GetBuildVersion", lambda: str(version))
-    monkeypatch.setattr(_module, "is_version7", lambda _: version == 7)
     return exporter.load_schematic(
         [str(path) for path in paths],
         approved_locks=approved_locks,
@@ -507,7 +462,7 @@ def _run_export(
     include_foreign: bool = True,
     instance_text: Optional[str] = None,  # noqa: UP045
     board_name: str = "board.kicad_pcb",
-    pcbnew: Optional[types.SimpleNamespace] = None,  # noqa: UP045
+    loaded_project: Optional[str] = None,  # noqa: UP045
     locally_modified: bool = False,
 ) -> str:
     """Run the matching exporter and return the rewritten schematic."""
@@ -562,7 +517,7 @@ def _run_export(
         roots,
         enriched,
         board_name=board_name,
-        pcbnew=pcbnew,
+        loaded_project=loaded_project,
     )
     return path.read_text(encoding="utf-8")
 
@@ -927,11 +882,6 @@ def test_export_ignores_foreign_top_reference_for_bom(
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
 @pytest.mark.parametrize(
-    ("board_project", "foreign_project"),
-    [(None, None), (object(), object())],
-    ids=["unloaded", "different-project"],
-)
-@pytest.mark.parametrize(
     "instance_text",
     [
         pytest.param(
@@ -951,8 +901,6 @@ def test_export_ignores_unresolved_instance_tables_when_native_links_resolve(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     version: int,
-    board_project: object,
-    foreign_project: object,
     instance_text: str,
 ) -> None:
     """Foreign, empty and ambiguous cached tables cannot block real native links."""
@@ -965,7 +913,6 @@ def test_export_ignores_unresolved_instance_tables_when_native_links_resolve(
         ("RV2", "RV6"),
         [_part("RV2", "C101", True), _part("RV6", "C101", True)],
         instance_text=instance_text,
-        pcbnew=_project_api(board_project, {"foreign.kicad_pro": foreign_project}),
     )
     assert re.findall(r"^\s*\(in_bom\s+(yes|no)\)", result, re.MULTILINE) == ["no"]
     assert '(property "LCSC" "C101"' in result
@@ -1055,17 +1002,6 @@ def test_export_uses_loaded_project_for_renamed_board(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
     """A renamed board still resolves assignments through its real UUID paths."""
-    owner_project = object()
-    foreign_project = object()
-    (tmp_path / "realproject.kicad_pro").write_text("{}", encoding="utf-8")
-    (tmp_path / "foreign.kicad_pro").write_text("{}", encoding="utf-8")
-    pcbnew = _project_api(
-        owner_project,
-        {
-            "realproject.kicad_pro": owner_project,
-            "foreign.kicad_pro": foreign_project,
-        },
-    )
     parts = [
         _part("RV2", "C101", True),
         _part("RV6", "C101", True),
@@ -1081,7 +1017,7 @@ def test_export_uses_loaded_project_for_renamed_board(
         parts,
         project_name="realproject",
         board_name="renamed_board.kicad_pcb",
-        pcbnew=pcbnew,
+        loaded_project="realproject",
     )
 
     assert re.findall(r"^\s*\(in_bom\s+(yes|no)\)", result, re.MULTILINE) == ["no"]
@@ -1093,14 +1029,10 @@ def test_export_uses_loaded_project_for_renamed_board(
     [7, 8],
     ids=["kicad7", "kicad8+"],
 )
-@pytest.mark.parametrize(
-    "match_count", [None, 0, 2], ids=["unloaded", "no-match", "multiple-matches"]
-)
 def test_export_resolves_links_without_authenticated_project_names(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     version: int,
-    match_count: Optional[int],  # noqa: UP045
 ) -> None:
     """Project naming is irrelevant to UUID-linked symbol and BOM synchronization."""
     result = _run_export(
@@ -1112,21 +1044,16 @@ def test_export_resolves_links_without_authenticated_project_names(
         [_part("RV2", "C101", True), _part("RV6", "C101", True)],
         project_name="renamed_board",
         board_name="renamed_board.kicad_pcb",
-        pcbnew=_ambiguous_project_api(tmp_path, match_count),
     )
     assert re.findall(r"^\s*\(in_bom\s+(yes|no)\)", result, re.MULTILINE) == ["no"]
     assert '(property "LCSC" "C101"' in result
 
 
 @pytest.mark.parametrize("version", [7, 8], ids=["kicad7", "kicad8+"])
-@pytest.mark.parametrize(
-    "match_count", [None, 0, 2], ids=["unloaded", "no-match", "multiple-matches"]
-)
 def test_unresolved_native_link_preserves_target_while_saving_linked_sibling(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     version: int,
-    match_count: Optional[int],  # noqa: UP045
 ) -> None:
     """An unresolved UUID never falls back to reference or blocks a safe update."""
     path = tmp_path / "board.kicad_sch"
@@ -1154,7 +1081,6 @@ def test_unresolved_native_link_preserves_target_while_saving_linked_sibling(
         [path],
         rows,
         board_name="renamed_board.kicad_pcb",
-        pcbnew=_ambiguous_project_api(tmp_path, match_count),
     )
     assert _lcsc_values(path) == ["OLD", "C200"]
     assert first in path.read_text(encoding="utf-8")
@@ -1759,9 +1685,6 @@ def test_export_checks_the_loaded_projects_lock_for_a_renamed_board(
     power.write_text(
         _schematic(version, "yes", ("RV3",), reference="RV3"), encoding="utf-8"
     )
-    (tmp_path / "realproject.kicad_pro").write_text("{}", encoding="utf-8")
-    project = object()
-    pcbnew = _project_api(project, {"realproject.kicad_pro": project})
     (tmp_path / "~realproject.kicad_sch.lck").write_text(
         '{"hostname":"mac","username":"alice"}', encoding="utf-8"
     )
@@ -1775,7 +1698,7 @@ def test_export_checks_the_loaded_projects_lock_for_a_renamed_board(
             [power],
             parts,
             board_name="renamed_board.kicad_pcb",
-            pcbnew=pcbnew,
+            loaded_project="realproject",
         )
     assert _lcsc_values(power) == ["OLD"]
 

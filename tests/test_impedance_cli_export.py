@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 import pytest
 
+from .impedance_backend_support import WindowSession, open_controls, serve_snapshots
 from .test_impedance_controls import PNG, Store, _configuration, _snapshot, harness
 from .test_impedance_report_pipeline import _html_images, _media, _png
 
@@ -21,34 +22,28 @@ def project(
 ) -> SimpleNamespace:
     """Use real settings, review checks and writers with a mutable native board."""
     api = harness
-    api.backend.pcbnew = api.pcbnew
+    api.session = WindowSession(api.parent, api.backend)
     api.database_path = Path(api.board_path).parent / "jlcpcb" / "project.db"
     api.board.context = "prepared"
     api.pixels = PNG
     package = api.integration.__package__
-    adapter = importlib.import_module(f"{package}.pcbnew_adapter")
     renderer = importlib.import_module(f"{package}.render").SectionRenderer
 
-    def snapshot(board: Any, provider: Any, *, netclass_source: Any = None) -> Any:
-        assert provider is api.pcbnew
-        if board is not api.board:
-            assert netclass_source is api.board
-        return replace(_snapshot(api), context_digest=board.context)
+    def snapshot(output: Any) -> Any:
+        shown = api.board if output is api.backend else output
+        return replace(_snapshot(api), context_digest=shown.context)
 
     def view(name: str, _guard: Any = None) -> SimpleNamespace:
-        copy = SimpleNamespace(
-            GetFileName=api.board.GetFileName,
-            GetCurrentVariant=lambda: name,
-            context=api.board.context,
+        return SimpleNamespace(
+            context=api.board.context, variant=name, close=lambda: None
         )
-        return SimpleNamespace(board=copy, close=lambda: None)
 
     def render(self: Any, _section: Any, destination: Path, **_dimensions: int) -> Path:
         assert not self.closed
         destination.write_bytes(api.pixels)
         return destination
 
-    monkeypatch.setattr(adapter, "snapshot_board", snapshot)
+    serve_snapshots(monkeypatch, api.integration, snapshot)
     monkeypatch.setattr(renderer, "render", render)
     monkeypatch.setattr(api.backend, "board_view", view)
     return api
@@ -83,7 +78,7 @@ def _save_review(api: SimpleNamespace, variant: Optional[str] = None) -> None:
     api.modal_action = approve
     api.modal_result = api.wx.ID_OK
     with closing(
-        api.integration.ImpedanceControls(api.parent, api.toolbar, api.backend)
+        open_controls(api.integration, api.parent, api.toolbar, api.backend)
     ) as controls:
         controls.attach_store(Store(api.database_path))
         assert controls.on_configure(None), api.errors
@@ -102,28 +97,28 @@ def test_relocated_review_generates_both_reports_without_ui_or_writes(
     api.board_path = str(Path(api.board_path).rename(moved / "board.kicad_pcb"))
     api.database_path.parent.rename(moved / "jlcpcb")
     db = moved / "jlcpcb" / "project.db"
-    fabrication = SimpleNamespace()
-    plotted = api.board
-    if variant is not None:
-        plotted = api.backend.board_view(variant).board
-        fabrication.get_report_board = lambda: plotted
+    view = None if variant is None else api.backend.board_view(variant)
+    output = api.backend if view is None else view
+    plotted = api.board if view is None else view
     with closing(
-        api.integration.ImpedanceExport.for_project(api.backend, db, variant)
+        api.integration.ImpedanceExport.for_project(api.session, db, variant)
     ) as export:
         plan = export.preflight(2)
         assert plan is not None
-        reports = export.export_reports(plan, fabrication, 2, tmp_path)
+        if view is not None:
+            export.verify_output(plan, view, 2)
+        reports = export.render_reports(plan, view, tmp_path)
         export.verify_current(plan, 2)
-        export.verify_export(plan, reports)
-        assert api.renderers[-1].board is plotted
+        export.verify_report_captures(plan, reports, view)
+        assert api.renderers[-1].output is output
         assert _media(reports.workbook) == _html_images(reports.html_report) == [PNG]
         api.palette = "changed"
         with pytest.raises(api.model.ValidationError, match="appearance changed"):
-            export.verify_export(plan, reports)
+            export.verify_report_captures(plan, reports, view)
         api.palette = "original-palette"
         plotted.context = "changed since capture"
         with pytest.raises(api.model.ValidationError, match="report output changed"):
-            export.verify_export(plan, reports)
+            export.verify_report_captures(plan, reports, view)
     assert len(api.toolbar_controls) == 3 and len(api.dialogs) == 1
     assert all(renderer.closed for renderer in api.renderers)
     assert db.read_bytes() == before
@@ -137,18 +132,16 @@ def test_export_rejects_different_output_variant_and_changed_pixels(
     _save_review(api, "Lite")
     open_export = api.integration.ImpedanceExport.for_project
     with (
-        closing(open_export(api.backend, api.database_path, "")) as export,
+        closing(open_export(api.session, api.database_path, "")) as export,
         pytest.raises(api.model.ValidationError, match="review"),
     ):
         export.preflight(2)
     api.pixels = _png(800, 420, color=b"xyz")
-    fabrication = SimpleNamespace(
-        get_report_board=lambda: api.backend.board_view("Lite").board
-    )
-    with closing(open_export(api.backend, api.database_path, "Lite")) as export:
+    view = api.backend.board_view("Lite")
+    with closing(open_export(api.session, api.database_path, "Lite")) as export:
         plan = export.preflight(2)
         with pytest.raises(api.model.ValidationError, match="image changed"):
-            export.export_reports(plan, fabrication, 2, tmp_path)
+            export.render_reports(plan, view, tmp_path)
     assert not list(tmp_path.glob("Required_impedance_control.*"))
 
 
@@ -158,7 +151,7 @@ def test_unused_settings_are_read_only_and_concurrent_enable_is_detected(
     """A board without an entry stays unregistered until the GUI saves one."""
     api = project
     open_export = api.integration.ImpedanceExport.for_project
-    with closing(open_export(api.backend, api.database_path, None)) as export:
+    with closing(open_export(api.session, api.database_path, None)) as export:
         assert export.preflight(None) is None
         export.verify_disabled()
         assert not api.database_path.parent.exists()
@@ -178,7 +171,7 @@ def test_preflight_refuses_an_unreadable_project_without_prompting(
     api.database_path.write_bytes(b"not a database")
     open_export = api.integration.ImpedanceExport.for_project
     with (
-        closing(open_export(api.backend, api.database_path, None)) as export,
+        closing(open_export(api.session, api.database_path, None)) as export,
         pytest.raises(api.integration.ImpedanceStorageError),
     ):
         export.preflight(2)
@@ -198,13 +191,13 @@ def test_enabled_draft_cannot_be_exported_or_ignored(project: SimpleNamespace) -
     open_export = api.integration.ImpedanceExport.for_project
     api.backend.set_kicad("9.0")
     with (
-        closing(open_export(api.backend, api.database_path, None)) as export,
+        closing(open_export(api.session, api.database_path, None)) as export,
         pytest.raises(api.integration.NeedsNewerKiCad),
     ):
         export.preflight(None)
     api.backend.set_kicad("10.0")
     with (
-        closing(open_export(api.backend, api.database_path, None)) as export,
+        closing(open_export(api.session, api.database_path, None)) as export,
         pytest.raises(api.model.ValidationError, match="review"),
     ):
         export.preflight(None)

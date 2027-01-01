@@ -458,8 +458,8 @@ def test_generation_rejects_bad_data_before_all_side_effects(
         if isinstance(method, MagicMock) and name != "end_ordinary_generation":
             method.assert_not_called()
     window._catalog_get_part_details.assert_not_called()
-    window.drc_review_findings.assert_not_called()
-    window.count_order_number_placeholders.assert_not_called()
+    window.session.drc_findings.assert_not_called()
+    window.session.count_order_number_placeholders.assert_not_called()
     window.run_generate_hook.assert_not_called()
     window.store.get_generation_count.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
@@ -717,7 +717,7 @@ def test_generation_prepares_placements_before_any_output_or_board_changes(
     assert steps == ["Validating corrections", "Preparing placement data"]
     for method in later_steps:
         getattr(fabrication, method).assert_not_called()
-    window.drc_review_findings.assert_not_called()
+    window.session.drc_findings.assert_not_called()
     window.run_generate_hook.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
     assert destination.read_bytes() == b"previous complete CPL\x00\xff"

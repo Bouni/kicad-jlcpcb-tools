@@ -43,7 +43,7 @@ def test_details_reports_changed_board_without_opening_dialog(
                 ui.board, "GetFileName", lambda: str(ui.path / "renamed.kicad_pcb")
             )
         else:
-            ui.dialog.pcbnew.board = Board()
+            ui.editor.board = Board()
         ui.dialog.show_assembly_mode_details()
         assert ui.dialog._why_standard_dialog is None
         assert len(ui.messages) == 1
@@ -611,7 +611,7 @@ def test_schematic_autosave_native_failure_keeps_window_open_then_retries(
                 ui.controller.session.reliable and ui.dialog.generate_button.IsEnabled()
             )
             assert ui.dialog.Close() is True
-            exporter.assert_called_once_with(ui.dialog)
+            exporter.assert_called_once_with(ui.dialog.session)
             args = exporter.return_value.load_schematic.call_args
             assert args.args == ([str(path)],)
             # The exporter captures the live Default board itself; the caller

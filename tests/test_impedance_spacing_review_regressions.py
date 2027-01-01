@@ -453,7 +453,7 @@ def test_legacy_spacing_approval_survives_real_report_preparation_and_writers(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
     )
     assert result.workbook.is_file()
     markup = result.html_report.read_text(encoding="utf-8")
@@ -469,5 +469,5 @@ def test_legacy_spacing_approval_survives_real_report_preparation_and_writers(
             object(),
             object(),
             changed,
-            renderer_factory=lambda _board, _pcbnew: changed_renderer,
+            renderer_factory=lambda _output, _settings_dir: changed_renderer,
         )

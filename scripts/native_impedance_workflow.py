@@ -9,7 +9,7 @@ from base64 import b64decode
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import is_dataclass, replace
 from decimal import Decimal
 from functools import wraps
 import hashlib
@@ -29,7 +29,7 @@ from types import CodeType, FunctionType, ModuleType, SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import patch
 from uuid import NAMESPACE_URL, uuid5
-from weakref import WeakKeyDictionary, WeakSet
+from weakref import WeakSet
 from zipfile import BadZipFile, ZipFile
 
 WORKBOOK = "Required_impedance_control.xlsx"
@@ -110,84 +110,37 @@ def record_call_timings(
         yield
 
 
-@contextmanager
-def record_source_snapshot_timings(
-    phases: dict[str, Any], source: Any
-) -> Iterator[None]:
-    """Observe fresh evidence and full builds independently at each reader call."""
-    native_read = source.SourceSnapshotReader.read
-    reported: WeakKeyDictionary[Any, dict[str, int]] = WeakKeyDictionary()
+def snapshot_targets(snapshots: Any) -> tuple[tuple[Any, str, str], ...]:
+    """Name what a board snapshot is made with, for ``record_call_timings``.
 
-    def counters(reader: Any) -> dict[str, int]:
-        statistics = getattr(reader, "statistics", {})
-        values = asdict(statistics) if is_dataclass(statistics) else statistics
-        result = {
-            name: value
-            for name, value in values.items()
-            if type(value) is int and value >= 0
-        }
-        result.update(
-            ("fallback_reason." + reason, count)
-            for reason, count in values.get("fallback_reasons", {}).items()
-            if type(count) is int and count >= 0
-        )
-        return result
-
-    @wraps(native_read)
-    def read(
-        reader: Any,
-        acquire: Callable[[], Any],
-        build: Callable[[], Any],
-        *,
-        owner_key: Any,
-        force: bool = False,
-    ) -> Any:
-        if reader not in reported:
-            reported[reader] = counters(reader)
-
-        def measured_acquire() -> Any:
-            with measure_phase(phases, "source_snapshot.evidence"):
-                return acquire()
-
-        def measured_build() -> Any:
-            with measure_phase(phases, "source_snapshot.build"):
-                return build()
-
-        try:
-            with measure_phase(phases, "source_snapshot.read"):
-                return native_read(
-                    reader,
-                    measured_acquire,
-                    measured_build,
-                    owner_key=owner_key,
-                    force=force,
-                )
-        finally:
-            current = counters(reader)
-            previous = reported[reader]
-            reported[reader] = current
-            for name, value in current.items():
-                delta = value - previous.get(name, 0)
-                if delta > 0:
-                    receipt = phases.setdefault(
-                        "source_snapshot.count." + name,
-                        {"calls": 0, "seconds": 0.0},
-                    )
-                    receipt["calls"] += delta
-
-    with (
-        patch.object(source.SourceSnapshotReader, "read", read),
-        record_call_timings(
-            phases,
-            ((source, "acquire_source_evidence", "source_snapshot.native_evidence"),),
-        ),
-    ):
-        yield
+    ``snapshots`` is impedance's ``board_snapshot`` module, of the plugin or on
+    its own. The backend's modules are the ones that it reads boards with.
+    """
+    package = snapshots.__package__
+    reader = importlib.import_module(package + ".source_reader")
+    plugin = package.rpartition("impedance")[0]
+    backend = importlib.import_module(plugin + "kicad_backend.swig")
+    copper = importlib.import_module(backend.__name__ + ".copper")
+    board_view = importlib.import_module(backend.__name__ + ".board_view")
+    return (
+        (reader.SourceSnapshotReader, "read", "source_snapshot.read"),
+        (copper, "read_lands", "source_snapshot.lands"),
+        (copper, "read_context_records", "source_snapshot.context_records"),
+        (backend, "read_net_classes", "source_snapshot.net_classes"),
+        (board_view, "read_net_classes", "source_snapshot.net_classes"),
+        (copper, "read_coupled_nets", "source_snapshot.coupled_nets"),
+        (snapshots, "project_context_records", "source_snapshot.project_files"),
+        (reader, "build_snapshot", "source_snapshot.build"),
+        # A script that holds the board itself builds without a reader.
+        (snapshots, "build_snapshot", "source_snapshot.build"),
+        (snapshots, "netclass_context", "source_snapshot.build.net_classes"),
+        (snapshots, "pairing_context", "source_snapshot.build.coupled_nets"),
+    )
 
 
 @contextmanager
 def record_impedance_timings(
-    phases: dict[str, Any], adapter: Any, dialog: Any = None
+    phases: dict[str, Any], snapshots: Any, dialog: Any = None
 ) -> Iterator[None]:
     """Separate native snapshot and GUI work without reusing freshness results.
 
@@ -195,16 +148,8 @@ def record_impedance_timings(
     synchronous updates, event-loop paint and modal interaction overlap their
     callers; these values must never be added to estimate a worker duration.
     """
-    targets = [
-        (adapter, "snapshot_board", "board_snapshot"),
-        (adapter, "_copper_features", "board_snapshot.copper_features"),
-        (adapter, "_context_digest", "board_snapshot.context_digest"),
-        (adapter, "read_net_classes", "board_snapshot.read_net_classes"),
-        (adapter, "read_coupled_nets", "board_snapshot.read_coupled_nets"),
-        (adapter, "netclass_context", "board_snapshot.netclass_context"),
-        (adapter, "pairing_context", "board_snapshot.pairing_context"),
-    ]
-    model = importlib.import_module(adapter.__package__ + ".model")
+    targets = [*snapshot_targets(snapshots)]
+    model = importlib.import_module(snapshots.__package__ + ".model")
     targets.append((model.BoardSnapshot, "__eq__", "snapshot_equality"))
     if dialog is not None:
         preview = importlib.import_module(dialog.__package__ + ".dialog_preview")
@@ -275,11 +220,7 @@ def record_impedance_timings(
                     "dialog.spacing_review_presentation",
                 )
             )
-    source = importlib.import_module(adapter.__package__ + ".source_evidence")
-    with (
-        record_source_snapshot_timings(phases, source),
-        record_call_timings(phases, tuple(targets)),
-    ):
+    with record_call_timings(phases, tuple(targets)):
         yield
 
 
@@ -1103,11 +1044,13 @@ def plugin_modules(root: Path) -> SimpleNamespace:
                 "catalog": "impedance.jlcpcb_stackups",
                 "archive": "fabrication_archive",
                 "columns": "partselector_columns",
-                "adapter": "impedance.pcbnew_adapter",
+                "snapshots": "impedance.board_snapshot",
                 "render": "impedance.render",
                 "integration": "impedance.integration",
+                "service": "impedance.service",
                 "library": "library",
                 "store": "store",
+                "swig": "kicad_backend.swig",
             }.items()
         }
     )
@@ -1669,10 +1612,6 @@ class FixtureBoardProvider:
     def __init__(self, pcbnew: Any, board: Any) -> None:
         self.pcbnew, self.board = pcbnew, board
 
-    def get_pcbnew(self) -> "FixtureBoardProvider":
-        """Return the real API with only board lookup scoped to our fixture."""
-        return self
-
     def GetBoard(self) -> Any:
         """Return the disposable worker-owned board."""
         return self.board
@@ -1723,6 +1662,7 @@ def _generate_workflow(
         stock_button,
         wait_for_preview,
     )
+    from tests.impedance_snapshot_support import snapshot_board
 
     started = time.perf_counter()
     phases: dict[str, Any] = {}
@@ -1734,7 +1674,12 @@ def _generate_workflow(
     modules = plugin_modules(ROOT)
 
     original_files = source_contents(board)
-    original_snapshot = modules.adapter.snapshot_board(board, pcbnew)
+
+    def current_snapshot() -> Any:
+        """Build a snapshot of the board as it is now, with the plugin's records."""
+        return snapshot_board(board, pcbnew, snapshots=modules.snapshots)
+
+    original_snapshot = current_snapshot()
     settings_dir = prepare_settings(ROOT, output, modules, board)
     construction = sample_stackup(modules, tuple(plan.snapshot.layers))
     alternative = replace(
@@ -1840,7 +1785,7 @@ def _generate_workflow(
         return wx.OK
 
     def new_frame() -> Any:
-        frame = modules.main.JLCPCBTools(None, provider)
+        frame = modules.main.JLCPCBTools(None, modules.swig.SwigBackend(provider))
         frames.append(frame)
         frame.Show()
         app.Yield()
@@ -2248,7 +2193,7 @@ def _generate_workflow(
             side_effect=AssertionError("Native workflow must not contact suppliers"),
         ),
         patch.object(wx, "MessageBox", message),
-        record_impedance_timings(phases, modules.adapter, modules.dialog),
+        record_impedance_timings(phases, modules.snapshots, modules.dialog),
         record_call_timings(
             phases,
             tuple(
@@ -2494,7 +2439,7 @@ def _generate_workflow(
                 "Cancelled Generate changed source PCB/project files",
             )
             require(
-                modules.adapter.snapshot_board(board, pcbnew) == original_snapshot,
+                current_snapshot() == original_snapshot,
                 "Cancelled Generate changed the live native board",
             )
 
@@ -2506,8 +2451,8 @@ def _generate_workflow(
                 failed_before_cache = capture_state(frame)
                 if failure == "report":
                     injection = patch.object(
-                        modules.main,
-                        "export_impedance_reports",
+                        modules.service,
+                        "export_reports",
                         side_effect=OSError("Deterministic report failure"),
                     )
                 else:
@@ -2573,7 +2518,7 @@ def _generate_workflow(
                     failure + " failure changed source PCB/project files",
                 )
                 require(
-                    modules.adapter.snapshot_board(board, pcbnew) == original_snapshot,
+                    current_snapshot() == original_snapshot,
                     failure + " failure changed the live native board",
                 )
                 if diagnostic_profile:
@@ -2601,7 +2546,7 @@ def _generate_workflow(
                 "Configure or Generate changed PCB/project source files",
             )
             require(
-                modules.adapter.snapshot_board(board, pcbnew) == original_snapshot,
+                current_snapshot() == original_snapshot,
                 "Configure or Generate changed the native board",
             )
             require(

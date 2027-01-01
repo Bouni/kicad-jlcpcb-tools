@@ -14,15 +14,18 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 from xml.etree import ElementTree as ET
 
 from . import capture_geometry
-from .board_copy import copy_for_render
-from .board_items import BoardCopyError, settings_dir
 from .capture_geometry import capture_viewport
 from .model import Bounds, Section, Trace
 from .palette import PaletteError, ThemeContext, read_theme_context
-from .pcbnew_adapter import copper_layers
 from .render_context import NONCOPPER_CONTEXT_LAYERS
 
+if "." in __package__:
+    from ..kicad_backend import BackendError
+else:  # impedance loaded on its own, as the tests and tools do
+    from kicad_backend import BackendError
+
 if TYPE_CHECKING:
+    from ..kicad_backend import BoardOutput, LayerPlotter
     from .spacing_review import SpacingReviewEntry
 
 NM_PER_MM = 1_000_000
@@ -75,22 +78,14 @@ _NATIVE_DOCTYPE = re.compile(
     r"<!DOCTYPE\s+svg\s+PUBLIC\s+[\"\']-//W3C//DTD SVG 1\.1//EN[\"\']"
     r"\s+[\"\']http://www\.w3\.org/Graphics/SVG/1\.1/DTD/svg11\.dtd[\"\']\s*>"
 )
-_FATAL_PLOT_STATE: Optional[tuple[Any, Any]] = None
-_FATAL_PLOT_MESSAGE = (
-    "KiCad could not safely finish the impedance image plot. "
-    "Restart KiCad before generating more impedance images. "
-    "The uncertain native plot resources are retained until restart."
+_REFILL_MESSAGE = (
+    "Fill copper zones in KiCad (B), or enable Fill zones and reopen "
+    "controlled-impedance review. Image rendering does not refill your board."
 )
 
 
 class RenderError(RuntimeError):
     """Report an unavailable renderer or an invalid generated image."""
-
-
-def _check_native_plot_available() -> None:
-    """Stop after a native close failure rather than retry partial teardown."""
-    if _FATAL_PLOT_STATE is not None:
-        raise RenderError(_FATAL_PLOT_MESSAGE)
 
 
 @dataclass(frozen=True)
@@ -1384,21 +1379,6 @@ def annotated_svg(
     )
 
 
-def board_outline_bounds(board: Any) -> Optional[Bounds]:
-    """Read PCB extents without modifying the board or substituting plot page size."""
-    getter = getattr(board, "GetBoardEdgesBoundingBox", None)
-    if getter is None:
-        return None
-    box = getter()
-    bounds = (
-        int(box.GetX()),
-        int(box.GetY()),
-        int(box.GetX() + box.GetWidth()),
-        int(box.GetY() + box.GetHeight()),
-    )
-    return bounds if _valid_bounds(bounds) else None
-
-
 def _native_shape_bounds(
     node: ET.Element,
 ) -> Optional[tuple[float, float, float, float]]:
@@ -1825,286 +1805,119 @@ def _validate_png(path: Path, width_px: int, height_px: int) -> None:
         raise RenderError("The impedance renderer created an incorrectly sized PNG.")
 
 
-def _check_plot_transform(controller: Any) -> None:
-    """Reject an actual backend origin or mirror inconsistent with the native crop."""
-    if not hasattr(controller, "GetPlotter"):
-        return
-    plotter = controller.GetPlotter()
-    if plotter is None:
-        raise RenderError("KiCad did not initialize its SVG plotter.")
-    if hasattr(plotter, "GetPlotOffsetUserUnits"):
-        offset = plotter.GetPlotOffsetUserUnits()
-        if int(offset.x) != 0 or int(offset.y) != 0:
-            raise RenderError("KiCad SVG plotting applied an unexpected board origin.")
-    if hasattr(plotter, "GetPlotMirrored") and plotter.GetPlotMirrored():
-        raise RenderError("KiCad SVG plotting unexpectedly mirrored the PCB.")
-
-
-def _configured_color_theme(pcbnew_module: Any) -> str:
-    """Read the selected native theme, with an actionable settings failure."""
-    try:
-        return read_theme_context(settings_dir(pcbnew_module)).name
-    except PaletteError as error:
-        raise RenderError(str(error)) from error
-
-
-def _native_color_settings(
-    pcbnew_module: Any,
-    options: Any = None,
-    source_options: Any = None,
+def open_renderer(
+    output: "BoardOutput",
+    settings_dir: str,
     *,
-    theme_name: Optional[str] = None,
-) -> Any:
-    """Resolve the configured theme through KiCad, never an unloaded plot palette.
+    appearance: Optional[ThemeContext] = None,
+    guard: Optional[Callable[[], None]] = None,
+    allow_unfilled_zones: bool = False,
+) -> "SectionRenderer":
+    """Capture ``output`` in the color theme chosen in KiCad, or in ``appearance``.
 
-    PCB_PLOT_PARAMS.ColorSettings() is non-null even for its unloaded dummy
-    palette, so neither source nor detached plot options identify usable colors.
-    Native manager lookup also preserves KiCad's own missing-theme fallback.
+    ``settings_dir`` is KiCad's settings folder. ``guard`` is the caller's, as
+    for the backend's ``layer_plotter``.
+
+    Captures show the copper as last filled, so zones that need filling are
+    refused, except for a caller that shows the zones without certifying them.
     """
-    theme = _configured_color_theme(pcbnew_module) if theme_name is None else theme_name
     try:
-        manager_getter = getattr(pcbnew_module, "GetSettingsManager", None)
-        manager = manager_getter() if callable(manager_getter) else None
-        getter = getattr(manager, "GetColorSettings", None)
-        if not callable(getter):
-            getter = getattr(pcbnew_module, "GetColorSettings", None)
-        palette = getter(theme) if callable(getter) else None
-        if palette is not None:
-            return palette
-    except (AttributeError, RuntimeError, TypeError, ValueError) as error:
-        raise RenderError(
-            f"KiCad could not load the selected color palette: {theme}"
-        ) from error
-    raise RenderError(f"KiCad could not load the selected color palette: {theme}")
+        # A plotter copies the board, and each section of a review tries again.
+        if not allow_unfilled_zones and not output.zones_filled(guard):
+            raise RenderError(_REFILL_MESSAGE)
+        theme = read_theme_context(settings_dir) if appearance is None else appearance
+        plotter = output.layer_plotter(theme.name, guard)
+    except (BackendError, PaletteError) as error:
+        raise RenderError(str(error)) from error
+    return SectionRenderer(plotter, settings_dir, theme)
 
 
 class SectionRenderer:
-    """Retain completed copper contexts and shared noncopper plots for one revision."""
+    """Retain completed copper contexts and shared noncopper plots for one revision.
+
+    It closes ``plotter``, which plots in the colors of ``theme``.
+    """
 
     def __init__(
         self,
-        board: Any,
-        pcbnew_module: Any,
+        plotter: "LayerPlotter",
+        settings_dir: str,
+        theme: ThemeContext,
         rasterizer: Optional[Rasterizer] = None,
-        *,
-        allow_unfilled_zones: bool = False,
-        appearance: Optional[ThemeContext] = None,
     ) -> None:
-        _check_native_plot_available()
-        self.board = board
-        self.pcbnew = pcbnew_module
+        self._plotter = plotter
+        self._settings_dir = settings_dir
+        self._theme = theme
         self._rasterizer = rasterizer or _wx_rasterize
         self._use_native_panels = (
             rasterizer is None and self._rasterizer is _NATIVE_RASTERIZER
         )
-        self._allow_unfilled_zones = allow_unfilled_zones
-        self._copper_ids = copper_layers(board, pcbnew_module)
-        self._layer_ids = dict(self._copper_ids)
-        for name in NONCOPPER_CONTEXT_LAYERS:
-            layer_id = getattr(pcbnew_module, name.replace(".", "_"), None)
-            if layer_id is not None:
-                self._layer_ids[name] = int(layer_id)
         self._layer_svg: dict[str, str] = {}
         self._native_scenes: dict[str, _NativeScene] = {}
         self.render_timings: dict[str, dict[str, Union[int, float]]] = {}
-        self._plot_owner: Any = None
-        self._plot_board: Any = None
-        self._board_bounds: Optional[Bounds] = None
         self._closed = False
-        self._quarantined = False
-        self._theme = appearance
 
     def __enter__(self) -> "SectionRenderer":
-        """Keep detached native allocations scoped to one preview or export."""
-        _check_native_plot_available()
-        if self._closed:
-            raise RenderError("The impedance renderer has already been closed.")
+        """Keep the board's copy scoped to one preview or export."""
+        self._check_open()
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        """Release the detached board after native plotters are safely closed."""
+        """Release the board's copy."""
         self.close()
 
-    def close(self) -> None:
-        """Release a cached detached allocation without changing the source board."""
-        if self._closed:
-            return
-        self._closed = True
-        if self._quarantined:
-            # Keep one uncertain resource pair strongly referenced by the fuse.
-            # Never retry native close, delete its board, or toggle SWIG ownership.
-            return
-        owner = self._plot_owner
-        self._plot_board = None
-        self._plot_owner = None
-        self._board_bounds = None
-        self._layer_svg.clear()
-        self._native_scenes.clear()
-        self._theme = None
-        if owner is not None:
-            owner.close()
-
-    def _theme_context(self) -> ThemeContext:
-        """Use one selected theme and background consistently throughout a capture."""
-        if self._theme is None:
-            try:
-                self._theme = read_theme_context(settings_dir(self.pcbnew))
-            except PaletteError as error:
-                raise RenderError(str(error)) from error
-        return self._theme
-
-    def _board_for_plot(self) -> Any:
-        """Snapshot current geometry once; native plotting only touches the copy."""
-        _check_native_plot_available()
+    def _check_open(self) -> None:
+        """Refuse to draw from layers that were released."""
         if self._closed:
             raise RenderError("The impedance renderer has already been closed.")
-        if self._plot_board is None:
-            try:
-                if self._allow_unfilled_zones:
-                    self._plot_owner = copy_for_render(
-                        self.board, self.pcbnew, allow_unfilled_zones=True
-                    )
-                else:
-                    self._plot_owner = copy_for_render(self.board, self.pcbnew)
-                self._plot_board = self._plot_owner.board
-                self._board_bounds = board_outline_bounds(self._plot_board)
-            except BoardCopyError as error:
-                raise RenderError(str(error)) from error
-        return self._plot_board
+
+    def close(self) -> None:
+        """Release the layers and the board's copy; closing again does nothing."""
+        self._closed = True
+        self._layer_svg.clear()
+        self._native_scenes.clear()
+        self._plotter.close()
 
     def _check_appearance(self) -> None:
         """Reject native layer pixels from a different persisted appearance."""
-        expected = self._theme_context()
         try:
-            current = read_theme_context(settings_dir(self.pcbnew))
+            current = read_theme_context(self._settings_dir)
         except PaletteError as error:
             raise RenderError(str(error)) from error
-        if current != expected:
+        if current != self._theme:
             raise RenderError(
                 "The PCB appearance changed during capture. Review the updated images."
             )
 
     def _plot_layer(self, layer: str) -> str:
-        """Plot one native layer with independent options, colors and stroked text."""
-        if layer not in self._layer_ids:
-            raise RenderError(f"PCB layer {layer} is unavailable.")
-        if not hasattr(self.pcbnew, "PLOT_CONTROLLER") or not hasattr(
-            self.pcbnew, "PLOT_FORMAT_SVG"
-        ):
-            raise RenderError("This KiCad version does not support SVG plotting.")
-        if not hasattr(self.pcbnew, "PLOT_TEXT_MODE_STROKE"):
-            raise RenderError(
-                "KiCad SVG plotting requires stroked reference/value text."
-            )
+        """Plot one layer, refusing one whose colors may be another theme's."""
         self._check_appearance()
-        with TemporaryDirectory(prefix="jlcpcb-impedance-plot-") as directory:
-            controller = self.pcbnew.PLOT_CONTROLLER(self._board_for_plot())
-            options: Any = None
-            try:
-                options = controller.GetPlotOptions()
-                settings = {
-                    "SetOutputDirectory": directory,
-                    "SetFormat": self.pcbnew.PLOT_FORMAT_SVG,
-                    "SetUseAuxOrigin": False,
-                    "SetScale": 1.0,
-                    "SetScaleSelection": 1,
-                    "SetAutoScale": False,
-                    "SetMirror": False,
-                    "SetNegative": False,
-                    "SetPlotFrameRef": False,
-                    "SetPlotValue": True,
-                    "SetPlotReference": True,
-                    "SetPlotFPText": True,
-                    "SetBlackAndWhite": False,
-                    "SetTextMode": self.pcbnew.PLOT_TEXT_MODE_STROKE,
-                    "SetSvgFitPageToBoard": False,
-                    "SetA4Output": False,
-                    "SetFineScaleAdjustX": 1.0,
-                    "SetFineScaleAdjustY": 1.0,
-                    "SetWidthAdjust": 0,
-                    "SetExcludeEdgeLayer": True,
-                }
-                required = {
-                    "SetOutputDirectory",
-                    "SetFormat",
-                    "SetUseAuxOrigin",
-                    "SetScale",
-                    "SetAutoScale",
-                    "SetMirror",
-                    "SetNegative",
-                    "SetPlotFrameRef",
-                    "SetTextMode",
-                    "SetPlotValue",
-                    "SetPlotReference",
-                    "SetPlotFPText",
-                }
-                for name, value in settings.items():
-                    setter = getattr(options, name, None)
-                    if setter is not None:
-                        setter(value)
-                    elif name in required:
-                        raise RenderError(f"KiCad SVG plotting requires {name}.")
-                set_palette = getattr(options, "SetColorSettings", None)
-                if not callable(set_palette):
-                    raise RenderError("KiCad SVG plotting requires SetColorSettings.")
-                palette = _native_color_settings(
-                    self.pcbnew, theme_name=self._theme_context().name
-                )
-                set_palette(palette)
-                controller.SetLayer(self._layer_ids[layer])
-                if not controller.OpenPlotfile(
-                    "impedance", self.pcbnew.PLOT_FORMAT_SVG, "Controlled impedance"
-                ):
-                    raise RenderError("KiCad could not open the impedance SVG plot.")
-                if not hasattr(controller, "SetColorMode"):
-                    raise RenderError(
-                        "KiCad SVG plotting requires native color output."
-                    )
-                controller.SetColorMode(True)
-                _check_plot_transform(controller)
-                if not controller.PlotLayer():
-                    raise RenderError("KiCad could not plot the impedance PCB context.")
-                filename = Path(str(controller.GetPlotFileName()))
-            finally:
-                try:
-                    controller.ClosePlot()
-                except Exception as error:
-                    global _FATAL_PLOT_STATE  # noqa: PLW0603 -- Process-wide native safety fuse.
-                    self._quarantined = True
-                    _FATAL_PLOT_STATE = (self, controller)
-                    raise RenderError(_FATAL_PLOT_MESSAGE) from error
-                finally:
-                    # A traceback can retain a closed wrapper. KiCad's controller
-                    # destructor does not access BOARD after successful ClosePlot.
-                    options = None
-                    controller = None
-            if not filename.is_absolute():
-                filename = Path(directory) / filename
-            try:
-                source = filename.read_text(encoding="utf-8")
-            except OSError as error:
-                raise RenderError(
-                    "KiCad did not create the impedance SVG plot."
-                ) from error
-            self._check_appearance()
-            return source
+        try:
+            source = self._plotter.plot(layer)
+        except BackendError as error:
+            raise RenderError(str(error)) from error
+        self._check_appearance()
+        return source
+
+    @property
+    def board_bounds(self) -> Optional[Bounds]:
+        """Return the box around the board's edges, or else around all it holds."""
+        return self._plotter.edges_nm or self._plotter.extent_nm
 
     @property
     def background_color(self) -> str:
         """Return the same native background used for layer composition."""
-        return self._theme_context().background
+        return self._theme.background
 
     def context_svg(self, layer: str) -> str:
         """Compose each copper context once, retaining common raw noncopper plots."""
-        _check_native_plot_available()
-        if self._closed:
-            raise RenderError("The impedance renderer has already been closed.")
-        names = context_layer_names(tuple(self._copper_ids), layer)
+        self._check_open()
+        names = context_layer_names(self._plotter.copper_layers, layer)
         if layer in self._layer_svg:
             return self._layer_svg[layer]
         sources = {layer: self._plot_layer(layer)}
         for name in names:
-            if name == layer or name not in self._layer_ids:
+            if name == layer:
                 continue
             if name not in self._layer_svg:
                 self._layer_svg[name] = self._plot_layer(name)
@@ -2112,8 +1925,8 @@ class SectionRenderer:
         context = compose_layer_svgs(
             sources,
             layer,
-            background_color=self._theme_context().background,
-            dimming_factor=self._theme_context().dimming_factor,
+            background_color=self._theme.background,
+            dimming_factor=self._theme.dimming_factor,
         )
         # Copper entries contain completed contexts only. Keeping raw copper here
         # would turn a failed composition into an apparently usable cache hit.
@@ -2124,8 +1937,8 @@ class SectionRenderer:
         self, section: Section, width_px: int = 800, height_px: int = 420
     ) -> tuple[float, float, float, float]:
         """Expose the physical frame used by the native capture, without guessing."""
-        self._board_for_plot()
-        value = section_viewport(section, width_px, height_px, self._board_bounds)
+        self._check_open()
+        value = section_viewport(section, width_px, height_px, self._plotter.edges_nm)
         return value.left, value.top, value.width, value.height
 
     def svg(self, section: Section, width_px: int = 800, height_px: int = 420) -> str:
@@ -2136,8 +1949,8 @@ class SectionRenderer:
             section,
             width_px,
             height_px,
-            board_bounds=self._board_bounds,
-            background_color=self._theme_context().background,
+            board_bounds=self._plotter.edges_nm,
+            background_color=self._theme.background,
         )
         self._record_render_timing("trace_compose", started)
         return result
@@ -2194,7 +2007,7 @@ class SectionRenderer:
         """Prepare one immutable physical layer independently of any review item."""
         started = perf_counter()
         source = self.context_svg(layer)
-        background = self._theme_context().background
+        background = self._theme.background
         scenes = getattr(self, "_native_scenes", None)
         if scenes is None:
             self._native_scenes = scenes = {}
@@ -2270,7 +2083,9 @@ class SectionRenderer:
             r"#[0-9a-fA-F]{6}", background
         ):
             raise RenderError("The selected PCB background color is invalid.")
-        viewport = section_viewport(section, width_px, height_px, self._board_bounds)
+        viewport = section_viewport(
+            section, width_px, height_px, self._plotter.edges_nm
+        )
         factor = width_px / (viewport.width * scene.units_per_nm)
         tx = -viewport.left * scene.units_per_nm * factor
         ty = -viewport.top * scene.units_per_nm * factor
@@ -2507,16 +2322,3 @@ _NATIVE_PUBLIC_SVGS: dict[str, Callable[..., str]] = {
     "spacing_svg": SectionRenderer.spacing_svg,
     "spacing_original_svg": SectionRenderer.spacing_original_svg,
 }
-
-
-def render_section(
-    board: Any,
-    pcbnew_module: Any,
-    section: Section,
-    destination: Path,
-    width_px: int = 800,
-    height_px: int = 420,
-) -> Path:
-    """Render one section; use SectionRenderer to share native plots across rows."""
-    with SectionRenderer(board, pcbnew_module) as renderer:
-        return renderer.render(section, destination, width_px, height_px)

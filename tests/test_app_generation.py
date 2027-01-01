@@ -1,6 +1,6 @@
 """Generate through the session: its steps, the user's choices, and its files."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
@@ -51,7 +51,6 @@ def project(
         app=app,
         module=module,
         catalog=app.Catalog({"C100": dict(RESISTOR)}),
-        placeholders=1,
         drc=[],
         hooks=[],
         hook_options=[],
@@ -70,6 +69,7 @@ def project(
     session._read_board, session._held_board = session.read_board, session.held_board
     made.session = session
     made.backend = session.backend
+    made.backend.order_number_placeholders = 1
     made.fabrication = app.load("fabrication").Fabrication(session, session.backend)
     made.steps = session.notices.steps
 
@@ -84,11 +84,10 @@ def project(
 
 
 def _open(project: SimpleNamespace, variants: Any = None) -> Any:
-    """Open a run whose DRC and placeholder count are the project's."""
+    """Open a run whose DRC is the project's."""
     return project.session.open_generation(
         project.fabrication,
         variants,
-        count_placeholders=lambda: project.placeholders,
         run_drc=lambda: list(project.drc),
     )
 
@@ -211,7 +210,7 @@ def test_findings_of_every_check_are_returned_together(
 ) -> None:
     """One decision covers them all, in the order the checks ran."""
     project.session.settings["general"]["order_number"] = True
-    project.placeholders = 0
+    project.backend.order_number_placeholders = 0
     project.catalog.parts["C100"]["description"] = "100kΩ ±1%"
     project.backend.zones = (
         project.app.api.EmptyZone(
@@ -275,6 +274,68 @@ def test_a_failed_pre_hook_stops_the_run_until_the_user_goes_on(
     run.end()
 
 
+@pytest.mark.parametrize("hook_fails", [False, True])
+@pytest.mark.parametrize(
+    "step",
+    [
+        lambda run: run.plot(None),
+        lambda run: run.archive(),
+        lambda run: run.write_parts(),
+        lambda run: run.publish(),
+        lambda run: run.validate_publication(),
+        lambda run: run.publish_staged(),
+        lambda run: run.run_post_hook(),
+    ],
+    ids=[
+        "plot",
+        "archive",
+        "parts",
+        "publish",
+        "dry-run",
+        "publish-staged",
+        "post-hook",
+    ],
+)
+def test_no_file_is_made_before_the_run_is_resumed(
+    project: SimpleNamespace, step: Callable[[Any], None], hook_fails: bool
+) -> None:
+    """A caller can't pass over a failed hook, or what the hook did to the board."""
+    if hook_fails:
+        project.failing.add("pre")
+    run = _checked(project)
+    run.run_pre_hook()
+    if hook_fails:
+        with pytest.raises(RuntimeError, match="pre-generate hook failed"):
+            run.resume()
+
+    with pytest.raises(RuntimeError, match="has not been resumed"):
+        step(run)
+    run.end()
+
+    assert not any(path.exists() for path in _files(project).values())
+    assert project.backend.gerber_jobs == []
+    assert project.session.store.get_generation_count() == 0
+
+
+def test_a_run_refused_a_second_time_makes_no_file(
+    project: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the last ``resume`` found counts, not what an earlier one did."""
+    run = _checked(project)
+    run.run_pre_hook()
+    run.resume()
+    monkeypatch.setattr(
+        run._fabrication, "validate_generation", MagicMock(side_effect=RuntimeError)
+    )
+    with pytest.raises(RuntimeError):
+        run.resume()
+
+    with pytest.raises(RuntimeError, match="has not been resumed"):
+        run.plot(None)
+    run.end()
+    assert project.backend.gerber_jobs == []
+
+
 def test_a_failed_post_hook_keeps_the_generation(project: SimpleNamespace) -> None:
     """The files are published by then, so only the result says it failed."""
     project.failing.add("post")
@@ -314,7 +375,7 @@ def test_a_board_the_pre_hook_changed_is_not_plotted(
 def test_hooks_are_told_about_the_run(project: SimpleNamespace, tmp_path: Path) -> None:
     """The count they get is the last generation's, then this one's."""
     project.session.store.increment_generation_count()
-    project.placeholders = 3
+    project.backend.order_number_placeholders = 3
 
     _generate(project)
 
@@ -498,6 +559,7 @@ def test_parts_that_become_unavailable_stop_the_run(
     store = project.session.store
     if hooked:
         run.run_pre_hook()
+        run.resume()
         project.session.store = None
         with pytest.raises(RuntimeError, match="became unavailable"):
             run.publish()

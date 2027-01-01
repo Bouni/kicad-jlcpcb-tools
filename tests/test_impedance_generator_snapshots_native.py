@@ -4,16 +4,21 @@ Adapted from chmorgan's tests in #932 to this fixture: a tuning pattern over two
 tracks, an empty pattern that KiCad 10 drops on load, and a plain group.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 import re
 from typing import Any, Optional
 
 import pytest
 
-from impedance.pcbnew_adapter import snapshot_board
-from impedance.source_evidence import SourceSnapshotReader, acquire_source_evidence
-from kicad_backend.swig.detached import NativeBoardOwner
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from impedance.source_reader import SourceSnapshotReader
+from tests.impedance_snapshot_support import read_board, snapshot_board
+from tests.native_kicad_support import (
+    loaded_board,
+    native_bindings,
+    requires_native_plotting,
+)
 from tests.native_wx_support import isolated_native
 
 pytestmark = [
@@ -30,27 +35,25 @@ _GENERATOR_UUID = "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a31"
 _SECOND_GENERATOR_UUID = "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a33"
 
 
+@contextmanager
 def _load_fixture(
     pcbnew: Any, path: Path, document: Optional[str] = None
-) -> NativeBoardOwner:
+) -> Iterator[Any]:
     """Load the older native board format without global project ownership."""
     if document is None:
         path.write_bytes(_FIXTURE.read_bytes())
     else:
         path.write_text(document, encoding="utf-8")
-    board = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-    assert board is not None
-    board.SetFileName(str(path))
-    return NativeBoardOwner(board, pcbnew.BOARD.__swig_destroy__)
+    with loaded_board(pcbnew, path) as board:
+        board.SetFileName(str(path))
+        yield board
 
 
-@pytest.mark.parametrize("operation", ["source-evidence", "snapshot"])
 def test_native_tuning_generator_can_be_read_for_impedance(
     request: pytest.FixtureRequest,
     tmp_path: Path,
-    operation: str,
 ) -> None:
-    """Issue #930: generated traces must not make either source reader fail."""
+    """Issue #930: generated traces must not make the read fail."""
     if isolated_native(request, "KICAD_GENERATOR_SNAPSHOT_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
@@ -59,13 +62,8 @@ def test_native_tuning_generator_can_be_read_for_impedance(
         assert len(board.GetTracks()) == 4
         generator = board.ResolveItem(pcbnew.KIID(_GENERATOR_UUID))
         assert isinstance(generator, pcbnew.BOARD_ITEM)
-        read = (
-            acquire_source_evidence
-            if operation == "source-evidence"
-            else snapshot_board
-        )
-        first = read(board, pcbnew)
-        assert read(board, pcbnew) == first
+        first = snapshot_board(board, pcbnew)
+        assert snapshot_board(board, pcbnew) == first
 
 
 def _generator(pcbnew: Any, board: Any, identifier: str = _GENERATOR_UUID) -> Any:
@@ -130,13 +128,13 @@ def test_native_tuning_generator_unsaved_edits_invalidate_source_reuse(
         generator = _generator(pcbnew, board)
         group = pcbnew.Cast_to_PCB_GROUP(generator)
         member = next(track for track in board.GetTracks() if group.ContainsItem(track))
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
+        acquire = lambda _guard=None: read_board(board, pcbnew)
         build = lambda: snapshot_board(board, pcbnew)
         reader = SourceSnapshotReader()
         try:
             before = acquire()
-            original = reader.read(acquire, build, owner_key=(int(board.this),))
-            assert reader.read(acquire, build, owner_key=(int(board.this),)) is original
+            original = reader.read(acquire)
+            assert reader.read(acquire) is original
             if change == "name":
                 group.SetName('Unsaved pattern with (parentheses) and "quotes"')
             elif change == "locked":
@@ -150,7 +148,7 @@ def test_native_tuning_generator_unsaved_edits_invalidate_source_reuse(
             live_state = _native_state(pcbnew, board)
             assert acquire() != before
             expected = build()
-            changed = reader.read(acquire, build, owner_key=(int(board.this),))
+            changed = reader.read(acquire)
             assert changed == expected
             assert changed != original
             if change == "member-width":
@@ -158,10 +156,7 @@ def test_native_tuning_generator_unsaved_edits_invalidate_source_reuse(
             else:
                 assert changed.traces == original.traces
                 assert changed.context_digest != original.context_digest
-            assert reader.read(acquire, build, owner_key=(int(board.this),)) is changed
-            assert reader.statistics.builds == 2
-            assert reader.statistics.hits == 2
-            assert reader.statistics.fallbacks == 0
+            assert reader.read(acquire) is changed
             assert _native_state(pcbnew, board) == live_state
             assert path.read_bytes() == _FIXTURE.read_bytes()
         finally:
@@ -179,13 +174,13 @@ def test_native_generator_removal_and_readdition_refresh_source_reuse(
     with _load_fixture(pcbnew, tmp_path / "removed-tuning.kicad_pcb") as board:
         generator = _generator(pcbnew, board)
         original_ownership = bool(generator.thisown)
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
+        acquire = lambda _guard=None: read_board(board, pcbnew)
         build = lambda: snapshot_board(board, pcbnew)
         reader = SourceSnapshotReader()
         detached = False
         try:
             original_evidence = acquire()
-            original = reader.read(acquire, build, owner_key=(int(board.this),))
+            original = reader.read(acquire)
             # The convenience Remove() promotes SWIG ownership. Native removal
             # retains this allocation; restore it before its board owner closes.
             board.RemoveNative(generator)
@@ -193,21 +188,19 @@ def test_native_generator_removal_and_readdition_refresh_source_reuse(
             assert len(board.Generators()) == 0
             assert bool(generator.thisown) == original_ownership
             assert acquire() != original_evidence
-            removed = reader.read(acquire, build, owner_key=(int(board.this),))
+            removed = reader.read(acquire)
             assert removed == build()
             assert removed.traces == original.traces
             assert removed.context_digest != original.context_digest
-            assert reader.read(acquire, build, owner_key=(int(board.this),)) is removed
+            assert reader.read(acquire) is removed
             board.AddNative(generator)
             detached = False
             assert len(board.Generators()) == 1
             assert bool(generator.thisown) == original_ownership
             assert acquire() == original_evidence
-            restored = reader.read(acquire, build, owner_key=(int(board.this),))
+            restored = reader.read(acquire)
             assert restored == build() == original
             assert restored is not original
-            assert reader.statistics.builds == 3
-            assert reader.statistics.fallbacks == 0
         finally:
             reader.close()
             if detached:
@@ -259,35 +252,33 @@ def test_native_multiple_patterns_keep_each_generators_evidence_fresh(
             _generator(pcbnew, board, _SECOND_GENERATOR_UUID)
         )
         file_bytes = path.read_bytes()
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
+        acquire = lambda _guard=None: read_board(board, pcbnew)
         build = lambda: snapshot_board(board, pcbnew)
         reader = SourceSnapshotReader()
         try:
             previous_evidence = acquire()
-            previous = reader.read(acquire, build, owner_key=(int(board.this),))
+            previous = reader.read(acquire)
             for group in (first, second):
                 group.SetName("Changed " + str(group.m_Uuid.AsString()))
                 assert acquire() != previous_evidence
-                changed = reader.read(acquire, build, owner_key=(int(board.this),))
+                changed = reader.read(acquire)
                 assert changed == build()
                 assert changed.context_digest != previous.context_digest
                 assert changed.traces == previous.traces
                 previous, previous_evidence = changed, acquire()
             second.RemoveAll()
-            mixed = reader.read(acquire, build, owner_key=(int(board.this),))
+            mixed = reader.read(acquire)
             assert mixed == build()
             assert mixed.context_digest != previous.context_digest
             mixed_evidence = acquire()
             first.SetName("Changed while sibling is empty")
             assert len(board.Generators()) == 2
             assert acquire() != mixed_evidence
-            changed = reader.read(acquire, build, owner_key=(int(board.this),))
+            changed = reader.read(acquire)
             assert changed == build()
             assert changed.context_digest != mixed.context_digest
             assert changed.traces == mixed.traces
-            assert reader.read(acquire, build, owner_key=(int(board.this),)) is changed
-            assert reader.statistics.builds == 5
-            assert reader.statistics.fallbacks == 0
+            assert reader.read(acquire) is changed
             assert path.read_bytes() == file_bytes
         finally:
             reader.close()
@@ -307,23 +298,23 @@ def test_native_empty_tuning_pattern_becomes_fresh_when_repopulated(
             track for track in board.GetTracks() if group.ContainsItem(track)
         )
         assert members
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
+        acquire = lambda _guard=None: read_board(board, pcbnew)
         build = lambda: snapshot_board(board, pcbnew)
         reader = SourceSnapshotReader()
         try:
             original_evidence = acquire()
-            original = reader.read(acquire, build, owner_key=(int(board.this),))
+            original = reader.read(acquire)
             group.RemoveAll()
             assert len(board.Generators()) == 1
             assert not any(group.ContainsItem(member) for member in members)
             empty_state = _native_state(pcbnew, board)
             empty_evidence = acquire()
             assert empty_evidence != original_evidence
-            empty = reader.read(acquire, build, owner_key=(int(board.this),))
+            empty = reader.read(acquire)
             assert empty == build()
             assert empty.traces == original.traces
             assert empty.context_digest != original.context_digest
-            assert reader.read(acquire, build, owner_key=(int(board.this),)) is empty
+            assert reader.read(acquire) is empty
             assert _native_state(pcbnew, board) == empty_state
             for member in members:
                 group.AddItem(member)
@@ -331,11 +322,9 @@ def test_native_empty_tuning_pattern_becomes_fresh_when_repopulated(
             assert all(group.ContainsItem(member) for member in members)
             populated_state = _native_state(pcbnew, board)
             assert acquire() == original_evidence
-            restored = reader.read(acquire, build, owner_key=(int(board.this),))
+            restored = reader.read(acquire)
             assert restored == build() == original
             assert restored is not original
-            assert reader.statistics.builds == 3
-            assert reader.statistics.fallbacks == 0
             assert _native_state(pcbnew, board) == populated_state
         finally:
             reader.close()
@@ -383,10 +372,7 @@ def test_native_older_tuning_pattern_reopen_matches_native_persisted_state(
         assert path.read_bytes() == saved_bytes
         generator = group = member = None
     assert saved_bytes != _FIXTURE.read_bytes()
-    loaded = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-    assert loaded is not None
-    with NativeBoardOwner(loaded, pcbnew.BOARD.__swig_destroy__) as board:
-        loaded = None
+    with loaded_board(pcbnew, path) as board:
         generator = _generator(pcbnew, board)
         group = pcbnew.Cast_to_PCB_GROUP(generator)
         assert group.GetName() == native_name
@@ -401,16 +387,13 @@ def test_native_older_tuning_pattern_reopen_matches_native_persisted_state(
             )
             == expected_members
         )
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
+        acquire = lambda _guard=None: read_board(board, pcbnew)
         build = lambda: snapshot_board(board, pcbnew)
         reader = SourceSnapshotReader()
         try:
-            reopened = reader.read(acquire, build, owner_key=(int(board.this),))
+            reopened = reader.read(acquire)
             assert reopened == build() == expected_reopened
-            assert reader.read(acquire, build, owner_key=(int(board.this),)) is reopened
-            assert reader.statistics.builds == 1
-            assert reader.statistics.hits == 1
-            assert reader.statistics.fallbacks == 0
+            assert reader.read(acquire) is reopened
             assert path.read_bytes() == saved_bytes
         finally:
             reader.close()

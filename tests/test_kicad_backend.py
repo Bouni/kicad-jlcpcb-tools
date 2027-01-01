@@ -344,7 +344,9 @@ def test_a_fake_view_shows_the_variant_asked_for(
         current_variant="Pro",
     )
     view = board.board_view(variant)
-    assert view.board.current_variant == variant
+    assert view.variant == variant
+    plotted = view.layer_plotter("_builtin_default").plot("F.Cu")
+    assert f"of {variant or 'Default'} in" in plotted
     assert not view.board_changed()
     assert board.snapshot().current_variant == "Pro"
 
@@ -357,6 +359,57 @@ def test_a_fake_standing_for_an_older_kicad_has_no_views(
     board.capabilities = replace(board.capabilities, kicad_version="9.0")
     with pytest.raises(backend.api.Unsupported, match="KiCad 9 has no design"):
         board.board_view("")
+
+
+def test_a_fake_standing_for_an_older_kicad_plots_no_layers(
+    backend: SimpleNamespace,
+) -> None:
+    """Its message names the KiCad it takes, as the real one's does."""
+    board = backend.fake.FakeBackend()
+    board.capabilities = replace(board.capabilities, layer_plots=False)
+    with pytest.raises(backend.api.Unsupported, match="need KiCad 10"):
+        board.layer_plotter("_builtin_default")
+
+
+def test_a_fake_plotter_plots_neither_another_board_nor_one_edited_since(
+    backend: SimpleNamespace,
+) -> None:
+    """Code that keeps a plotter or its plots too long fails its test."""
+    fake = backend.fake
+    board = fake.FakeBackend([fake.component("R1", value="1k")])
+    first = board.layer_plotter("_builtin_default")
+    plotted = first.plot("F.Cu")
+    board.components = (fake.component("R1", value="2k"),)
+    second = board.layer_plotter("_builtin_default")
+    assert first.plot("F.Cu") == plotted != second.plot("F.Cu")
+
+    board.board = fake.board_info("/project/other.kicad_pcb", token="other")
+    for plotter in (first, second):
+        with pytest.raises(backend.api.BoardChanged):
+            plotter.plot("F.Cu")
+
+
+@pytest.mark.parametrize("layer", ["In31.Cu", "In99.Cu", "User.46", "User.99"])
+def test_a_fake_has_no_more_layers_than_kicad(
+    backend: SimpleNamespace, layer: str
+) -> None:
+    """KiCad 10 has 30 inner copper layers and 45 of the user's."""
+    plotter = backend.fake.FakeBackend().layer_plotter("_builtin_default")
+    assert plotter.plot("In30.Cu")
+    assert plotter.plot("User.45")
+    with pytest.raises(backend.api.BackendError, match="has no layer"):
+        plotter.plot(layer)
+
+
+def test_a_fake_plotter_says_where_the_edges_are(backend: SimpleNamespace) -> None:
+    """The box around everything holds them."""
+    board = backend.fake.FakeBackend()
+    edges = (0, 0, 40_000_000, 30_000_000)
+    board.copper = replace(board.copper, bounds_nm=edges)
+    plotter = board.layer_plotter("_builtin_default")
+    assert plotter.edges_nm == edges
+    left, top, right, bottom = plotter.extent_nm
+    assert left <= 0 and top <= 0 and right >= edges[2] and bottom >= edges[3]
 
 
 def test_a_fake_view_is_not_compared_with_another_board(

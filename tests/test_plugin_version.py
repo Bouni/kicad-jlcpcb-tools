@@ -49,7 +49,10 @@ def test_package_launch_checks_version_before_loading_window(
         IsBeingDeleted=lambda: False,
         GetMenuBar=lambda: SimpleNamespace(GetMenus=lambda: [(menu, "Tools")]),
     )
-    board = SimpleNamespace(GetFileName=lambda: "version-test.kicad_pcb")
+    board = SimpleNamespace(
+        GetFileName=lambda: "version-test.kicad_pcb",
+        GetVariantNamesForUI=lambda: [],
+    )
 
     class ActionPlugin:
         def __init__(self) -> None:
@@ -101,8 +104,10 @@ def test_package_launch_checks_version_before_loading_window(
             registered[0].Run()
         if supported:
             assert window.call_count == 2
-            assert window.call_args.args == (None,)
-            assert callable(window.call_args.kwargs["commit"])
+            parent, backend = window.call_args.args
+            assert parent is None
+            assert backend.info().file_name == "version-test.kicad_pcb"
+            assert callable(backend._commit)
             assert window.return_value.Center.call_count == 2
             assert window.return_value.Show.call_count == 2
             wx["wx"].MessageBox.assert_not_called()

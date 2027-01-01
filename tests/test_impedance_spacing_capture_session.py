@@ -140,7 +140,7 @@ def test_superseded_spacing_constructor_preserves_the_newer_capture(
     entry = _entry(harness, section)
     selected = replace(entry, issue_id="newer-concern", view_id="newer-spacing-view")
     render = importlib.import_module(f"{harness.integration.__package__}.render")
-    original = render.SectionRenderer
+    original = render.open_renderer
     nested: list[Any] = []
 
     def construct(*args: Any, **kwargs: Any) -> Any:
@@ -150,7 +150,7 @@ def test_superseded_spacing_constructor_preserves_the_newer_capture(
             nested.append(captures.preview_spacing(selected))
         return candidate
 
-    monkeypatch.setattr(render, "SectionRenderer", construct)
+    monkeypatch.setattr(render, "open_renderer", construct)
     try:
         if operation == "preview_spacing":
             with pytest.raises(harness.model.ValidationError, match="changed|closed"):

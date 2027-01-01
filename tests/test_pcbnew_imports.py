@@ -227,21 +227,9 @@ def test_no_module_imports_pcbnew_by_name() -> None:
     assert not found
 
 
-def test_only_modules_that_import_pcbnew_are_exempt_from_the_ban() -> None:
-    """An exemption for a module that imports nothing would let a new import in.
-
-    Ruff exempts the permanent importers and, until each moves behind the
-    backend, the modules that still import pcbnew; no other module.
-    """
-    importers = {
-        relative
-        for relative, path in _runtime_modules()
-        if import_statements(path.read_text(encoding="utf-8"))
-    }
-    exemptions = _ban_exemptions()
-
-    assert exemptions >= _PERMANENT_EXEMPTIONS
-    assert exemptions - _PERMANENT_EXEMPTIONS == importers
+def test_only_the_entry_point_and_what_never_ships_may_import_pcbnew() -> None:
+    """Ruff bans the import everywhere else."""
+    assert _ban_exemptions() == _PERMANENT_EXEMPTIONS
 
 
 @pytest.mark.parametrize(

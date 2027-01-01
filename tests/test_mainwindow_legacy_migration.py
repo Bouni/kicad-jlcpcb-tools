@@ -12,8 +12,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
+from kicad_backend.swig.read import board_identity
+
 from . import part_preferences_test_support as support
 from .native_kicad_support import native_bindings, native_field_text, set_native_field
+from .wx_harness import swig_backend
 
 __all__ = ["native_bindings"]
 
@@ -133,8 +136,8 @@ def test_init_store_recovers_legacy_before_preferences_and_initial_rows(
         batches.append(dict(footprint.fields))
         change()
 
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=transaction, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=transaction, lock=window.session.lock
     )
     window.init_store()
 
@@ -266,8 +269,8 @@ def test_a_footprint_changed_as_kicads_undo_step_opens_is_not_overwritten(
         footprint.SetField("LCSC", "C456")
         apply()
 
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=transaction, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=transaction, lock=window.session.lock
     )
     window.init_store()
 
@@ -361,8 +364,8 @@ def test_same_assignment_and_repeated_clear_do_not_enter_native_host_action(
     footprint = LinkedFootprint(lcsc="C123")
     window = make_window(footprints=[footprint])
     host = MagicMock(side_effect=lambda change: change())
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=host, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=host, lock=window.session.lock
     )
 
     assert window._apply_lcsc_assignments({"R1": "C123"}) == ["R1"]
@@ -644,8 +647,8 @@ def test_a_board_refused_while_recovery_reads_it_makes_assignments_unavailable(
     window = make_window(footprints=[footprint])
     seed(window)
     gone = mainwindow.BoardChanged("The PCB editor no longer has an open board")
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, lock=window.session.lock
     )
     monkeypatch.setattr(window.session.backend, "snapshot", MagicMock(side_effect=gone))
     controller = SimpleNamespace(
@@ -691,8 +694,8 @@ def test_a_recovery_whose_read_back_fails_stops_an_open_variant_matrix(
         change()
         monkeypatch.setattr(board, "GetFootprints", unreadable)
 
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=run_then_fail_reads, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=run_then_fail_reads, lock=window.session.lock
     )
     controller = SimpleNamespace(
         cache=window.store,
@@ -792,7 +795,7 @@ def test_archive_durability_reads_saved_bytes_without_cached_or_unsafe_native_lo
     window.pcbnew.LoadBoard = MagicMock(return_value=live)
     unsafe = MagicMock(side_effect=AssertionError("unsafe native reader entered"))
     manager = SimpleNamespace(KICAD_SEXP=17, Load=unsafe)
-    monkeypatch.setattr(mainwindow.kicad_pcbnew, "PCB_IO_MGR", manager, raising=False)
+    window.pcbnew.PCB_IO_MGR = manager
 
     assert window._finalize_legacy_assignments(None, schematic_saved=False) == []
 
@@ -838,13 +841,13 @@ def test_native_disk_parser_keeps_unsaved_override_out_of_archive_proof(
     # The window now edits a board of the running KiCad, so it speaks its dialect.
     window.pcbnew.GetBoard = lambda: board
     window.pcbnew.GetMajorMinorVersion = pcbnew.GetMajorMinorVersion
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, lock=window.session.lock
+    window.pcbnew.GetSettingsManager = pcbnew.GetSettingsManager
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, lock=window.session.lock
     )
-    window.session.lock.board_token = mainwindow.board_identity(board)
+    window.session.lock.board_token = board_identity(board)
     cached_loader = MagicMock(return_value=board)
     window.pcbnew.LoadBoard = cached_loader
-    monkeypatch.setattr(mainwindow, "kicad_pcbnew", pcbnew)
     monkeypatch.setattr(pcbnew, "LoadBoard", cached_loader)
     save = MagicMock(side_effect=AssertionError("implicit PCB save"))
     monkeypatch.setattr(pcbnew, "SaveBoard", save)
@@ -1133,9 +1136,6 @@ def test_sibling_recovery_blocker_is_disclosed_once_and_still_prevents_archive(
     from importlib import reload
     import sys
 
-    monkeypatch.setattr(
-        mainwindow.kicad_pcbnew, "GetBuildVersion", lambda: "10.0-test", raising=False
-    )
     reload(sys.modules[mainwindow.__package__ + ".schematic_safety"])
     exporter = reload(sys.modules[mainwindow.__package__ + ".schematicexport"])
     monkeypatch.setattr(mainwindow, "SchematicExport", exporter.SchematicExport)
@@ -1505,9 +1505,6 @@ def test_unsafe_saved_pcb_retains_recovery_after_safe_schematic_save(
     from importlib import reload
     import sys
 
-    monkeypatch.setattr(
-        mainwindow.kicad_pcbnew, "GetBuildVersion", lambda: "10.0-test", raising=False
-    )
     reload(sys.modules[mainwindow.__package__ + ".schematic_safety"])
     exporter = reload(sys.modules[mainwindow.__package__ + ".schematicexport"])
     monkeypatch.setattr(mainwindow, "SchematicExport", exporter.SchematicExport)

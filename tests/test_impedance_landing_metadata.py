@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from impedance.model import BoardSnapshot, CopperFeature, Specification, ValidationError
-from impedance.pcbnew_adapter import _copper_features
 from impedance.review_tracking import source_fingerprint
 from impedance.spacing_checks import spacing_input_digest
 
+from .impedance_snapshot_support import copper_features
 from .test_impedance_pcbnew_copper_features import LayerPad
 
 
@@ -31,7 +31,7 @@ def test_native_pad_ownership_is_copied_without_retaining_native_objects() -> No
     )
     board = SimpleNamespace(GetTracks=lambda: (), GetFootprints=lambda: (owner,))
     module = SimpleNamespace(PAD_SHAPE_CIRCLE=0, PAD_SHAPE_RECT=2)
-    features = _copper_features(board, module, {"F.Cu": 0, "B.Cu": 31})
+    features = copper_features(board, module, {"F.Cu": 0, "B.Cu": 31})
     assert features
     assert {(f.footprint_id, f.pad_number) for f in features} == {
         ("connector-native-uuid", "A6")
@@ -71,7 +71,7 @@ def test_missing_native_owner_is_not_inferred_from_reference_or_geometry() -> No
     owner = SimpleNamespace(GetReference=lambda: "J1", Pads=lambda: (LayerPad(),))
     board = SimpleNamespace(GetTracks=lambda: (), GetFootprints=lambda: (owner,))
     module = SimpleNamespace(PAD_SHAPE_CIRCLE=0, PAD_SHAPE_RECT=2)
-    features = _copper_features(board, module, {"F.Cu": 0})
+    features = copper_features(board, module, {"F.Cu": 0})
     assert features and all(f.footprint_id == "" for f in features)
 
 

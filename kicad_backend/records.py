@@ -141,6 +141,71 @@ class CoupledNets:
     error: str = ""
 
 
+# A filled shape: its outline, then its holes
+CopperPolygon = tuple[tuple[tuple[int, int], ...], ...]
+
+
+@dataclass(frozen=True)
+class CopperTrack:
+    """A track segment or an arc on one of the board's copper layers."""
+
+    uuid: str  # "" for none
+    layer: str  # KiCad's own name for it: "F.Cu"
+    net: str  # "" for none
+    width_nm: int
+    start_nm: tuple[int, int]
+    end_nm: tuple[int, int]
+    # a point of an arc between its ends; None for a segment
+    arc_mid_nm: Optional[tuple[int, int]] = None
+    arc_center_nm: Optional[tuple[int, int]] = None  # None where KiCad gives none
+    arc_radius_nm: Optional[float] = None  # likewise
+    # all of an arc's copper lies in it, the round ends included; empty for a
+    # segment, for an arc whose outline was not asked for, and where KiCad gave none
+    outline: tuple[CopperPolygon, ...] = ()
+
+
+@dataclass(frozen=True)
+class CopperLand:
+    """The copper of a via or a pad on one layer, where KiCad has it on the board.
+
+    ``center_nm`` and ``rotation_deg`` are the land's own: a pad's offset and
+    its footprint's angle are in them.
+    """
+
+    uuid: str  # the via's or the pad's, "" for none
+    kind: str  # "via" | "pad"
+    layer: str  # KiCad's own name for it: "F.Cu"
+    net: str  # "" for none
+    shape: str  # "circle" | "oval" | "rect" | "roundrect" | "polygon"
+    center_nm: tuple[int, int]
+    size_nm: tuple[int, int]  # its width and height, before its angle
+    rotation_deg: float = 0.0
+    corner_radius_nm: int = 0  # of a "roundrect"
+    # a "polygon"'s shape on the board, which has no copper outside the pad's
+    polygons: tuple[CopperPolygon, ...] = ()
+    footprint_uuid: str = ""  # the pad's footprint's
+    pad_number: str = ""
+
+
+@dataclass(frozen=True)
+class CopperFacts:
+    """A board's copper, its nets' classes and what surrounds the copper.
+
+    Two reads of a board that did not change in between are equal.
+    """
+
+    copper_layers: tuple[str, ...]  # by KiCad's own names, from top to bottom
+    tracks: tuple[CopperTrack, ...] = ()  # in KiCad's order
+    lands: tuple[CopperLand, ...] = ()  # likewise; none that KiCad can't describe
+    # x0, y0, x1, y1 of the box around the board's edges, None for no edges
+    bounds_nm: Optional[tuple[int, int, int, int]] = None
+    net_classes: NetClassFacts = NetClassFacts()
+    coupled_nets: CoupledNets = CoupledNets()
+    # one text for each thing on the board around its tracks, and for its
+    # settings; it changes when the thing does, and only its backend can read it
+    context_records: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class FieldRecord:
     """One footprint field."""

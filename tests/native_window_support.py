@@ -72,7 +72,12 @@ class _Pcbnew:
     def __init__(self, board: Any, pcbnew_module: Any) -> None:
         self.board = board
         self.LoadBoard = lambda filename: pcbnew_module.LoadBoard(filename)
-        for name in ("PCB_IO_MGR", "IO_MGR", "FOOTPRINT_VARIANT"):
+        for name in (
+            "PCB_IO_MGR",
+            "IO_MGR",
+            "FOOTPRINT_VARIANT",
+            "GetSettingsManager",
+        ):
             if hasattr(pcbnew_module, name):
                 setattr(self, name, getattr(pcbnew_module, name))
         self.other_items: list[_SelectedItem] = []
@@ -364,7 +369,6 @@ def begin_generation(ui: Any) -> Any:
     run = ui.dialog.session.open_generation(
         ui.dialog.fabrication,
         ui.controller.session,
-        count_placeholders=lambda: 0,
         run_drc=list,
     )
     try:
@@ -425,9 +429,10 @@ def run_frames(ui: Any, *checks: Callable[[Any], None]) -> None:
 
         factory = ui.mainwindow.JLCPCBTools
 
-        def constructor(parent: Any, **kwargs: Any) -> Any:
+        def constructor(parent: Any, backend: Any) -> Any:
+            """Open the window on the fixture's editor, with the plugin's commit."""
             ui.defaults_path.write_text(json.dumps(ui.settings))
-            frame = factory(parent, ui.provider, **kwargs)
+            frame = factory(parent, ui.open_backend(backend._commit))
             frames.append(frame)
             return frame
 
@@ -589,7 +594,13 @@ def window_ui(
             raise failures[0]
 
     ui.run_worker = run_worker
-    ui.provider = SimpleNamespace(get_pcbnew=lambda: _Pcbnew(ui.board, ui.pcbnew))
+
+    def open_backend(commit: Any = None) -> Any:
+        """Return a backend for a window on an editor of its own, ``ui.editor``."""
+        ui.editor = _Pcbnew(ui.board, ui.pcbnew)
+        return ui.swig.SwigBackend(ui.editor, commit=commit)
+
+    ui.open_backend = open_backend
     monkeypatch.syspath_prepend(str(ROOT / "lib"))
     levels = {name: logging.getLogger(name).level for name in ("requests", "urllib3")}
     with temporary_modules(
@@ -625,6 +636,7 @@ def window_ui(
         ui.module = controller
         ui.view = importlib.import_module(package + ".variant.matrix_view")
         ui.plugin = importlib.import_module(package + ".plugin")
+        ui.standalone = importlib.import_module(package + ".__main__")
         ui.selector_module = importlib.import_module(package + ".partselector")
         columns = importlib.import_module(package + ".partselector_columns")
 

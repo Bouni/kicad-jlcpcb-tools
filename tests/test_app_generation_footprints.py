@@ -52,7 +52,7 @@ def generating(
 
     checking.board = board
     checking.open = lambda session, variants=None: session.open_generation(
-        checking.fabrication, variants, count_placeholders=lambda: 1, run_drc=list
+        checking.fabrication, variants, run_drc=list
     )
     checking.rule = app.load("correction_data").LcscCorrection
     checking.pattern = app.load("correction_data").Correction

@@ -95,7 +95,6 @@ def _dialog(runtime: ModuleType, regions: list[EmptyCopperZone]) -> Any:
         overview_button=_Button(),
         preview=_Preview(),
         _renderer=SimpleNamespace(render=render),
-        _renderer_error="",
         _wrap_text=lambda: None,
         Layout=lambda: None,
     )

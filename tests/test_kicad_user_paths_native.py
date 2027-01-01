@@ -260,6 +260,7 @@ def plugin_session(plugin: SimpleNamespace, board: Any) -> tuple[Any, list[Any]]
         GetBoard=lambda: board,
         GetBuildVersion=pcbnew.GetBuildVersion,
         GetMajorMinorVersion=pcbnew.GetMajorMinorVersion,
+        GetSettingsManager=pcbnew.GetSettingsManager,
         Refresh=pcbnew.Refresh,
     )
     catalog = SimpleNamespace(
@@ -306,7 +307,6 @@ def test_the_plugin_loads_on_this_kicad(
     ) as modules:
         major = str(pcbnew.GetBuildVersion()).split(".", 1)[0]
         assert modules["kicad_backend.swig.dialects"].select(pcbnew).major == int(major)
-        assert modules["mainwindow"].kicad_pcbnew is pcbnew
         assert issubclass(modules["mainwindow"].JLCPCBTools, wx.Frame)
         assert issubclass(modules["partselector"].PartSelectorDialog, wx.Dialog)
         assert callable(modules["schematicexport"].SchematicExport)
@@ -579,19 +579,36 @@ def test_forced_drc_counts_the_errors_in_this_kicads_report(
     project = tmp_path / "project"
     project.mkdir()
     board = build_board(pcbnew, project)
-    with load_siblings("_user_paths_drc_test", ("kicad_drc",), {}) as modules:
-        counter = modules["kicad_drc"].DRCViolationCounter(
-            pcbnew_module=pcbnew, working_dir=str(tmp_path)
-        )
+    with load_siblings(
+        "_user_paths_drc_test", ("kicad_backend.swig", "kicad_drc"), {}
+    ) as modules:
+        backend = modules["kicad_backend.swig"].SwigBackend(pcbnew)
+        error_violations = modules["kicad_drc"].error_violations
         for path, errors in ((board, 0), (_violating_copy(pcbnew, board), 1)):
             # The plugin's DRC runs on the board the editor has open.
             opened = _open_for_drc(pcbnew, path)
             assert opened.GetFileName() == str(path)
             monkeypatch.setattr(pcbnew, "GetBoard", lambda opened=opened: opened)
-            count, messages = counter.get_error_violations(str(path))
+            count, messages = error_violations(backend.run_drc, str(tmp_path))
             assert count == errors
             codes = [text.partition(":")[0] for text in messages]
             assert codes == ["[clearance]"] * errors
+
+
+@pytest.mark.native_kicad
+def test_a_save_writes_what_the_editor_holds(
+    plugin: SimpleNamespace, user_board: Path
+) -> None:
+    """The board's file gets an edit that only the open board had."""
+    board = plugin.pcbnew.LoadBoard(str(user_board))
+    (footprint, *_others) = board.GetFootprints()
+    footprint.SetValue("saved by the plugin")
+    assert "saved by the plugin" not in user_board.read_text(encoding="utf-8")
+    session, _notices = plugin_session(plugin, board)
+
+    session.backend.save()
+
+    assert "saved by the plugin" in user_board.read_text(encoding="utf-8")
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "user_paths"
@@ -724,23 +741,9 @@ def test_assignments_export_to_this_kicads_own_schematic(
     session, notices = plugin_session(plugin, board)
     assert session.assign({"R2": "C25744"}).ok
     assert notices == []
-    host = SimpleNamespace(
-        GetBoard=lambda: board, GetSettingsManager=pcbnew.GetSettingsManager
-    )
-    parent = SimpleNamespace(
-        board_name=board_path.name,
-        project_path=str(project),
-        pcbnew=host,
-        # The window reads the live board through its backend.
-        _read_board=lambda: plugin.kicad_backend_swig_read.read_snapshot(
-            board, plugin.kicad_backend_swig_dialects.select(pcbnew)
-        ),
-    )
 
     # The main window's export_to_schematic, without its dialogs.
-    project_name = plugin.schematic_safety.authenticated_project_name(
-        host, str(project)
-    )
+    project_name = session.backend.project_name()
     assert project_name == "user_paths"
     discovery = plugin.schematic_discovery.discover_project_schematics(
         str(project), board_path.name, project_name
@@ -750,7 +753,7 @@ def test_assignments_export_to_this_kicads_own_schematic(
     context: dict[str, Any] = {"shared_project": True}
     if discovery.root_uuids:
         context["root_uuids"] = dict(discovery.root_uuids)
-    outcome = plugin.schematicexport.SchematicExport(parent).load_schematic(
+    outcome = plugin.schematicexport.SchematicExport(session).load_schematic(
         discovery.paths, **context
     )
 

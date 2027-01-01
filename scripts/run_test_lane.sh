@@ -147,7 +147,7 @@ case "$lane" in
                 proof_status=0
                 run_logged "$scratch/source-pytest.log" timeout 300s xvfb-run -a -s '-screen 0 1920x1080x24 -noreset' \
                     .venv/bin/python -m pytest -rs --require-native=kicad --kicad-major=10 -m native_kicad \
-                    tests/test_impedance_source_evidence_native.py --basetemp="$scratch/source-pytest-work" \
+                    tests/test_impedance_source_reader_native.py --basetemp="$scratch/source-pytest-work" \
                     --junitxml="$scratch/source-pytest.xml" || proof_status=$?
                 probe_status=0
                 run_logged "$scratch/source-probe.log" timeout 300s xvfb-run -a -s '-screen 0 1920x1080x24 -noreset' \

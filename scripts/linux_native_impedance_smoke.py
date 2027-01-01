@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import traceback
+from types import SimpleNamespace
 from typing import Any, Optional
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -448,7 +449,7 @@ def loaded_fixture(
     it attaches project net classes. Production editor capture still uses the
     raw loader and must never call this global-state helper.
     """
-    from kicad_backend.swig.detached import NativeBoardOwner
+    from kicad_backend.swig.detached import own, release
 
     case, source = fixture(name)
     originals = {
@@ -468,14 +469,13 @@ def loaded_fixture(
     for path in originals:
         shutil.copy2(path, directory / path.name)
     target = directory / source.name
-    owner = None
     board = None
     project = None
     cleanup_errors: list[str] = []
     try:
         board = pcbnew.LoadBoard(str(target))
         require(board is not None, "Native loader returned no board")
-        owner = NativeBoardOwner(board, pcbnew.BOARD.__swig_destroy__)
+        own(board)
         require(
             callable(getattr(board, "ClearProject", None)),
             "Missing safe project release API",
@@ -505,10 +505,9 @@ def loaded_fixture(
                 board.ClearProject()
         except BaseException as error:
             cleanup_errors.append("ClearProject: " + str(error))
-        board = None
         try:
-            if owner is not None:
-                owner.close()
+            if board is not None:
+                release(board)
         except BaseException as error:
             cleanup_errors.append("Board release: " + str(error))
         try:
@@ -543,9 +542,9 @@ def class_plan(case: Any, board: Any, pcbnew: Any) -> Any:
     """Use actual native memberships/pairs and actual widths, never fixture snapshots."""
     from impedance.matching import analyze, is_pad_via_stub
     from impedance.model import EXCLUSION_COVERED_STUB, Config
-    from impedance.pcbnew_adapter import snapshot_board
     from impedance.service import ExportPlan
     from impedance.spacing_checks import SpacingContext
+    from tests.impedance_snapshot_support import snapshot_board
 
     snapshot = snapshot_board(board, pcbnew)
     require(not snapshot.net_class_error, snapshot.net_class_error)
@@ -619,6 +618,18 @@ def class_plan(case: Any, board: Any, pcbnew: Any) -> Any:
     return plan
 
 
+def plotted_board(board: Any, pcbnew: Any) -> tuple[Any, str]:
+    """Return what plots ``board``, and KiCad's settings folder for its colors.
+
+    Its images are made as if the PCB editor had it open, which none has here.
+    """
+    from kicad_backend.swig import SwigBackend
+    from scripts.native_impedance_workflow import FixtureBoardProvider
+
+    backend = SwigBackend(FixtureBoardProvider(pcbnew, board))
+    return backend, backend.settings_dir()
+
+
 def fixture_spacing_review(plan: Any, board: Any, pcbnew: Any, output: Path) -> Any:
     """Seed non-UI test consent only from freshly rendered native diagnostic PNGs.
 
@@ -627,7 +638,7 @@ def fixture_spacing_review(plan: Any, board: Any, pcbnew: Any, output: Path) -> 
     The production preflight and export still verify these exact native bytes.
     """
     from impedance import review_tracking, service
-    from impedance.render import SectionRenderer
+    from impedance.render import open_renderer
     from impedance.spacing_checks import SpacingContext
     from impedance.spacing_review import spacing_review_entries
 
@@ -636,7 +647,7 @@ def fixture_spacing_review(plan: Any, board: Any, pcbnew: Any, output: Path) -> 
         plan.config, plan.snapshot, plan.analysis.sections, context=context
     )
     history = plan.config.review_tracking
-    renderer = SectionRenderer(board, pcbnew)
+    renderer = open_renderer(*plotted_board(board, pcbnew))
     try:
         for index, entry in enumerate(entries, 1):
             destination = output / f"fixture-spacing-review-{index:04d}.png"
@@ -712,8 +723,9 @@ def check_png(
     path: Path, section: Any, board: Any, wx: Any, custom: bool = False
 ) -> dict[str, Any]:
     """Validate actual color pixels and whole-route yellow border geometry."""
-    from impedance.render import board_outline_bounds, section_viewport
+    from impedance.render import section_viewport
     from impedance.service import CapturedImage
+    from kicad_backend.swig.copper import edge_bounds
 
     data = path.read_bytes()
     capture = CapturedImage.from_bytes(data)
@@ -744,7 +756,7 @@ def check_png(
         max(x for x, _ in yellow),
         max(y for _, y in yellow),
     )
-    view = section_viewport(section, 800, 420, board_bounds=board_outline_bounds(board))
+    view = section_viewport(section, 800, 420, board_bounds=edge_bounds(board))
     scale = 800 / view.width
     expected = (
         (section.bounds[0] - view.left) * scale - 16,
@@ -835,11 +847,11 @@ def render_rows(
     plan: Any, board: Any, pcbnew: Any, wx: Any, output: Path, custom: bool = False
 ) -> list[dict[str, Any]]:
     """Exercise the real PLOT_CONTROLLER renderer and scoped native cleanup."""
-    from impedance.pcbnew_adapter import snapshot_board
-    from impedance.render import SectionRenderer
+    from impedance.render import open_renderer
+    from tests.impedance_snapshot_support import snapshot_board
 
     before = snapshot_board(board, pcbnew)
-    renderer = SectionRenderer(board, pcbnew)
+    renderer = open_renderer(*plotted_board(board, pcbnew))
     records = []
     try:
         for index, section in enumerate(plan.sections, 1):
@@ -1208,23 +1220,28 @@ def dialog_capture_session(
     provider = FixtureBoardProvider(pcbnew, board)
     identity = board_identity(board)
 
-    def live_board(guard: Callable[[], None]) -> Any:
+    def check_board(guard: Callable[[], None]) -> None:
         """Apply the main window's native-allocation/UUID/path lifetime guard."""
-        current = provider.GetBoard()
         require(
-            board_identity(current, guard) == identity,
+            board_identity(provider.GetBoard(), guard) == identity,
             "The dialog fixture PCB was closed, replaced, or renamed",
         )
-        return current
 
     with ExitStack() as owner:
         host = wx.Frame(None, title="Native impedance dialog source", size=(640, 80))
         owner.callback(host.Destroy)
         owner.callback(setattr, provider, "board", None)
-        host.pcbnew = provider
-        host._legacy_board = live_board
+        host.output_variant = None
         toolbar = host.CreateToolBar()
-        controls = ImpedanceControls(host, toolbar, SwigBackend(provider))
+        controls = ImpedanceControls(
+            host,
+            toolbar,
+            SimpleNamespace(
+                backend=SwigBackend(provider), check_board=check_board, settings={}
+            ),
+            output_variant=lambda: host.output_variant,
+            prepare_copper_zones=lambda: True,
+        )
         owner.callback(controls.close)
         toolbar.Realize()
         captures = CaptureSession(controls, directory)
@@ -1829,7 +1846,9 @@ def workflow(plan: Any, board: Any, pcbnew: Any, output: Path) -> dict[str, Any]
     )
     scratch = output / "export"
     scratch.mkdir()
-    artifacts = service.export_reports(plan, board, pcbnew, scratch)
+    artifacts = service.export_reports(
+        plan, *plotted_board(board, pcbnew), scratch, board_name=source.name
+    )
     check_workflow_reports(plan, artifacts, scratch)
     disabled = replace(plan.config, enabled=False)
     one.save(disabled, revision)
@@ -2046,7 +2065,7 @@ def worker(
                 with measure_phase(phases, "class_plan"):
                     plan = class_plan(case, board, pcbnew)
                 if stage != "generate":
-                    from impedance import pcbnew_adapter, render
+                    from impedance import board_snapshot, render
                     from scripts import native_impedance_workflow
 
                     dialog_module = (
@@ -2055,7 +2074,7 @@ def worker(
                         else None
                     )
                     owner.enter_context(
-                        record_impedance_timings(phases, pcbnew_adapter, dialog_module)
+                        record_impedance_timings(phases, board_snapshot, dialog_module)
                     )
                     owner.enter_context(
                         record_renderer_timings(render.SectionRenderer, phases)

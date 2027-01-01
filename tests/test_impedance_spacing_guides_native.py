@@ -19,7 +19,6 @@ from impedance import model, review_tracking, service
 from impedance.database import ImpedanceDatabase
 from impedance.matching import analyze
 from impedance.palette import read_theme_context
-from impedance.pcbnew_adapter import snapshot_board
 from impedance.repository import ImpedanceRepository
 from impedance.spacing_checks import compare_pair_spacing, measure_pair_spacing
 from impedance.spacing_review import spacing_review_entries
@@ -41,6 +40,7 @@ from scripts.native_impedance_workflow import (
     wait_for_saved_capture_restore,
     wait_until,
 )
+from tests.impedance_snapshot_support import snapshot_board
 from tests.impedance_spacing_regression_fixtures import reported_spacing_geometry
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
@@ -231,7 +231,7 @@ def test_native_reported_spacing_guides_approval_save_reopen_and_export(
         database, database.resolve_board(board.GetFileName())
     )
     controls = SimpleNamespace(
-        parent=SimpleNamespace(pcbnew=provider),
+        board_path=board.GetFileName(),
         backend=SwigBackend(provider),
         _selected_output_variant=lambda: None,
         _snapshot=lambda: snapshot_board(board, provider),
@@ -337,7 +337,10 @@ def test_native_reported_spacing_guides_approval_save_reopen_and_export(
         assert plan is not None
         output = tmp_path / "export"
         output.mkdir()
-        artifacts = service.export_reports(plan, board, provider, output)
+        backend = SwigBackend(provider)
+        artifacts = service.export_reports(
+            plan, backend, backend.settings_dir(), output
+        )
         markup = artifacts.html_report.read_text()
         check_spacing_report(
             markup,

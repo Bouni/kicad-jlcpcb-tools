@@ -18,7 +18,7 @@ from .generation_window_support import (
 )
 from .modal_test_support import ModalDialog, review_pane
 from .test_fabrication_zone_fills import _make_fabrication, _make_zone, zone_harness
-from .wx_harness import load_siblings, mainwindow_stubs, wx_stubs
+from .wx_harness import board_lock, load_siblings, mainwindow_stubs, wx_stubs
 
 __all__ = ["zone_harness"]
 
@@ -104,16 +104,13 @@ def _make_window(
         _project_storage_unavailable=False,
         _catalog_get_part_details=MagicMock(return_value={}),
         is_catalog_available=lambda: True,
-        _legacy_board=MagicMock(return_value=SimpleNamespace()),
         session=stand_in_session(mainwindow, store=MagicMock(), settings=settings),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),
         fabrication=fabrication,
         pcbnew=SimpleNamespace(GetBoard=MagicMock(return_value=object())),
         logger=MagicMock(),
-        drc_review_findings=MagicMock(return_value=[]),
         layer_selection=MagicMock(),
-        count_order_number_placeholders=MagicMock(return_value=0),
         library=SimpleNamespace(
             read_correction_data=MagicMock(
                 return_value=SimpleNamespace(corrections=())
@@ -135,7 +132,8 @@ def _make_window(
     for name in (
         "_run_generation",
         "_continue_after_hook",
-        "_impedance_plan_for_generation",
+        "_impedance_step",
+        "_review_impedance",
     ):
         setattr(window, name, MethodType(getattr(mainwindow.JLCPCBTools, name), window))
     window.layer_selection.GetSelection.return_value = 0
@@ -171,9 +169,7 @@ def _review_window(
     fill_zones: Optional[bool] = None,  # noqa: UP045
 ) -> tuple[SimpleNamespace, list[str]]:
     """Build the window with its real board check, over its pcbnew's board."""
-    window, steps = _make_window(mainwindow, empty_pours, fill_zones)
-    window._legacy_board = MethodType(mainwindow.JLCPCBTools._legacy_board, window)
-    return window, steps
+    return _make_window(mainwindow, empty_pours, fill_zones)
 
 
 def test_no_empty_zones_generates_without_a_pane(
@@ -192,7 +188,7 @@ def test_no_empty_zones_generates_without_a_pane(
     assert pane.instances == []
     wx.MessageDialog.assert_not_called()
     window.logger.warning.assert_not_called()
-    window.drc_review_findings.assert_called_once_with()
+    window.session.drc_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_called_once_with(None)
     window.generate_button.Enable.assert_any_call(False)
     window.generate_button.Enable.assert_any_call(True)
@@ -257,7 +253,7 @@ def test_generate_anyway_logs_all_zones_and_uses_refill_aware_wording(
     assert all(pour in warnings for pour in empty_pours)
     assert "user chose Generate anyway" in warnings
     wx.MessageDialog.assert_not_called()
-    window.drc_review_findings.assert_called_once_with()
+    window.session.drc_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_called_once_with(None)
 
 
@@ -272,17 +268,16 @@ def test_review_fills_no_zones_on_a_board_the_plugin_refuses(
     """
     mainwindow, _wx = mainwindow_module
     window, steps = _review_window(mainwindow, [])
-    lock = mainwindow.BoardLock()
+    lock = board_lock(mainwindow.PluginSession)
     lock.trip("The PCB was saved under another name.")
     window.session = SimpleNamespace(
-        check_board=lambda _guard: lock.check(), generating=False
+        check_board=lambda _guard=None: lock.check(), generating=False
     )
 
     with pytest.raises(mainwindow.BoardChanged, match="saved under another name"):
         window.prepare_copper_zones()
 
     window.fabrication.fill_zone_regions.assert_not_called()
-    window.pcbnew.GetBoard.assert_not_called()
     assert steps == []
     window.reset_gauge.assert_called_once_with()
 
@@ -302,9 +297,9 @@ def test_anything_but_generate_anyway_stops_export(
     mainwindow.JLCPCBTools.generate_fabrication_data(window)
 
     # Every check runs before the one decision, DRC included.
-    window.drc_review_findings.assert_called_once_with()
+    window.session.drc_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_not_called()
-    window.count_order_number_placeholders.assert_not_called()
+    window.session.count_order_number_placeholders.assert_not_called()
     window.run_generate_hook.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
     warnings = _warning_text(window.logger)
@@ -369,7 +364,7 @@ def test_review_preparation_reuses_fill_without_generating_outputs(
     ]
     wx.MessageDialog.assert_not_called()
     mainwindow.EmptyCopperZonesDialog.assert_not_called()
-    window.drc_review_findings.assert_not_called()
+    window.session.drc_findings.assert_not_called()
     window.run_generate_hook.assert_not_called()
     for name in (
         "generate_geber",
@@ -396,7 +391,7 @@ def test_review_empty_zone_warning_is_explicit_and_fails_closed(
     assert window.prepare_copper_zones() is (result == wx.ID_YES)
 
     args = mainwindow.EmptyCopperZonesDialog.call_args.args
-    assert args[:3] == (window, window.pcbnew.GetBoard.return_value, window.pcbnew)
+    assert args[:3] == (window, window.backend, "settings")
     assert args[3] is window.fabrication.fill_zone_regions.return_value
     assert [region.label for region in args[3]] == ["GND on F.Cu", "VCC on In1.Cu"]
     assert mainwindow.EmptyCopperZonesDialog.call_args.kwargs == {"for_review": True}

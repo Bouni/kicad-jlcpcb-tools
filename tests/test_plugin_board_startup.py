@@ -32,7 +32,7 @@ def test_unsaved_board_rejected_before_wx_or_database_initialization(
             ),
             pytest.raises(ValueError, match="[Ss]ave|existing"),
         ):
-            ui.mainwindow.JLCPCBTools(host, ui.provider)
+            ui.mainwindow.JLCPCBTools(host, ui.open_backend())
         assert not (ui.path / "jlcpcb").exists()
 
     run_native(check)
@@ -53,8 +53,8 @@ def test_plugin_reports_startup_error_without_showing_partial_window(
 
     run_native(check)
     assert constructor.call_count == 1
-    assert constructor.call_args.args == (None,)
-    assert callable(constructor.call_args.kwargs["commit"])
+    parent, backend = constructor.call_args.args
+    assert parent is None and callable(backend._commit)
     assert window_ui.messages == [str(error)]
 
 
@@ -80,7 +80,7 @@ def test_failed_start_leaves_no_hidden_frame(
     def check(host: Any, wx: Any) -> None:
         before = set(wx.GetTopLevelWindows())
         with pytest.raises(TimeoutError):
-            ui.mainwindow.JLCPCBTools(host, ui.provider)
+            ui.mainwindow.JLCPCBTools(host, ui.open_backend())
         wait_until(wx, lambda: set(wx.GetTopLevelWindows()) == before)
         assert held.close.called == (step != "load_settings")
 
