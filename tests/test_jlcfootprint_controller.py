@@ -874,7 +874,7 @@ def test_a_part_whose_footprint_failed_can_be_fetched_again_at_once(
     assert (session.check.waiting, session.check.anew) == ({}, set())
 
 
-def test_what_could_not_be_fetched_again_is_all_asked_for_by_a_retry(session):
+def test_a_retry_asks_for_the_symbol_of_a_new_footprint_as_well(session):
     """JLC has a new footprint that fails to come, and the same symbol with new pins."""
     part = sod323("D1", "KA")
     session.check.refresh([part])

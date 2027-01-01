@@ -343,8 +343,10 @@ class Cache:
     ) -> None:
         """Store what the batch lookup knows about a part: its uuids and package name.
 
-        A symbol the row already has stays unless the lookup names another, so a
-        part looked up again can be judged before its drawings are fetched again.
+        A symbol the row already has stays unless the lookup names another symbol or
+        another footprint, so a part looked up again can be judged before its drawings
+        are fetched again.  EasyEDA can have redrawn the symbol for the new footprint
+        under the uuid it had, and the old pins may not fit its pads.
         A part with no symbol uuid gets an empty pin list, so ``needs`` never asks
         for a symbol that does not exist.  The package name stands in for the
         footprint document's own, should that document carry none, as
@@ -366,8 +368,8 @@ class Cache:
             known = con.execute(
                 "SELECT symbol_uuid, symbol_pins_json, symbol_blob FROM lcsc_map"
                 " WHERE lcsc = ? AND symbol_pins_json IS NOT NULL"
-                " AND ? IN (symbol_uuid, '')",
-                (lcsc, symbol_uuid),
+                " AND puuid IS ? AND ? IN (symbol_uuid, '')",
+                (lcsc, puuid or None, symbol_uuid),
             ).fetchone()
             _upsert(con, "lcsc_map", _LCSC_COLUMNS, {**row, **dict(known or {})})
 

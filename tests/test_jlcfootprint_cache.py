@@ -265,6 +265,14 @@ def test_a_symbol_that_never_came_is_not_kept_once_none_is_named(cache):
     assert cache.needs("C1") == {"footprint"}
 
 
+def test_a_lookup_that_names_another_footprint_asks_for_the_symbol_again(cache):
+    """EasyEDA can have redrawn the symbol with it, and keeps the symbol's uuid then."""
+    cache.store(recorded("C2286"), now=1)
+    uuid = cache.part("C2286").record.symbol_uuid
+    cache.store_lookup("C2286", uuid, "another", now=2)
+    assert cache.needs("C2286", now=2) == {"footprint", "symbol"}
+
+
 def test_needs_follows_a_live_row_through_its_pieces(cache):
     """No row asks for a lookup; the uuids ask for their documents; a complete row asks for nothing."""
     assert cache.needs("C1") == {"lookup"}

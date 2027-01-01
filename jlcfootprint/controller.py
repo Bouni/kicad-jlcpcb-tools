@@ -156,10 +156,9 @@ class FootprintCheck:
         # The requests each part number still waits for: (LOOKUP, its number) or
         # (FOOTPRINT or SYMBOL, uuid).
         self.waiting: dict[str, set[tuple[str, str]]] = {}
-        # Those whose drawings are all fetched, though the cache may have them.  One
-        # that got no verdict stays here, so a retry asks for all of them as well.
+        # Those of them whose drawings are all fetched, though the cache may have them.
         self.anew: set[str] = set()
-        # The waiting ones that a request has failed for.  Asking again starts them over.
+        # Those of them that a request has failed for.  Asking again starts them over.
         self.failed: set[str] = set()
         self.worker = FetchWorker(
             self._lookup,
@@ -398,8 +397,6 @@ class FootprintCheck:
     def _judge_or_ask(self, lcsc: str) -> bool:
         """Judge a part number from the cache, or queue what it still needs; say whether it was judged."""
         needed = self.cache.needs(lcsc, self.now())
-        if lcsc in self.anew:
-            needed = {"lookup"}
         if not needed:
             self._judge(lcsc)
             return True
@@ -464,11 +461,11 @@ class FootprintCheck:
         """
         for lcsc in lcscs:
             self.waiting.pop(lcsc, None)
+            self.anew.discard(lcsc)
         known = []
         try:
             for lcsc in lcscs:
                 if not self.cache.needs(lcsc, self.now()):
-                    self.anew.discard(lcsc)
                     self._judge(lcsc)
                     known.append(lcsc)
         except Exception:

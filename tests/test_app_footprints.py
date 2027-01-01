@@ -11,6 +11,7 @@ import pytest
 
 from .app_footprints_support import app, checking
 from .jlcfootprint_fetch_support import alias, led, sod323, sot23
+from .jlcfootprint_support import recorded
 
 __all__ = ["app", "checking"]
 
@@ -591,6 +592,44 @@ def test_fetching_again_works_after_the_check_gave_up(
         "180°",
         "0° !",
     )
+
+
+@pytest.mark.parametrize("way", ["generate", "another part", "opened again"])
+def test_a_new_check_asks_for_the_symbol_of_a_new_footprint_as_well(
+    checking: SimpleNamespace, way: str
+) -> None:
+    """JLC's new footprint failed to come, and its pins are not where they were."""
+    parts = (checking.part(sod323("D1", "KA")), checking.part(sot23("Q1")))
+    session = checking.session(*parts)
+    _refresh(session)
+    checking.answer()
+    fitted = session.footprints.text("D1")
+    record = recorded("C7502694")
+    labels = [pin.label for pin in record.symbol_pins][::-1]
+    pins = [replace(pin, label=each) for pin, each in zip(record.symbol_pins, labels)]
+    checking.client.records["C7502694"] = replace(
+        record, puuid="another", symbol_pins=pins
+    )
+    checking.client.failing.add("another")
+    assert session.footprints.refetch(["D1"]).ok
+    checking.answer()
+    assert session.footprints.text("D1") != fitted
+    checking.checks[0].worker.tripped = True
+
+    checking.client.failing.clear()
+    if way == "generate":
+        session.footprints.gather()
+    elif way == "another part":
+        assert session.footprints.refetch(["Q1"]).ok
+    else:
+        session.footprints.stop()
+        session = checking.session(*parts)
+        _refresh(session)
+    checking.answer()
+    assert len(checking.checks) == 2
+    known = checking.checks[1].cache.part("C7502694").record.symbol_pins
+    assert [pin.label for pin in known] == labels
+    assert session.footprints.text("D1") not in (fitted, "pending")
 
 
 def test_the_whole_board_is_fetched_again_on_request(
