@@ -158,6 +158,8 @@ class FootprintCheck:
         self.waiting: dict[str, set[tuple[str, str]]] = {}
         # Those of them whose drawings are all fetched, though the cache may have them.
         self.anew: set[str] = set()
+        # Those of them that a request has failed for.  Asking again starts them over.
+        self.failed: set[str] = set()
         self.worker = FetchWorker(
             self._lookup,
             self._fetch,
@@ -374,6 +376,7 @@ class FootprintCheck:
                 asked += not self._judge_or_ask(lcsc)
         if anew:
             self.anew.update(lcscs)
+            self.failed.difference_update(lcscs)
         if self.worker.tripped:
             # It takes no more requests, so nothing would ever answer these.
             self._give_up([lcsc for lcsc in lcscs if lcsc in self.waiting], GAVE_UP)
@@ -390,7 +393,8 @@ class FootprintCheck:
         if requests is None:
             return False
         # What follows an answered lookup is only what the cache lacked.
-        return not anew or lcsc in self.anew or (LOOKUP, lcsc) in requests
+        whole = lcsc in self.anew and lcsc not in self.failed
+        return not anew or whole or (LOOKUP, lcsc) in requests
 
     def _judge_or_ask(self, lcsc: str) -> bool:
         """Judge a part number from the cache, or queue what it still needs; say whether it was judged."""
@@ -558,7 +562,9 @@ class FootprintCheck:
     def _on_document(self, kind: str, uuid: str, document: Any) -> None:
         """Store a footprint or a symbol, and judge each part that has everything now.
 
-        Parts judged by the footprint that a new one replaces are judged again.
+        Parts judged by the footprint that a new one replaces are judged again. A
+        request that failed is given up on only for the parts without such a drawing
+        from before; the others go on to wait for what else they asked for.
         """
         request = (kind, uuid)
         with self.lock:
@@ -568,27 +574,30 @@ class FootprintCheck:
                 lcsc for lcsc, requests in self.waiting.items() if request in requests
             ]
             error = "" if getattr(document, "unreadable", False) else _failure(document)
-            settled = []
-            if not error:
-                try:
+            lost: list[str] = []
+            recalled: list[str] = []
+            try:
+                if error:
+                    lost = self._lacking(kind, waiting, error)
+                    self.failed.update(waiting)
+                else:
                     self._store_document(kind, document, waiting)
                     recalled = self._recall(uuid)
-                    asked, waiting = waiting, waiting + recalled
-                    settled = [
-                        lcsc for lcsc in asked if self._take_answer(lcsc, request)
-                    ]
-                    for lcsc in recalled:
-                        # Another KiCad can have dropped it from the cache.  It
-                        # waits then, and its row shows that.
-                        self._judge_or_ask(lcsc)
-                    settled += recalled
-                except Exception as problem:
-                    logger.exception("jlcfootprint: storing %s %s failed", kind, uuid)
-                    error = reason(problem)
-            if error:
-                self._give_up(waiting, error)
-                settled = waiting
-            self._tell(settled)
+                settled = [
+                    lcsc
+                    for lcsc in waiting
+                    if lcsc not in lost and self._take_answer(lcsc, request)
+                ]
+                for lcsc in recalled:
+                    # Another KiCad can have dropped it from the cache.  It
+                    # waits then, and its row shows that.
+                    self._judge_or_ask(lcsc)
+                settled += recalled
+            except Exception as problem:
+                logger.exception("jlcfootprint: storing %s %s failed", kind, uuid)
+                error, lost, settled = reason(problem), waiting + recalled, []
+            self._give_up(lost, error)
+            self._tell(settled + lost)
 
     def _recall(self, puuid: str) -> list[str]:
         """Take back the verdicts by a footprint that a new one has replaced.
@@ -611,13 +620,9 @@ class FootprintCheck:
         """
         record = document.record
         if record.status != "ok":
-            lacking = [
-                lcsc for lcsc in waiting if kind in self.cache.needs(lcsc, self.now())
-            ]
-            if len(lacking) < len(waiting):
-                known = [lcsc for lcsc in waiting if lcsc not in lacking]
-                _log_kept(known, f"EasyEDA served no {kind} that can be used")
-            waiting = lacking
+            waiting = self._lacking(
+                kind, waiting, f"EasyEDA served no {kind} that can be used"
+            )
         if kind == SYMBOL:
             for lcsc in waiting:
                 self.cache.store_symbol(
@@ -630,6 +635,14 @@ class FootprintCheck:
             # EasyEDA does not know, which is asked about again after a month.
             for lcsc in waiting:
                 self.cache.store_lookup_miss(lcsc, self.now())
+
+    def _lacking(self, kind: str, lcscs: list[str], why: str) -> list[str]:
+        """Return those that have no such drawing from before; log that the others keep theirs."""
+        lacking = [lcsc for lcsc in lcscs if kind in self.cache.needs(lcsc, self.now())]
+        known = [lcsc for lcsc in lcscs if lcsc not in lacking]
+        if known:
+            _log_kept(known, why)
+        return lacking
 
     def _take_answer(self, lcsc: str, request: tuple[str, str]) -> bool:
         """Take one answer off what a part number waits for; say whether it is settled now."""

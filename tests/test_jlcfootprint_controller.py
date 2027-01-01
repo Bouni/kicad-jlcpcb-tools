@@ -250,7 +250,8 @@ def test_a_failed_document_is_asked_for_again_without_the_rest(tmp_path):
     first.client.failing.add("sym-C2132")
     first.check.refresh([sot23("Q1")])
     first.check.worker.run_pending()
-    assert verdict(first, sot23("Q1")).status == FAILED
+    failed = verdict(first, sot23("Q1"))
+    assert (failed.status, failed.notes) == (FAILED, "HTTP 500 after retries")
     second = footprint_check(tmp_path)
     second.check.refresh([sot23("Q1")])
     second.check.worker.run_pending()
@@ -816,8 +817,12 @@ def test_a_new_footprint_leaves_a_part_that_is_fetched_as_well_to_its_symbol(ses
     assert verdict(session, q2).status == PENDING
 
 
-def test_a_part_fetched_again_is_judged_by_the_new_symbol(session):
-    """Its pins say which end is which: here the other than the footprint's name does."""
+@pytest.mark.parametrize("footprint_fails", [False, True])
+def test_a_part_fetched_again_is_judged_by_the_new_symbol(session, footprint_fails):
+    """Its pins say which end is which: here the other than the footprint's name does.
+
+    The footprint is asked for first. When that fails, the one from before still counts.
+    """
     part = sod323("D1", "KA")
     record = replace(recorded("C7502694"), symbol_shapes=[], footprint_shapes=[])
     session.client.records["C7502694"] = record
@@ -830,11 +835,43 @@ def test_a_part_fetched_again_is_judged_by_the_new_symbol(session):
         replace(second, label=first.label),
     ]
     session.client.records["C7502694"] = replace(record, symbol_pins=swapped)
+    if footprint_fails:
+        session.client.failing.add(record.puuid)
     session.check.fetch_again(["C7502694"])
     session.check.worker.run_pending()
     assert session.check.cache.part("C7502694").record.symbol_pins == swapped
     assert verdict(session, part).rotation is None
     assert "symbol pin-1 label disagree" in verdict(session, part).notes
+    assert (session.check.waiting, session.check.anew) == ({}, set())
+
+
+def test_a_part_whose_footprint_failed_can_be_fetched_again_at_once(
+    session, monkeypatch
+):
+    """Its symbol can be a long way down the queue, and EasyEDA may answer by now."""
+    q1 = sot23("Q1")
+    session.check.refresh([q1])
+    session.check.worker.run_pending()
+    _drawn_anew(session)
+    session.client.failing.add(recorded("C2132").puuid)
+    session.client.lookups.clear()
+    fetch = session.client.fetch_symbol
+
+    def asked_again_meanwhile(uuid):
+        if session.client.failing:
+            session.client.failing.clear()
+            assert session.check.waiting == {"C2132": {(SYMBOL, uuid)}}
+            # The second time changes nothing: all of it is on its way then.
+            session.check.fetch_again(["C2132"])
+            session.check.fetch_again(["C2132"])
+        return fetch(uuid)
+
+    monkeypatch.setattr(session.client, "fetch_symbol", asked_again_meanwhile)
+    session.check.fetch_again(["C2132"])
+    session.check.worker.run_pending()
+    assert session.client.lookups == [["C2132"]] * 2
+    assert verdict(session, q1).rotation == 0
+    assert (session.check.waiting, session.check.anew) == ({}, set())
 
 
 def test_a_part_keeps_its_symbol_when_easyeda_names_none_any_more(session, monkeypatch):
