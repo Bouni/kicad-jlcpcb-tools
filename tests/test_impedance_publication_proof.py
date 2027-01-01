@@ -48,11 +48,11 @@ def test_completed_reports_recheck_actual_output_and_appearance(
     )
     plan = SimpleNamespace(snapshot=snapshot)
     artifacts = SimpleNamespace(appearance="approved theme")
-    board = object()
+    view = object()
     monkeypatch.setattr(
         controls,
-        "snapshot_output_board",
-        lambda actual: output if actual is board else None,
+        "snapshot_output",
+        lambda actual: output if actual is view else None,
     )
 
     def appearance(_module: object) -> str:
@@ -62,7 +62,7 @@ def test_completed_reports_recheck_actual_output_and_appearance(
 
     monkeypatch.setattr(harness.integration, "read_theme_context", appearance)
     if changed == "unchanged":
-        controls.verify_report_captures(plan, artifacts, board)
+        controls.verify_report_captures(plan, artifacts, view)
     else:
         with pytest.raises(ValueError, match="appearance|output|captures"):
-            controls.verify_report_captures(plan, artifacts, board)
+            controls.verify_report_captures(plan, artifacts, view)

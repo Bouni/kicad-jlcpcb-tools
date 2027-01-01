@@ -581,11 +581,11 @@ class Fabrication:
             finally:
                 self._cleanup_directory(operation.directory)
 
-    def get_report_board(self) -> Any:
-        """Return the copy the variant is plotted from, for impedance's reports."""
+    def get_report_view(self) -> "BoardView":
+        """Return the view the variant is plotted from, for impedance's reports."""
         if self._generation is None:
             raise RuntimeError("No staged fabrication generation is in progress")
-        return self._variant_view(self._generation).board
+        return self._variant_view(self._generation)
 
     def _plot_source(self) -> "BoardOutput":
         """Return what to plot: the variant's view, or else the open board."""

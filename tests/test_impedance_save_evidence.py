@@ -151,7 +151,7 @@ def save_api(
         _selected_output_variant=lambda: state.variant,
         _snapshot=snapshot,
         _source_revision=source_revision,
-        snapshot_output_board=lambda _board: state.snapshot,
+        snapshot_output=lambda _view: state.snapshot,
         backend=FakeBackend(),
         parent=SimpleNamespace(
             pcbnew=SimpleNamespace(GetBoard=lambda: object()),

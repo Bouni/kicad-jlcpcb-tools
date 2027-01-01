@@ -16,9 +16,10 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from impedance.pcbnew_adapter import BoardSnapshotError, snapshot_board
 from impedance.spacing_checks import compare_pair_spacing, measure_pair_spacing
+from kicad_backend import BackendError
 from tests.impedance_performance_fixtures import populate_native_terminal_pair
+from tests.impedance_snapshot_support import snapshot_board
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 
@@ -419,7 +420,7 @@ def _unsupported_native_footprint_context(board: Any, pcbnew: Any) -> bool:
         return False
     before = _native_geometry(board)
     with pytest.raises(
-        BoardSnapshotError,
+        BackendError,
         match=r"^KiCad cannot read FOOTPRINT rendered text with these bindings\.$",
     ):
         snapshot_board(board, pcbnew)

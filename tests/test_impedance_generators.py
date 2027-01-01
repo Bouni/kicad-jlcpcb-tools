@@ -8,8 +8,7 @@ SWIG TypeError that stopped the review on any board with a tuning pattern.
 from types import SimpleNamespace
 from typing import Any
 
-from impedance.pcbnew_adapter import snapshot_board
-from impedance.source_evidence import acquire_source_evidence
+from tests.impedance_snapshot_support import snapshot_board
 from tests.test_impedance_board_copy import Board
 
 _GENERATOR_T = 21
@@ -117,39 +116,31 @@ def _board(*, empty_patterns: int = 0) -> tuple[Board, _BoardItem]:
     return board, pattern
 
 
-def _fingerprints(board: Board) -> tuple[str, bytes]:
-    """Read a board as the review does: its context digest and source evidence."""
-    pcbnew = _kicad()
-    return (
-        snapshot_board(board, pcbnew).context_digest,
-        acquire_source_evidence(board, pcbnew).payload,
-    )
+def _digest(board: Board) -> str:
+    """Read a board as the review does, and return its context digest."""
+    return snapshot_board(board, _kicad()).context_digest
 
 
 def test_the_review_reads_a_board_with_a_tuning_pattern() -> None:
-    """#930: both reads formatted the bare pointer and raised a SWIG TypeError."""
+    """#930: the read formatted the bare pointer and raised a SWIG TypeError."""
     board, _ = _board()
-    digest, evidence = _fingerprints(board)
-    assert digest and evidence
-    assert _fingerprints(board) == (digest, evidence)
+    digest = _digest(board)
+    assert digest
+    assert _digest(board) == digest
 
 
-def test_a_changed_tuning_pattern_changes_both_fingerprints() -> None:
-    """The pattern is read, not skipped: its own settings reach both reads."""
+def test_a_changed_tuning_pattern_changes_the_digest() -> None:
+    """The pattern is read, not skipped: its own settings reach the digest."""
     board, pattern = _board()
-    before = _fingerprints(board)
+    before = _digest(board)
     pattern.serialized = pattern.serialized.replace("25", "26")
-    after = _fingerprints(board)
-    assert after[0] != before[0]
-    assert after[1] != before[1]
+    assert _digest(board) != before
 
 
-def test_an_empty_tuning_pattern_is_counted_in_both_fingerprints() -> None:
+def test_an_empty_tuning_pattern_is_counted_in_the_digest() -> None:
     """No member leads to it, so it cannot be read; it is counted instead."""
     with_one, _ = _board()
     with_two, _ = _board(empty_patterns=1)
-    single = _fingerprints(with_one)
-    double = _fingerprints(with_two)
-    assert double[0] != single[0]
-    assert double[1] != single[1]
-    assert _fingerprints(with_two) == double
+    double = _digest(with_two)
+    assert double != _digest(with_one)
+    assert _digest(with_two) == double

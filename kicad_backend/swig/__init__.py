@@ -17,19 +17,25 @@ from .. import (
     BoardUnread,
     Unsupported,
 )
+from ..guards import guarded, unguarded
 from ..records import (
     BoardInfo,
     BoardLayers,
     BoardSnapshot,
     Capabilities,
     ComponentEdit,
+    CopperFacts,
+    CopperLand,
+    CopperTrack,
     EmptyZone,
     GerberJob,
 )
 from .board_view import SwigBoardView
+from .copper import read_copper_facts
 from .dialects import select
 from .fab import count_placeholders, export_drill, export_gerbers
-from .read import board_identity, read_info, read_layers, read_snapshot, unguarded
+from .net_classes import read_net_classes
+from .read import board_identity, read_info, read_layers, read_snapshot
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
 from .zones import read_empty_zones, refill_zones
@@ -112,9 +118,8 @@ class SwigBackend:
         guard: Optional[Callable[[], None]] = None,  # noqa: UP045
     ) -> BoardInfo:
         """Identify the open board without reading its footprints."""
-        guard = guard or unguarded
-        guard()
-        return read_info(self._board(), self._dialect, guard)
+        with guarded(guard) as check:
+            return read_info(self._board(), self._dialect, check)
 
     def snapshot(self) -> BoardSnapshot:
         """Read every footprint of the open board in every design variant it has.
@@ -133,9 +138,36 @@ class SwigBackend:
             raise Unsupported(f"KiCad {self._dialect.major} has no design variants")
         return SwigBoardView(self._board, self._pcbnew, variant, guard or unguarded)
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Read which layers the open board has and what it calls them."""
-        return read_layers(self._board())
+        with guarded(guard) as check:
+            return read_layers(self._board(), check)
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Read the open board's copper as it is, without a copy of it."""
+        if not self._dialect.padstacks:
+            raise Unsupported(
+                f"KiCad {self._dialect.major} does not say what copper a pad or "
+                "via has on each layer"
+            )
+        with guarded(guard) as check:
+            board = self._board()
+            return read_copper_facts(
+                board,
+                read_net_classes(board, check),
+                self._pcbnew,
+                unplotted_layers,
+                wants_outline,
+                check,
+            )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot layers of the open board as it is, without a copy of it."""

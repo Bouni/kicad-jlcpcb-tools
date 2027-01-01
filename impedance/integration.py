@@ -5,7 +5,6 @@ from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 import hashlib
-import json
 import logging
 from pathlib import Path
 import sqlite3
@@ -16,7 +15,7 @@ from weakref import ReferenceType, ref
 
 import wx
 
-from .board_items import board_identity
+from .board_snapshot import read_source
 from .calculator_config_cache import CalculatorConfigCache
 from .capture_cache import (
     MAX_OWNED_CAPTURE_BYTES,
@@ -42,20 +41,27 @@ from .service import (
     prepare,
     validate_current,
 )
-from .source_evidence import SourceSnapshotChanged, SourceSnapshotReader
+from .source_reader import SourceSnapshotChanged, SourceSnapshotReader
 from .stackup_model import WidthResult
+
+if "." in __package__:
+    from ..kicad_backend import Unsupported
+    from ..kicad_backend.guards import guarded
+else:  # impedance loaded on its own, as the tests and tools do
+    from kicad_backend import Unsupported
+    from kicad_backend.guards import guarded
 
 if TYPE_CHECKING:
     from ..fabrication import Fabrication
-    from ..kicad_backend import BoardBackend, BoardView, Capabilities
+    from ..kicad_backend import BoardBackend, BoardInfo, BoardView, Capabilities
     from ..kicad_backend.swig import SwigBackend
+    from .board_snapshot import SnapshotSource
     from .spacing_review import SpacingReviewEntry
 
 _LOG = logging.getLogger(__name__)
 MAX_CAPTURE_CACHE_BYTES = 64 * 1024 * 1024
 MAX_SPACING_CAPTURE_CACHE_BYTES = 64 * 1024 * 1024
 CaptureRevision = tuple[BoardSnapshot, object, Optional[str], int]
-_SOURCE_READER_POLICY = 1
 
 
 def _needs_newer_kicad(capabilities: "Capabilities") -> Optional[str]:
@@ -132,15 +138,12 @@ class OutputBoardSession:
             if variant is None:
                 return source
             guard: Optional[Callable[[], None]] = None
-            published_guard: Optional[Callable[[], None]] = None
             reader = getattr(self.controls, "_output_source_reader", None)
             if isinstance(reader, SourceSnapshotReader):
                 guard = reader.lifetime_guard()
             view = self.controls.backend.board_view(variant, guard)
             try:
-                current = self.controls.snapshot_output_board(view.board)
-                if isinstance(reader, SourceSnapshotReader):
-                    published_guard = reader.lifetime_guard()
+                current = self.controls.snapshot_output(view)
                 if self.controls._source_revision() != revision:
                     raise ValidationError(
                         "The board or output variant changed while preparing review. "
@@ -148,13 +151,7 @@ class OutputBoardSession:
                     )
                 self.view, self.revision, self.current = view, revision, current
             except BaseException:
-                try:
-                    if published_guard is not None:
-                        with suppress(SourceSnapshotChanged):
-                            published_guard()
-                            self.controls._invalidate_output_source()
-                finally:
-                    view.close()
+                view.close()
                 raise
         assert self.current is not None
         return self.current
@@ -875,7 +872,8 @@ class ImpedanceExport:
     ) -> None:
         self._pcbnew = pcbnew
         self._variant = variant
-        self._report_board: Any = None
+        self._reports_rendered = False
+        self._report_view: Optional[BoardView] = None
         self.backend = backend
         self.board_path = str(pcbnew.GetBoard().GetFileName())
         self._needs_kicad = _needs_newer_kicad(backend.capabilities)
@@ -906,16 +904,29 @@ class ImpedanceExport:
         self.error = str(error)
         return self._storage_error
 
-    def check_board(self) -> None:
-        """Stop an open window from writing to the prior board after Save As."""
-        if getattr(self, "_closed", False):
-            raise ValidationError("The controlled-impedance window is closed.")
-        try:
-            current = str(self._pcbnew.GetBoard().GetFileName())
-        except (RuntimeError, OSError, ValueError) as exc:
-            raise ValidationError(
-                f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
-            ) from exc
+    def check_board(self, guard: Optional[Callable[[], None]] = None) -> None:
+        """Stop an open window from writing to the prior board after Save As.
+
+        ``guard`` is asked around each of KiCad's answers, or else whether the
+        window closed meanwhile. What it raises goes before anything the board
+        answers, as one that is gone can answer with an error or another name.
+        """
+
+        def refuse_closed() -> None:
+            """Stop once the window is closed."""
+            if getattr(self, "_closed", False):
+                raise ValidationError("The controlled-impedance window is closed.")
+
+        refuse_closed()
+        with guarded(guard or refuse_closed) as check:
+            try:
+                board = self._pcbnew.GetBoard()
+                check()
+                current = str(board.GetFileName())
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise ValidationError(
+                    f"The PCB identity is unavailable. Reopen JLCPCB Tools. {exc}"
+                ) from exc
         if not current or Path(current).resolve() != Path(self.board_path).resolve():
             raise ValidationError(
                 "The PCB filename changed. Reopen JLCPCB Tools for the current board."
@@ -974,61 +985,78 @@ class ImpedanceExport:
             return output.snapshot()
 
     def _live_snapshot(self) -> BoardSnapshot:
-        """Acquire fresh source proof before reusing an owned immutable snapshot."""
-        from . import pcbnew_adapter, source_evidence
+        """Read the open board afresh, whatever variant the editor shows."""
+        return self._read_snapshot(self._live_source_reader)
 
+    def snapshot_output(self, view: Optional["BoardView"]) -> BoardSnapshot:
+        """Read afresh what the files are made from: a variant's view, or the board."""
+        if view is None:
+            return self._live_snapshot()
+        return self._read_snapshot(self._output_source_reader, view)
+
+    def _read_snapshot(
+        self, reader: SourceSnapshotReader, view: Optional["BoardView"] = None
+    ) -> BoardSnapshot:
+        """Read the open board, or a view of it, refusing one replaced meanwhile."""
+        info = self._source_info(reader, view)
+        snapshot = self._read_unchecked(reader, info, view)
+        self._refuse_replaced(reader, info, view)
+        return snapshot
+
+    def _source_info(
+        self, reader: SourceSnapshotReader, view: Optional["BoardView"] = None
+    ) -> "BoardInfo":
+        """Identify the board about to be read, refusing it if it can't be used."""
         if self._closed:
             raise ValidationError("The controlled-impedance window is closed.")
-        initial_guard = self._live_source_reader.lifetime_guard()
-        try:
-            self._guard_live_board(initial_guard)
-            identity = self._live_board_token(initial_guard)
-        except BaseException:
-            initial_guard()
-            self._live_source_reader.invalidate()
-            raise
+        return self._check_source(view, reader.lifetime_guard())
 
-        def current(guard: Callable[[], None]) -> Any:
-            """Recheck native lifetime before each evidence read or construction."""
-            live = self._guard_live_board(guard)
-            if self._live_board_token(guard) != identity:
-                raise ValidationError("The source board changed during reading.")
-            return live
+    def _read_unchecked(
+        self,
+        reader: SourceSnapshotReader,
+        info: "BoardInfo",
+        view: Optional["BoardView"] = None,
+    ) -> BoardSnapshot:
+        """Read a snapshot of the board ``info`` names; the caller checks around it."""
 
-        def acquire() -> source_evidence.SourceEvidence:
-            """Reject replacement or close dispatched during a native proof read."""
-            guard = self._live_source_reader.lifetime_guard()
-            evidence = source_evidence.acquire_source_evidence(
-                current(guard), self._pcbnew
+        def acquire(guard: Callable[[], None]) -> "SnapshotSource":
+            """Read the board's facts and the project files beside it."""
+            return read_source(
+                self.backend if view is None else view,
+                info.file_name,
+                None if view is None else view.variant,
+                guard,
             )
-            guard()
-            current(guard)
-            return evidence
 
-        def build() -> BoardSnapshot:
-            """Keep native ownership valid through the synchronous build boundary."""
-            guard = self._live_source_reader.lifetime_guard()
-            return pcbnew_adapter.snapshot_board(current(guard), self._pcbnew)
+        return reader.read(acquire)
 
-        return self._live_source_reader.read(
-            acquire,
-            build,
-            owner_key=(
-                "live",
-                _SOURCE_READER_POLICY,
-                identity,
-                id(pcbnew_adapter.snapshot_board),
-            ),
-        )
+    def _refuse_replaced(
+        self,
+        reader: SourceSnapshotReader,
+        info: "BoardInfo",
+        view: Optional["BoardView"] = None,
+    ) -> None:
+        """Refuse what was read if the board is no longer the one ``info`` names."""
+        if self._check_source(view, reader.lifetime_guard()) != info:
+            reader.invalidate()
+            raise ValidationError("The source board changed during reading.")
+
+    def _check_source(
+        self, view: Optional["BoardView"], guard: Callable[[], None]
+    ) -> "BoardInfo":
+        """Identify the open board, refusing one or a view that is no longer current."""
+        self._guard_live_board(guard)
+        if view is not None and self._selected_output_variant() != view.variant:
+            raise ValidationError(
+                "The fabrication output variant changed. Review its current output."
+            )
+        return self.backend.info(guard)
 
     def _guard_live_board(self, guard: Callable[[], None]) -> Any:
         """Check board identity and lifetime on either side of a native read."""
-        guard()
-        self.check_board()
-        guard()
-        board = self._read_live_board(guard)
-        guard()
-        return board
+        with guarded(guard) as check:
+            self.check_board(check)
+            return self._read_live_board(check)
 
     def _read_live_board(self, guard: Callable[[], None]) -> Any:
         """Admit only the saved board already in use by fabrication."""
@@ -1048,7 +1076,7 @@ class ImpedanceExport:
     def close(self) -> None:
         """Reject queued work and release immutable state after accepted close."""
         self._closed = True
-        self._report_board = None
+        self._forget_reports()
         self._live_source_reader.close()
         self._output_source_reader.close()
 
@@ -1060,113 +1088,38 @@ class ImpedanceExport:
         """Bind a read-only source revision to the independently selected output."""
         return self._live_snapshot(), self._selected_output_variant()
 
-    def prepared_source_revision(self, board: Any) -> PreparedSource:
+    def prepared_source_revision(self) -> PreparedSource:
         """Bind the prepared source before allowing settings recovery or review."""
-        from .pcbnew_adapter import snapshot_board
-
-        self.check_board()
+        reader = self._live_source_reader
+        info = self._source_info(reader)
         variant = self._selected_output_variant()
         try:
-            snapshot = snapshot_board(board, self._pcbnew)
+            snapshot = self._read_unchecked(reader, info)
+        except SourceSnapshotChanged:
+            raise
         except Exception as error:
             # Geometry support must not block an explicit reset of malformed
             # settings. Keep this failure, rather than adopting geometry edited
-            # while the reset/recovery modal is open.
+            # while the reset/recovery modal is open. The checks are outside: a
+            # board they refuse is not one whose geometry can't be read.
             return PreparedSource(error=error)
+        self._refuse_replaced(reader, info)
         return PreparedSource(revision=(snapshot, variant))
 
-    def snapshot_output_board(self, board: Any) -> BoardSnapshot:
-        """Fingerprint exact output geometry/text with live native class metadata."""
-        from . import pcbnew_adapter, source_evidence
-
-        if self._closed:
-            raise ValidationError("The controlled-impedance window is closed.")
-        initial_guard = self._output_source_reader.lifetime_guard()
-        try:
-            self._guard_live_board(initial_guard)
-            name = self._selected_output_variant()
-            initial_guard()
-            # The backend only knows the open board, and this can be the copy
-            # made for an output variant.
-            identity = board_identity(board, initial_guard)
-            metadata_identity = self._live_board_token(initial_guard)
-        except BaseException:
-            initial_guard()
-            self._output_source_reader.invalidate()
-            raise
-
-        def current_metadata(guard: Callable[[], None]) -> Any:
-            """Keep selection and live metadata ownership fresh on every read."""
-            current = self._guard_live_board(guard)
-            selected = self._selected_output_variant()
-            guard()
-            current_variant = (
-                str(board.GetCurrentVariant()) if name is not None else None
-            )
-            guard()
-            if selected != name or current_variant != name:
-                raise ValidationError(
-                    "The fabrication output variant changed. Review its current output."
-                )
-            if (
-                board_identity(board, guard) != identity
-                or self._live_board_token(guard) != metadata_identity
-            ):
-                raise ValidationError("The output source board changed during reading.")
-            return current if name is not None else None
-
-        def acquire() -> source_evidence.SourceEvidence:
-            """Read output geometry and, for variants, the live class definitions."""
-            guard = self._output_source_reader.lifetime_guard()
-            metadata = current_metadata(guard)
-            evidence = source_evidence.acquire_source_evidence(
-                board, self._pcbnew, netclass_source=metadata
-            )
-            guard()
-            current_metadata(guard)
-            return evidence
-
-        def build() -> BoardSnapshot:
-            """Publish the final variant-bound object, avoiding repeated replace()."""
-            guard = self._output_source_reader.lifetime_guard()
-            metadata = current_metadata(guard)
-            snapshot = pcbnew_adapter.snapshot_board(
-                board, self._pcbnew, netclass_source=metadata
-            )
-            if name is None:
-                return snapshot
-            context = json.dumps((snapshot.context_digest, name), ensure_ascii=True)
-            return replace(
-                snapshot,
-                context_digest=hashlib.sha256(context.encode("ascii")).hexdigest(),
-            )
-
-        return self._output_source_reader.read(
-            acquire,
-            build,
-            owner_key=(
-                "output",
-                _SOURCE_READER_POLICY,
-                identity,
-                metadata_identity,
-                name,
-                id(pcbnew_adapter.snapshot_board),
-            ),
-        )
-
-    def verify_output_board(
-        self, plan: ExportPlan, board: Any, layer_count: Optional[int]
+    def verify_output(
+        self, plan: ExportPlan, view: "BoardView", layer_count: Optional[int]
     ) -> None:
-        """Reject a report/plot board that differs from the approved output context."""
-        validate_current(
-            plan, plan.config, self.snapshot_output_board(board), layer_count
-        )
+        """Reject a view to plot from that differs from the approved output."""
+        validate_current(plan, plan.config, self.snapshot_output(view), layer_count)
 
     def verify_report_captures(
-        self, plan: ExportPlan, reports: ExportArtifacts, board: Any
+        self,
+        plan: ExportPlan,
+        reports: ExportArtifacts,
+        view: Optional["BoardView"],
     ) -> None:
         """Recheck rendered output and appearance without matching or rendering again."""
-        if self.snapshot_output_board(board) != plan.snapshot:
+        if self.snapshot_output(view) != plan.snapshot:
             raise ValidationError(
                 "The report output changed after its captures were rendered. "
                 "Review the current output and generate again."
@@ -1179,10 +1132,12 @@ class ImpedanceExport:
                 "Open Configure to review the current images, then generate again."
             )
 
-    def export_capture_options(self, plan: ExportPlan, board: Any) -> dict[str, Any]:
+    def export_capture_options(
+        self, plan: ExportPlan, view: Optional["BoardView"]
+    ) -> dict[str, Any]:
         """Offer owned pixels only with fresh output and appearance verification."""
         self.check_board()
-        if self.snapshot_output_board(board) != plan.snapshot:
+        if self.snapshot_output(view) != plan.snapshot:
             raise ValidationError("The report output changed before capture reuse.")
         return {
             "capture_cache": self._owned_capture_cache,
@@ -1193,12 +1148,12 @@ class ImpedanceExport:
             "appearance_context": lambda: read_theme_context(
                 self.backend.settings_dir()
             ),
-            "source_context": lambda: self.snapshot_output_board(board),
+            "source_context": lambda: self.snapshot_output(view),
         }
 
     def preflight(self, layer_count: Optional[int]) -> Optional[ExportPlan]:
         """Validate enabled settings before any fabrication side effects."""
-        self._report_board = None
+        self._forget_reports()
         config = self.reload()
         self._export_revision = self.revision
         if not config.enabled:
@@ -1231,27 +1186,35 @@ class ImpedanceExport:
         """Render both reports from the same board that supplied the Gerbers."""
         from .service import export_reports
 
-        self._report_board = None
+        self._forget_reports()
+        view = None
         if self._selected_output_variant() is None:
             board = self._guard_live_board(self._live_source_reader.lifetime_guard())
         else:
-            board = fabrication.get_report_board()
-            self.verify_output_board(plan, board, layer_count)
+            view = fabrication.get_report_view()
+            self.verify_output(plan, view, layer_count)
+            board = view.board
         reports = (render or export_reports)(
             plan,
             board,
             self._pcbnew,
             scratch,
-            **self.export_capture_options(plan, board),
+            **self.export_capture_options(plan, view),
         )
-        self._report_board = board
+        self._report_view = view
+        self._reports_rendered = True
         return reports
 
     def verify_export(self, plan: ExportPlan, reports: ExportArtifacts) -> None:
         """Recheck rendered output and appearance while fabrication owns the board."""
-        if self._report_board is None:
+        if not self._reports_rendered:
             raise ValidationError("No controlled-impedance reports were rendered.")
-        self.verify_report_captures(plan, reports, self._report_board)
+        self.verify_report_captures(plan, reports, self._report_view)
+
+    def _forget_reports(self) -> None:
+        """Let go of the view the last reports came from."""
+        self._reports_rendered = False
+        self._report_view = None
 
 
 class ImpedanceControls(ImpedanceExport):
@@ -1488,6 +1451,12 @@ class ImpedanceControls(ImpedanceExport):
                 if not self.parent.prepare_copper_zones():
                     self.checkbox.SetValue(self.config.enabled)
                     return False
+            elif reset_left_off and isinstance(prepared_source.error, Unsupported):
+                # No read can show whether the board is still the prepared one.
+                # The next run finds impedance off and never asks.
+                raise ValidationError(
+                    "Controlled impedance is off for this board now. Generate again."
+                )
             elif prepared_source.error is not None:
                 raise prepared_source.error
             elif self._source_revision() != prepared_source.revision:

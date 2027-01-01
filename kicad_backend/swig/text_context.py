@@ -15,6 +15,7 @@ import re
 from typing import Any, Optional
 
 from .. import BackendError
+from ..guards import Check, each, unguarded
 from .board_items import collection_items, container_items, has_collection
 
 _TEXT_KINDS = {
@@ -51,22 +52,22 @@ class ResolvedText:
     shown_text: str
 
 
-def _kind(item: Any) -> str:
+def _kind(item: Any, check: Check = unguarded) -> str:
     """Use native class names without interpreting a SWIG repr or pointer address."""
     getter = getattr(item, "GetClass", None)
-    return str(getter()) if callable(getter) else type(item).__name__
+    return str(check(getter())) if callable(getter) else type(item).__name__
 
 
-def _typed(item: Any, method: str) -> Any:
+def _typed(item: Any, method: str, check: Check = unguarded) -> Any:
     """Cast only an untyped container result; typed fields lack generic Cast support."""
     if callable(getattr(item, method, None)):
         return item
     cast = getattr(item, "Cast", None)
     if callable(cast):
-        item = cast()
+        item = check(cast())
     if not callable(getattr(item, method, None)):
         raise TextContextError(
-            f"KiCad cannot read {_kind(item)} rendered text with these bindings."
+            f"KiCad cannot read {_kind(item, check)} rendered text with these bindings."
         )
     return item
 
@@ -116,12 +117,12 @@ def _same_native_item(first: Any, second: Any) -> bool:
     return first_pointer == second_pointer
 
 
-def _literal_table(table: Any, pcbnew_module: Any) -> None:
+def _literal_table(table: Any, pcbnew_module: Any, check: Check) -> None:
     """Allow literal opaque tables, never assume a declared C++ vector is wrapped."""
     try:
         formatter = pcbnew_module.PCB_IO_KICAD_SEXPR()
-        formatter.Format(table)
-        serialized = str(formatter.GetStringOutput(True))
+        check(formatter.Format(table))
+        serialized = str(check(formatter.GetStringOutput(True)))
         if not serialized.strip() or _EXPANSION.search(serialized):
             raise ValueError("variable/expression-bearing cells cannot be resolved")
     except Exception as error:
@@ -131,39 +132,39 @@ def _literal_table(table: Any, pcbnew_module: Any) -> None:
         ) from error
 
 
-def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
+def _text_items(
+    board: Any, pcbnew_module: Any, check: Check = unguarded
+) -> dict[str, Any]:
     """Enumerate typed text, footprint children and supported table cells once."""
     result: dict[str, Any] = {}
 
     def visit(item: Any) -> None:
         """Descend only through audited native container APIs."""
-        kind = _kind(item)
+        kind = _kind(item, check)
         if kind == "FOOTPRINT":
-            item = _typed(item, "GetFields")
-            for child in (
-                *item.GetFields(),
-                *container_items(item.GraphicalItems()),
-            ):
-                visit(child)
+            item = _typed(item, "GetFields", check)
+            for getter in (item.GetFields, item.GraphicalItems):
+                for child in each(container_items(getter(), check), check):
+                    visit(child)
             return
         if kind == "PCB_TABLE":
             if not isinstance(getattr(pcbnew_module, "PCB_TABLECELL", None), type):
-                _literal_table(item, pcbnew_module)
+                _literal_table(item, pcbnew_module, check)
                 return
-            item = _typed(item, "GetCells")
-            for child in item.GetCells():
+            item = _typed(item, "GetCells", check)
+            for child in each(item.GetCells(), check):
                 visit(child)
             return
         if kind not in _TEXT_KINDS:
             getter = getattr(item, "GetText", None)
-            if callable(getter) and _EXPANSION.search(str(getter())):
+            if callable(getter) and _EXPANSION.search(str(check(getter()))):
                 raise TextContextError(
                     f"Cannot preserve unsupported variable-bearing {kind} text."
                 )
             return
-        item = _typed(item, "GetShownText")
-        uuid = getattr(item, "m_Uuid", None)
-        identifier = str(uuid.AsString()) if uuid is not None else ""
+        item = _typed(item, "GetShownText", check)
+        uuid = check(getattr(item, "m_Uuid", None))
+        identifier = str(check(uuid.AsString())) if uuid is not None else ""
         if not identifier.strip():
             raise TextContextError(
                 f"KiCad returned {kind} text without a stable item UUID."
@@ -179,14 +180,14 @@ def _text_items(board: Any, pcbnew_module: Any) -> dict[str, Any]:
             raise TextContextError(
                 f"KiCad cannot read the {method} collection for rendered text."
             )
-        for item in collection_items(board, method):
+        for item in each(collection_items(board, method, check), check):
             visit(item)
     return result
 
 
-def _shown_text(item: Any, kind: str) -> str:
+def _shown_text(item: Any, kind: str, check: Check = unguarded) -> str:
     """Match native plotting's True argument; barcodes have a no-argument method."""
-    result = (
+    result = check(
         item.GetShownText()
         if kind in {"BARCODE", "PCB_BARCODE"}
         else item.GetShownText(True)
@@ -196,7 +197,9 @@ def _shown_text(item: Any, kind: str) -> str:
     return result
 
 
-def _lies_on(item: Any, pcbnew_module: Any, layers: Collection[str]) -> bool:
+def _lies_on(
+    item: Any, pcbnew_module: Any, layers: Collection[str], check: Check
+) -> bool:
     """Classify typed native text by canonical layer, never a custom board label.
 
     LSET.Name matches the native serialized layer tokens. LayerName returns
@@ -209,7 +212,7 @@ def _lies_on(item: Any, pcbnew_module: Any, layers: Collection[str]) -> bool:
         canonical = getattr(pcbnew_module, "LayerName", None)
     if not callable(getter) or not callable(canonical):
         return False
-    return str(canonical(getter())) in layers
+    return str(check(canonical(check(getter())))) in layers
 
 
 def resolve_text_context(
@@ -218,28 +221,33 @@ def resolve_text_context(
     *,
     include_hidden_fields: bool = True,
     unplotted_layers: Collection[str] = (),
+    check: Check = unguarded,
 ) -> tuple[ResolvedText, ...]:
     """Resolve live values, retaining hidden dependency fields for render copies."""
     try:
         result = []
-        for identifier, item in sorted(_text_items(board, pcbnew_module).items()):
-            kind = _kind(item)
-            if unplotted_layers and _lies_on(item, pcbnew_module, unplotted_layers):
+        items = _text_items(board, pcbnew_module, check)
+        for identifier, item in each(sorted(items.items()), check):
+            kind = _kind(item, check)
+            if unplotted_layers and _lies_on(
+                item, pcbnew_module, unplotted_layers, check
+            ):
                 continue
             if kind == "PCB_FIELD" and not include_hidden_fields:
-                visible = _typed(item, "IsVisible").IsVisible()
+                visible = check(_typed(item, "IsVisible", check).IsVisible())
                 if type(visible) is not bool:
                     raise TextContextError(
                         "KiCad returned invalid PCB field visibility."
                     )
                 if not visible:
                     continue
-            raw = item.GetText()
+            raw = check(item.GetText())
             if not isinstance(raw, str):
                 raise TextContextError(
                     f"KiCad returned non-text raw content for {kind}."
                 )
-            result.append(ResolvedText(identifier, kind, raw, _shown_text(item, kind)))
+            shown = _shown_text(item, kind, check)
+            result.append(ResolvedText(identifier, kind, raw, shown))
         return tuple(result)
     except TextContextError:
         raise
@@ -248,7 +256,10 @@ def resolve_text_context(
 
 
 def text_context_records(
-    board: Any, pcbnew_module: Any, unplotted_layers: Collection[str]
+    board: Any,
+    pcbnew_module: Any,
+    unplotted_layers: Collection[str],
+    check: Check = unguarded,
 ) -> tuple[str, ...]:
     """Fingerprint shown fields and resolved consumers of hidden field values."""
     return ("resolved-text:version:3",) + tuple(
@@ -263,6 +274,7 @@ def text_context_records(
             pcbnew_module,
             include_hidden_fields=False,
             unplotted_layers=unplotted_layers,
+            check=check,
         )
     )
 

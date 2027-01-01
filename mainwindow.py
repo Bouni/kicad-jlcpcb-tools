@@ -3279,9 +3279,7 @@ class JLCPCBTools(wx.Frame):
                 error,
             )
             self.progress("Controlled-impedance review required; opening configuration")
-            prepared_source = impedance_controls.prepared_source_revision(
-                self._legacy_board()
-            )
+            prepared_source = impedance_controls.prepared_source_revision()
             with _interactive_cursor():
                 configured = impedance_controls.on_configure(
                     None, prepared_source=prepared_source
@@ -3392,7 +3390,7 @@ class JLCPCBTools(wx.Frame):
         impedance_controls = getattr(self, "_impedance", None)
         impedance_plan = None
         reports = None
-        report_board = None
+        report_view = None
 
         def verify_impedance(enabled_step: str, disabled_step: str) -> bool:
             """Keep normal concurrency guards unless omission was explicitly chosen."""
@@ -3450,15 +3448,16 @@ class JLCPCBTools(wx.Frame):
         if impedance_plan is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
             report_board = self.pcbnew.GetBoard()
             if controller:
-                report_board = step(
+                report_view = step(
                     "Preparing controlled-impedance output board",
-                    self.fabrication.get_report_board,
+                    self.fabrication.get_report_view,
                 )
+                report_board = report_view.board
                 step(
                     "Validating controlled-impedance output variant",
-                    impedance_controls.verify_output_board,
+                    impedance_controls.verify_output,
                     impedance_plan,
-                    report_board,
+                    report_view,
                     layer_count,
                 )
             with TemporaryDirectory(prefix="jlcpcb-impedance-export-") as scratch:
@@ -3474,7 +3473,7 @@ class JLCPCBTools(wx.Frame):
                         self.pcbnew,
                         Path(scratch),
                         **(
-                            capture_options(impedance_plan, report_board)
+                            capture_options(impedance_plan, report_view)
                             if callable(capture_options)
                             else {}
                         ),
@@ -3495,7 +3494,7 @@ class JLCPCBTools(wx.Frame):
                         impedance_controls.verify_report_captures,
                         impedance_plan,
                         reports,
-                        report_board,
+                        report_view,
                     )
                 run.archive(
                     ()
@@ -3534,7 +3533,7 @@ class JLCPCBTools(wx.Frame):
                         impedance_controls.verify_report_captures,
                         impedance_plan,
                         reports,
-                        report_board,
+                        report_view,
                     )
             if impedance_plan is _OMIT_IMPEDANCE_REPORTS:
                 step(

@@ -9,6 +9,7 @@ from contextlib import suppress
 from typing import Any
 
 from ... import EditRejected
+from ...guards import Check, unguarded
 from ...records import ComponentEdit, FieldRecord
 
 
@@ -71,7 +72,9 @@ class Dialect:
         """Read the footprint's DNP flag."""
         return bool(footprint.IsDNP())
 
-    def group_board_item(self, pcbnew: Any, group: Any) -> Any:
+    def group_board_item(
+        self, pcbnew: Any, group: Any, check: Check = unguarded
+    ) -> Any:
         """Return the group an item's GetParentGroup() gave as a BOARD_ITEM.
 
         KiCad 7 to 9 give a PCB_GROUP, which already is one.

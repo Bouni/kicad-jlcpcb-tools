@@ -1115,7 +1115,7 @@ def test_plots_and_reports_share_one_view_of_the_output_variant(
 
     view = board_view.return_value
     view.export_drill.assert_called_once_with(exporter.gerberdir)
-    assert exporter.get_report_board() is view.board
+    assert exporter.get_report_view() is view
     board_view.assert_called_once_with("A")
     view.close.assert_not_called()
     staging = Path(exporter._generation.directory.name)
@@ -1138,7 +1138,7 @@ def test_without_an_output_variant_the_open_board_is_plotted(
 
     exporter.backend.export_drill.assert_called_once_with(exporter.gerberdir)
     with pytest.raises(RuntimeError, match="No staged fabrication generation"):
-        exporter.get_report_board()
+        exporter.get_report_view()
 
 
 def test_a_board_that_changed_while_it_was_copied_is_not_plotted(
@@ -1417,7 +1417,7 @@ def test_native_serialization_and_production_plot_clone_preserve_rendering(
             (),
             session.validate_generation,
         )
-        clone = exporter.get_report_board()
+        clone = exporter.get_report_view().board
         assert str(clone.GetCurrentVariant()) == "A"
         assert str(board.GetCurrentVariant()) == "B"
         assert _svg_content(

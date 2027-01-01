@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 from dataclasses import replace
-import importlib
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -14,6 +13,7 @@ import pytest
 
 from copper_zones import EmptyCopperZone
 
+from .impedance_backend_support import serve_snapshots
 from .modal_test_support import review_pane
 from .test_impedance_controls import Store, _configuration, _controls, _record, harness
 from .test_impedance_output_variant import _approve, _variant_controls
@@ -42,10 +42,7 @@ def _compose(
         raising=False,
     )
     monkeypatch.setattr(runtime, "NeedsNewerKiCad", state.integration.NeedsNewerKiCad)
-    adapter = importlib.import_module(f"{state.integration.__package__}.pcbnew_adapter")
-    monkeypatch.setattr(
-        adapter, "snapshot_board", lambda *_args, **_kwargs: state.current_snapshot
-    )
+    serve_snapshots(monkeypatch, state.integration, lambda _: state.current_snapshot)
     return controls, window
 
 
@@ -203,7 +200,7 @@ def test_generation_configure_rejects_a_changed_prepared_source(
 ) -> None:
     """Preparation reuse cannot adopt new copper before or during capture setup."""
     controls, window = _compose(harness, runtime, monkeypatch)
-    prepared = controls.prepared_source_revision(window._legacy_board())
+    prepared = controls.prepared_source_revision()
     changed = replace(harness.current_snapshot, context_digest="new-unprepared-copper")
     if when == "before_open":
         harness.current_snapshot = changed
@@ -241,11 +238,8 @@ def test_invalid_configuration_reset_remains_available_when_source_snapshot_fail
     harness.database.record = corrupt
     controls.attach_store(harness.store)
     harness.reset_result = harness.wx.ID_YES if reset else harness.wx.ID_NO
-    adapter = importlib.import_module(
-        f"{harness.integration.__package__}.pcbnew_adapter"
-    )
     snapshot = MagicMock(side_effect=RuntimeError("unsupported snapshot geometry"))
-    monkeypatch.setattr(adapter, "snapshot_board", snapshot)
+    serve_snapshots(monkeypatch, harness.integration, snapshot)
 
     def during_reset() -> None:
         if repair_geometry_during_reset:
@@ -405,19 +399,16 @@ def test_known_prepared_source_read_failure_stops_generation_after_retained_rese
     harness.database.record = corrupt
     controls.attach_store(harness.store)
     harness.reset_result = harness.wx.ID_YES
-    adapter = importlib.import_module(
-        f"{harness.integration.__package__}.pcbnew_adapter"
-    )
     failure = MagicMock(side_effect=RuntimeError("prepared source is now unreadable"))
     if when == "before_capture":
-        harness.reset_action = lambda: monkeypatch.setattr(
-            adapter, "snapshot_board", failure
+        harness.reset_action = lambda: serve_snapshots(
+            monkeypatch, harness.integration, failure
         )
     elif when == "capture":
         monkeypatch.setattr(controls, "_snapshot", failure)
     else:
-        harness.modal_action = lambda _dialog: monkeypatch.setattr(
-            adapter, "snapshot_board", failure
+        harness.modal_action = lambda _dialog: serve_snapshots(
+            monkeypatch, harness.integration, failure
         )
     runtime.JLCPCBTools.generate_fabrication_data(window)
     assert len(harness.database.resets) == 1
@@ -788,7 +779,7 @@ def test_generate_on_older_kicad_stops_without_opening_review(
     harness.backend.set_kicad("9.0")
     controls, window = _compose(harness, runtime, monkeypatch)
 
-    def unexpected(_board: Any) -> None:
+    def unexpected() -> None:
         pytest.fail("A review KiCad 9 can't open needs no prepared source")
 
     monkeypatch.setattr(controls, "prepared_source_revision", unexpected)
@@ -805,6 +796,41 @@ def test_generate_on_older_kicad_stops_without_opening_review(
     window.progress.assert_called_with("Stopped: controlled impedance needs KiCad 10")
     assert not harness.dialogs and not harness.errors
     assert not harness.snapshots
+
+
+@pytest.mark.parametrize("kicad_version", ["7.0", "8.0"])
+def test_reset_on_a_kicad_that_reads_no_copper_needs_a_new_generation(
+    harness: SimpleNamespace,
+    runtime: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    kicad_version: str,
+) -> None:
+    """An edit during the reset can't be noticed there, so the findings may be old."""
+    harness.backend.set_kicad(kicad_version)
+    controls, window = _compose(harness, runtime, monkeypatch)
+    serve_snapshots(
+        monkeypatch,
+        harness.integration,
+        lambda output: output.copper_facts(frozenset(), lambda *_: False),
+    )
+    corrupt = deepcopy(harness.database.record)
+    corrupt["payload"] = {"malformed": True}
+    harness.database.record = corrupt
+    controls.attach_store(harness.store)
+    harness.reset_result = harness.wx.ID_YES
+    runtime.JLCPCBTools.generate_fabrication_data(window)
+    assert len(harness.database.resets) == 1
+    assert harness.errors == [
+        "Controlled impedance is off for this board now. Generate again."
+    ]
+    window.fabrication.generate_geber.assert_not_called()
+    window.fabrication.zip_gerber_excellon.assert_not_called()
+    window.store.increment_generation_count.assert_not_called()
+
+    runtime.JLCPCBTools.generate_fabrication_data(window)
+    assert len(harness.reset_dialogs) == len(harness.errors) == 1
+    window.fabrication.zip_gerber_excellon.assert_called_once()
+    window.store.increment_generation_count.assert_called_once()
 
 
 def test_reset_during_generate_on_older_kicad_generates_without_impedance(

@@ -9,10 +9,12 @@ these readers in one place.
 from dataclasses import dataclass
 from typing import Any
 
+from ..guards import Check, each, unguarded
 from .dialects import select
 
-# BOARD.GetTracks() and GetDrawings() list() their raw container, whose
-# iterator fails on SWIG 4.5; reading the raw container avoids that.
+# BOARD.GetTracks() and GetDrawings() list() their raw container, which no check
+# can stop halfway, and whose iterator fails on SWIG 4.5; reading the raw
+# container avoids both.
 _RAW_COLLECTION = {
     "GetTracks": "Tracks",
     "GetDrawings": "Drawings",
@@ -24,21 +26,23 @@ _RAW_COLLECTION = {
 _MEMBER_COLLECTIONS = ("GetTracks", "GetDrawings", "Groups", "GetFootprints", "Zones")
 
 
-def container_items(container: Any) -> tuple[Any, ...]:
+def container_items(container: Any, check: Check = unguarded) -> tuple[Any, ...]:
     """Read a pcbnew container, falling back to indexing when SWIG 4.5 lacks next().
 
     KiCad's own iterator casts each item to its concrete class; indexing does
-    not, so the fallback casts each item the same way.
+    not, so the fallback casts each item the same way. Both ask KiCad about each
+    item in turn, so ``check`` is called around every one.
     """
     try:
-        return tuple(container)
+        return tuple(each(container, check))
     except AttributeError:
-        items = []
-        for index in range(len(container)):
-            item = container[index]
-            cast = getattr(item, "Cast", None)
-            items.append(cast() if callable(cast) else item)
-        return tuple(items)
+        check()
+    items = []
+    for index in each(range(len(container)), check):
+        item = check(container[index])
+        cast = getattr(item, "Cast", None)
+        items.append(cast() if callable(cast) else item)
+    return tuple(items)
 
 
 def has_collection(board: Any, method: str) -> bool:
@@ -49,7 +53,9 @@ def has_collection(board: Any, method: str) -> bool:
     return callable(getattr(board, method, None))
 
 
-def collection_items(board: Any, method: str) -> tuple[Any, ...]:
+def collection_items(
+    board: Any, method: str, check: Check = unguarded
+) -> tuple[Any, ...]:
     """Read the collection ``method`` names, such as GetTracks or Zones.
 
     Generators are read with generator_items: the list KiCad hands out holds
@@ -61,8 +67,8 @@ def collection_items(board: Any, method: str) -> tuple[Any, ...]:
     if raw_name:
         raw_getter = getattr(board, raw_name, None)
         if callable(raw_getter):
-            return container_items(raw_getter())
-    return container_items(getattr(board, method)())
+            return container_items(raw_getter(), check)
+    return container_items(getattr(board, method)(), check)
 
 
 @dataclass(frozen=True)
@@ -78,7 +84,9 @@ class GeneratorItems:
     unreached: int
 
 
-def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
+def generator_items(
+    board: Any, pcbnew: Any, check: Check = unguarded
+) -> GeneratorItems:
     """Read the board's generators, such as tuning patterns, as BOARD_ITEMs.
 
     KiCad's bindings have no class for PCB_GENERATOR (KiCad 8 to 10), so
@@ -93,7 +101,7 @@ def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
     """
     if not has_collection(board, "Generators"):
         return GeneratorItems((), 0)
-    listed = container_items(board.Generators())
+    listed = container_items(board.Generators(), check)
     if all(isinstance(item, pcbnew.BOARD_ITEM) for item in listed):
         return GeneratorItems(listed, 0)
     dialect = select(pcbnew)
@@ -103,22 +111,22 @@ def generator_items(board: Any, pcbnew: Any) -> GeneratorItems:
         member
         for method in _MEMBER_COLLECTIONS
         if has_collection(board, method)
-        for member in collection_items(board, method)
+        for member in each(collection_items(board, method, check), check)
     )
     reached: dict[str, Any] = {}
     climbed: set[str] = set()
     for member in members:
-        group = member.GetParentGroup()
+        group = check(member.GetParentGroup())
         while group is not None:
-            item = dialect.group_board_item(pcbnew, group)
-            uuid = str(item.m_Uuid.AsString())
+            item = dialect.group_board_item(pcbnew, group, check)
+            uuid = str(check(check(item.m_Uuid).AsString()))
             # Members of one group share the climb above it.
             if uuid in climbed:
                 break
             climbed.add(uuid)
-            if int(item.Type()) == generator_type:
+            if int(check(item.Type())) == generator_type:
                 reached[uuid] = item
-            group = item.GetParentGroup()
+            group = check(item.GetParentGroup())
         if len(reached) == len(listed):
             break
     items = tuple(reached[uuid] for uuid in sorted(reached))

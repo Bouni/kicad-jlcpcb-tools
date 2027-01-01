@@ -813,11 +813,14 @@ The feature is isolated in `impedance/`:
   `jlcpcb_calculator.py` correlates asynchronous vendor results, and
   `width_checks.py` provides nominal dimensional comparisons. See
   [Stackup selection and width checks](stackup-width-checks.md).
-- `pcbnew_adapter.py` extracts the live board into plain records. `render.py`
-  plots the native layers off-screen with `pcbnew.PLOT_CONTROLLER`, composites
-  their native colors, adds the annotation, and rasterizes through KiCad's
-  `wx.svg`. `board_copy.py` takes an independently owned native snapshot of
-  current in-memory items and fill caches. Plotting operates on that copy, not
+- `kicad_backend/swig/copper.py` reads the board's copper into plain records, and
+  `board_snapshot.py` builds the snapshot that is matched and approved from them.
+  `source_reader.py` reads the board again before each use, and builds a new
+  snapshot only when something read has changed.
+- `render.py` plots the native layers off-screen with `pcbnew.PLOT_CONTROLLER`,
+  composites their native colors, adds the annotation, and rasterizes through
+  KiCad's `wx.svg`. `board_copy.py` takes an independently owned native snapshot
+  of current in-memory items and fill caches. Plotting operates on that copy, not
   the live board or canvas. Copper layers share a non-mirrored top-view orientation.
 - `kicad_backend/swig/net_classes.py` reads native class membership, constraints,
   and pair identity into records without changing assignments. `net_metadata.py`

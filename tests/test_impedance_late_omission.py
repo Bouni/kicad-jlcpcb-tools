@@ -178,7 +178,7 @@ def _generation(
 
     def generate() -> None:
         with closing(harness.backend.board_view(state.session.output_variant)) as view:
-            exporter.get_report_board = lambda: view.board
+            exporter.get_report_view = lambda: view
             runtime.JLCPCBTools.generate_fabrication_data(window)
 
     result.generate = generate

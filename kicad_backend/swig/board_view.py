@@ -5,7 +5,7 @@ Here the board's content is parsed into a board of its own, and that one is
 switched to the variant.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 import hashlib
 from operator import getitem
 import re
@@ -13,9 +13,12 @@ from typing import Any, Optional
 import weakref
 
 from .. import BOARD_REPLACED, BackendError, BoardChanged, Unsupported
-from ..records import BoardLayers, GerberJob
+from ..guards import guarded, unguarded
+from ..records import BoardLayers, CopperFacts, CopperLand, CopperTrack, GerberJob
+from .copper import read_copper_facts
 from .fab import export_drill, export_gerbers
-from .read import board_identity, read_layers, unguarded
+from .net_classes import read_net_classes
+from .read import board_identity, read_layers
 
 # KiCad's reader refuses a line of this many bytes, its line end included.
 _LINE_LIMIT = 16_000_000
@@ -128,7 +131,7 @@ def _text_variables(clone: Any) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _guarded(guard: Callable[[], None] = unguarded) -> _Read:
+def _reader(guard: Callable[[], None] = unguarded) -> _Read:
     """Return a call that makes one read of a board, right after ``guard`` ran."""
 
     def read(native: Callable[..., Any], *args: Any) -> Any:
@@ -138,10 +141,10 @@ def _guarded(guard: Callable[[], None] = unguarded) -> _Read:
     return read
 
 
-_read_copy = _guarded()
+_read_copy = _reader()
 
 
-def _each(container: Any, read: _Read) -> Iterator[Any]:
+def _uncast_items(container: Any, read: _Read) -> Iterator[Any]:
     """Yield the items of one of KiCad's containers, not cast to their own class."""
     for index in range(read(len, container)):
         yield read(getitem, container, index)
@@ -165,7 +168,7 @@ def _shapes_with_mask_openings(
     Only those are cast to their own class, which costs more than the rest and
     fails for a class KiCad's bindings lack.
     """
-    for item in _each(container, read):
+    for item in _uncast_items(container, read):
         copper = read(item.GetLayer) in (pcbnew.F_Cu, pcbnew.B_Cu)
         if copper and str(read(item.GetClass)) == "PCB_SHAPE":
             shape = read(item.Cast)
@@ -182,7 +185,7 @@ def _items_with_margins(
     enough on a board a script has changed, such as a panel that repeats a part.
     KiCad gives such items UUIDs of their own only when it next opens the board.
     """
-    for item in _each(read(board.Tracks), read):
+    for item in _uncast_items(read(board.Tracks), read):
         track = read(item.Cast)
         if isinstance(track, pcbnew.PCB_VIA):
             sides = (pcbnew.F_Mask, pcbnew.B_Mask)
@@ -193,9 +196,9 @@ def _items_with_margins(
             yield (_uuid(track, read), *_xy(read(track.GetStart), read)), track
     for shape in _shapes_with_mask_openings(read(board.Drawings), pcbnew, read):
         yield (_uuid(shape, read),), shape
-    for part in _each(read(board.Footprints), read):
+    for part in _uncast_items(read(board.Footprints), read):
         owner = (_uuid(part, read), *_xy(read(part.GetPosition), read))
-        for pad in _each(read(part.Pads), read):
+        for pad in _uncast_items(read(part.Pads), read):
             yield (*owner, _uuid(pad, read)), pad
         graphics = read(part.GraphicalItems)
         for shape in _shapes_with_mask_openings(graphics, pcbnew, read):
@@ -235,7 +238,7 @@ def _board_margins(
     DRC tests with a pointer to it, and KiCad can crash on that once the copy
     is released.
     """
-    read = _guarded(guard)
+    read = _reader(guard)
     found: dict[tuple[Any, ...], list[_Margins]] = {}
     for key, item in _items_with_margins(board, pcbnew, read):
         found.setdefault(key, []).append(_margins(item, pcbnew, read))
@@ -392,8 +395,8 @@ class SwigBoardView:
     """The open board as it was when the view was made, showing one design variant.
 
     The copy borrows the open board's project, which KiCad frees with that
-    board. So plotting and the two checks refuse once the editor has another
-    board or none, and so does making the view.
+    board. So plotting, reading its copper and the two checks refuse once the
+    editor has another board or none, and so does making the view.
 
     ``guard`` runs before every read of the open board and after the last.
     """
@@ -405,22 +408,24 @@ class SwigBoardView:
         variant: str,
         guard: Callable[[], None],
     ) -> None:
+        self.variant = variant
         self._open_board = open_board
         self._pcbnew = pcbnew
-        guard()
-        source = open_board()
-        self._source_identity = board_identity(source, guard)
-        content = _board_content(source, pcbnew, guard)
-        self._source_digest = _digest(content)
-        margins = _board_margins(source, pcbnew, guard)
-        clone = _copy_board(source, content, pcbnew, variant, guard)
+        clone = None
         try:
-            self._source(guard)
-            self._shown_variables = _text_variables(clone)
-            _give_margins(clone, margins, pcbnew)
-            guard()
+            with guarded(guard) as check:
+                source = open_board()
+                self._source_identity = board_identity(source, check)
+                content = _board_content(source, pcbnew, check)
+                self._source_digest = _digest(content)
+                margins = _board_margins(source, pcbnew, check)
+                clone = _copy_board(source, content, pcbnew, variant, check)
+                self._source(check)
+                self._shown_variables = _text_variables(clone)
+                _give_margins(clone, margins, pcbnew)
         except BaseException:
-            _release(clone)
+            if clone is not None:
+                _release(clone)
             raise
         self._clone: Optional[Any] = clone
 
@@ -442,9 +447,34 @@ class SwigBoardView:
         if clone is not None:
             _release(clone)
 
-    def layers(self) -> BoardLayers:
+    def layers(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> BoardLayers:
         """Read which layers the copy has, which are the open board's."""
-        return read_layers(self.board)
+        with guarded(guard) as check:
+            return read_layers(self.board, check)
+
+    def copper_facts(
+        self,
+        unplotted_layers: frozenset[str],
+        wants_outline: Callable[[CopperTrack, Sequence[CopperLand]], bool],
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> CopperFacts:
+        """Read the copy's copper, with the net classes of the open board."""
+        with guarded(guard) as check:
+            # The copy can hold KiCad's default net settings after it is given
+            # its project. Only these come from the open board, so they are read
+            # first, while the board is known to be there.
+            net_classes = read_net_classes(self._source(check), check)
+            return read_copper_facts(
+                self.board,
+                net_classes,
+                self._pcbnew,
+                unplotted_layers,
+                wants_outline,
+                check,
+            )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot layers of the copy, with the variant's text and parts."""

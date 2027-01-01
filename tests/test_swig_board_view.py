@@ -800,21 +800,32 @@ def _open_board() -> Any:
     )
 
 
-def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
+def _view_closing_in(
+    stop: int, fails: bool = False
+) -> tuple[list[str], list[MagicMock]]:
     """Make a view whose board closes in native call ``stop``, counted from one.
 
-    Return the calls and the copies KiCad parsed. Reading the board after it
-    closed fails the test; using a copy or the writer then does not.
+    That call fails too with ``fails``. Return the calls and the copies KiCad
+    parsed. Reading the board after it closed fails the test; using a copy or
+    the writer then does not.
     """
     calls: list[str] = []
+    late: list[str] = []
     copies: list[MagicMock] = []
 
     def closed() -> bool:
         return 0 < stop <= len(calls)
 
-    def read(name: str) -> None:
-        assert not closed(), f"{name} after the board closed in {calls[stop - 1]}"
+    def called(name: str) -> None:
         calls.append(name)
+        if fails and closed():
+            raise RuntimeError("The board is gone.")
+
+    def read(name: str) -> None:
+        if closed():
+            # An error here would give way to the guard's, as KiCad's own does.
+            late.append(name)
+        called(name)
 
     def guard() -> None:
         if closed():
@@ -822,9 +833,7 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
 
     def announce(owner: MagicMock, *names: str) -> None:
         for name in names:
-            getattr(owner, name).side_effect = lambda *_args, name=name: calls.append(
-                name
-            )
+            getattr(owner, name).side_effect = lambda *_args, name=name: called(name)
 
     source = _Native(_open_board(), read)
 
@@ -880,20 +889,27 @@ def _view_closing_in(stop: int) -> tuple[list[str], list[MagicMock]]:
     refused = pytest.raises(PermissionError) if stop else nullcontext()
     with refused:
         board_view.SwigBoardView(get_board, pcbnew, "A", guard)
+    assert not late, f"read after the board closed in {calls[stop - 1]}"
     return calls, copies
 
 
 _NATIVE_CALLS = _view_closing_in(0)[0]
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["answers", "fails"])
 @pytest.mark.parametrize(
     "stop",
     range(1, len(_NATIVE_CALLS) + 1),
     ids=[f"{number}-{name}" for number, name in enumerate(_NATIVE_CALLS, 1)],
 )
-def test_a_board_closed_while_a_view_is_made_is_not_read_again(stop: int) -> None:
-    """Nor is its project, whichever call it closes in; a copy made is released."""
-    _calls, copies = _view_closing_in(stop)
+def test_a_board_closed_while_a_view_is_made_is_not_read_again(
+    stop: int, fails: bool
+) -> None:
+    """Nor is its project, whichever call it closes in; a copy made is released.
+
+    The caller hears its own guard, also when that call fails.
+    """
+    _calls, copies = _view_closing_in(stop, fails)
     for copy in copies[1:]:  # The first one only gives the writer its layers.
         copy._jlcpcb_release.assert_called_once_with()
 

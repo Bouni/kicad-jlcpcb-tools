@@ -72,9 +72,10 @@ fresh stage processes. Neither includes dependency installation in stage timings
 Normal functional smoke uses two workers; its potentially contended stage times
 must not be compared with isolated measurements.
 
-The source profile runs source-evidence regressions, then records complete
-acquisition, uncached construction, cold/warm reads and raw-setter invalidation
-in `source-probe/result.json`. Every warm read still acquires fresh evidence.
+The source profile runs the source-reader regressions, then times reading the
+board, building a snapshot, and cold and warm reads, and checks that a raw setter
+invalidates the snapshot. The times are in `source-probe/result.json`. Every warm
+read still reads the board afresh.
 Inclusive phase timings overlap, so compare wall time rather than summing them.
 
 Native Configure/Save timing tests default to

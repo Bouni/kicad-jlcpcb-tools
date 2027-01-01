@@ -23,6 +23,7 @@ def test_a_view_is_there_until_it_is_closed(
     view = backend.board_view(variant)
 
     assert view.board is not None
+    assert view.variant == variant
     assert not view.closed
     view.close()
     view.close()
@@ -92,6 +93,25 @@ def test_a_guard_refuses_a_view_before_a_missing_board_is_noticed(
 
     with pytest.raises(_NoLongerMine):
         made.backend.board_view("Lite", refuse)
+
+
+@pytest.mark.parametrize("variant", ["Lite", "Gone"])
+def test_a_guards_no_to_a_view_wins_over_what_a_closed_board_answers(
+    variant_board: MakeBoard, variant: str
+) -> None:
+    """The board can close after the guard allowed the read."""
+    made = variant_board(_PARTS, _VARIANTS)
+    asked = 0
+
+    def guard() -> None:
+        nonlocal asked
+        asked += 1
+        if asked > 1:
+            raise _NoLongerMine
+        made.close()
+
+    with pytest.raises(_NoLongerMine):
+        made.backend.board_view(variant, guard)
 
 
 def test_a_view_needs_a_variant_the_board_has(

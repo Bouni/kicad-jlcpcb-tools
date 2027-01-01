@@ -9,7 +9,7 @@ import pytest
 
 from impedance.matching import analyze, validate_review
 from impedance.model import Config, LayerSettings, Specification, ValidationError
-from impedance.pcbnew_adapter import snapshot_board
+from tests.impedance_snapshot_support import snapshot_board
 from tests.test_impedance_render import FakeBoard, FakeTrack, pcbnew
 from tests.test_impedance_text_context import NativeText
 
@@ -182,6 +182,10 @@ class NativeBoard(FakeBoard):
         """Return the live settings holder without a detached board allocation."""
         return SimpleNamespace(m_NetSettings=self.settings)
 
+    def GetNetInfo(self) -> Any:
+        """Return the list KiCad looks the nets up in."""
+        return SimpleNamespace(NetsByName=self.GetNetsByName)
+
     def GetNetsByName(self) -> dict[str, NativeNet]:
         """Enumerate routed and unrouted board nets."""
         return self.nets
@@ -232,13 +236,13 @@ def test_detached_snapshot_reads_source_netclasses_without_mutation() -> None:
         != source_snapshot.net_class_context_digest
     )
 
-    snapshot = snapshot_board(detached, pcbnew(), netclass_source=source)
+    snapshot = snapshot_board(detached, pcbnew(), net_class_board=source)
     assert snapshot == source_snapshot
     assert detached.settings is not source.settings
     assert snapshot_board(detached, pcbnew()) == default_snapshot
 
     source.settings.classes["USB"].parameters["TrackWidth"] += 1
-    changed = snapshot_board(detached, pcbnew(), netclass_source=source)
+    changed = snapshot_board(detached, pcbnew(), net_class_board=source)
     assert changed.net_class_context_digest != snapshot.net_class_context_digest
     assert changed.traces == snapshot.traces
     assert changed.context_digest == snapshot.context_digest
@@ -260,7 +264,7 @@ def test_netclass_source_does_not_replace_clone_geometry_text_or_pairing() -> No
         return detached.nets[mate] if mate else None
 
     detached.DpCoupledNet = coupled_net
-    snapshot = snapshot_board(detached, pcbnew(), netclass_source=source)
+    snapshot = snapshot_board(detached, pcbnew(), net_class_board=source)
     source_snapshot = snapshot_board(source, pcbnew())
     assert snapshot.traces != source_snapshot.traces
     assert snapshot.context_digest != source_snapshot.context_digest
@@ -269,13 +273,13 @@ def test_netclass_source_does_not_replace_clone_geometry_text_or_pairing() -> No
     assert snapshot.net_class_context_digest == source_snapshot.net_class_context_digest
 
     detached.tracks[0].width += 1
-    geometry_changed = snapshot_board(detached, pcbnew(), netclass_source=source)
+    geometry_changed = snapshot_board(detached, pcbnew(), net_class_board=source)
     assert geometry_changed.traces != snapshot.traces
     assert (
         geometry_changed.net_class_context_digest == snapshot.net_class_context_digest
     )
     text.context["VERSION"] = "variant C"
-    text_changed = snapshot_board(detached, pcbnew(), netclass_source=source)
+    text_changed = snapshot_board(detached, pcbnew(), net_class_board=source)
     assert text_changed.context_digest != geometry_changed.context_digest
     assert text_changed.traces == geometry_changed.traces
     assert text_changed.net_class_context_digest == snapshot.net_class_context_digest
@@ -286,7 +290,7 @@ def test_netclass_source_validates_routed_nets_from_detached_geometry() -> None:
     source = NativeBoard()
     detached = _detached_with_default_netclasses(source)
     detached.tracks[0].net = "CLONE_ONLY"
-    snapshot = snapshot_board(detached, pcbnew(), netclass_source=source)
+    snapshot = snapshot_board(detached, pcbnew(), net_class_board=source)
     assert snapshot.traces[0].net == "CLONE_ONLY"
     assert "cannot resolve the routed net 'CLONE_ONLY'" in snapshot.net_class_error
     assert snapshot.net_class_context_digest == ""

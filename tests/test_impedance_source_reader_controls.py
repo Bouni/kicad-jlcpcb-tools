@@ -1,4 +1,4 @@
-"""Fresh source proof surrounds owner-scoped toolbar snapshot materialization."""
+"""Each snapshot the controls use comes from a fresh read of a board still open."""
 
 from collections.abc import Callable
 from dataclasses import replace
@@ -14,6 +14,7 @@ import pytest
 from kicad_backend import BoardChanged
 from kicad_backend.swig import SwigBackend, board_view
 
+from .impedance_backend_support import serve_snapshots
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_mainwindow_impedance_flow import runtime
 from .test_schematic_autosave_close import CloseEvent, window
@@ -25,12 +26,9 @@ __all__ = ["harness", "runtime", "window"]
 def reader_api(
     harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> SimpleNamespace:
-    """Keep real controls/readers while observing complete-evidence boundaries."""
-    package = harness.integration.__package__
-    adapter = importlib.import_module(f"{package}.pcbnew_adapter")
-    evidence = importlib.import_module(f"{package}.source_evidence")
+    """Keep real controls and readers over a board and its views that a test holds."""
     state = SimpleNamespace(
-        builds=[], proofs=[], guards=[], error=None, guard_error=None, action=None
+        reads=[], guards=[], error=None, guard_error=None, action=None
     )
     harness.board.version = "initial"
     harness.board.this = 101
@@ -42,181 +40,124 @@ def reader_api(
             raise state.guard_error
         return harness.board
 
-    def acquire(board: Any, _module: Any, *, netclass_source: Any = None) -> Any:
-        """Read mutable source state afresh, independently of Python snapshots."""
-        state.proofs.append((board, netclass_source))
+    def read(output: Any) -> Any:
+        """Read the board, and for a view also the open board's net classes."""
+        state.reads.append(output)
         if state.error is not None:
             raise state.error
-        values = (board.version, getattr(netclass_source, "version", None))
-        return evidence.SourceEvidence(repr(values).encode("ascii"))
-
-    def build(board: Any, _module: Any, *, netclass_source: Any = None) -> Any:
-        """Construct a distinct immutable result on every actual materialization."""
-        state.builds.append((board, netclass_source))
-        result = replace(
-            _snapshot(harness),
-            context_digest=repr(
-                (board.version, getattr(netclass_source, "version", None))
-            ),
-        )
+        values = [harness.pcbnew.GetBoard().version]
+        if hasattr(output, "variant"):
+            values += [output.variant, output.board.version]
+        result = replace(_snapshot(harness), context_digest=repr(values))
         if state.action is not None:
             state.action()
         return result
 
     harness.parent._legacy_board = guarded_board
-    monkeypatch.setattr(evidence, "acquire_source_evidence", acquire)
-    monkeypatch.setattr(adapter, "snapshot_board", build)
+    serve_snapshots(monkeypatch, harness.integration, read)
     controls = harness.integration.ImpedanceControls(
         harness.parent, harness.toolbar, harness.backend
     )
     return SimpleNamespace(
-        controls=controls, state=state, native=harness, adapter=adapter
+        controls=controls,
+        state=state,
+        native=harness,
+        changed=harness.integration.SourceSnapshotChanged,
     )
 
 
-def test_unchanged_live_reads_reuse_materialization_with_fresh_proof(
+def _once(action: Callable[[], None]) -> Callable[[], None]:
+    """Return a callback that runs ``action`` on its first call only."""
+    return _on_call(1, action)
+
+
+def test_unchanged_live_reads_reuse_the_snapshot_after_a_fresh_read(
     reader_api: SimpleNamespace,
 ) -> None:
-    """Each boundary checks evidence, while one completed snapshot is retained."""
+    """Every use reads the board again; an equal read gives the kept snapshot."""
     api = reader_api
     first = api.controls._live_snapshot()
-    for _boundary in range(4):
+    for _use in range(4):
         assert api.controls._live_snapshot() is first
-    assert len(api.state.builds) == 1
-    assert len(api.state.proofs) == 6  # Cold pre/post proof, then four fresh hits.
-    assert len(api.state.guards) >= 5
+    assert len(api.state.reads) == 5
+    assert len(api.state.guards) == 10
 
 
 def test_nonvariant_live_reads_apply_the_parent_identity_guard(
     reader_api: SimpleNamespace,
 ) -> None:
-    """An unreliable or replaced live board is rejected before evidence reads."""
+    """An unreliable or replaced live board is rejected before it is read."""
     api = reader_api
     api.state.guard_error = ValueError("board was replaced")
     with pytest.raises(ValueError, match="board was replaced"):
         api.controls._live_snapshot()
-    assert api.state.proofs == [] and api.state.builds == []
+    assert api.state.reads == []
 
 
-def test_live_evidence_changes_and_failed_reads_cannot_reuse_old_source(
+def test_an_edited_or_unreadable_board_is_not_shown_by_the_kept_snapshot(
     reader_api: SimpleNamespace,
 ) -> None:
-    """Recovery after a failed proof starts cold, even if old evidence returns."""
+    """An edit gives a new snapshot, and a failed read gives none."""
     api = reader_api
     first = api.controls._live_snapshot()
     api.native.board.version = "edited"
     second = api.controls._live_snapshot()
-    assert second is not first and second != first
-    assert len(api.state.builds) == 2
-    api.state.error = RuntimeError("native proof failed")
-    with pytest.raises(RuntimeError, match="native proof failed"):
+    assert second != first
+    api.state.error = RuntimeError("native read failed")
+    with pytest.raises(RuntimeError, match="native read failed"):
         api.controls._live_snapshot()
     api.state.error = None
-    recovered = api.controls._live_snapshot()
-    assert recovered == second and recovered is not second
-    assert len(api.state.builds) == 3
-
-
-def test_failed_parent_guard_discards_the_warm_live_slot(
-    reader_api: SimpleNamespace,
-) -> None:
-    """A lifetime failure cannot leave last-good state available on recovery."""
-    api = reader_api
-    first = api.controls._live_snapshot()
-    api.state.guard_error = ValueError("board is unreliable")
-    with pytest.raises(ValueError, match="board is unreliable"):
-        api.controls._live_snapshot()
-    assert api.controls._live_source_reader._snapshot is None
-    api.state.guard_error = None
-    recovered = api.controls._live_snapshot()
-    assert recovered == first and recovered is not first
-    assert len(api.state.builds) == 2
+    assert api.controls._live_snapshot() == second
 
 
 @pytest.mark.parametrize("action", ["close", "invalidate", "nested"])
-def test_live_acquisition_checks_lifetime_before_further_native_guards(
-    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, action: str
+def test_a_superseded_live_read_checks_no_further_native_state(
+    reader_api: SimpleNamespace, action: str
 ) -> None:
-    """Superseded live proof cannot execute a subsequent native currentness check."""
+    """A read that is closed or overtaken stops before it asks KiCad anything else."""
     api = reader_api
     api.controls._live_snapshot()
-    evidence = importlib.import_module(
-        api.native.integration.__package__ + ".source_evidence"
-    )
-    acquire = evidence.acquire_source_evidence
     nested: list[Any] = []
-    fired = False
-    guards_after_callback = 0
+    guards = 0
 
-    def supersede(current: Any, module: Any, **kwargs: Any) -> Any:
-        """Keep the old evidence but supersede its owning read before return."""
-        nonlocal fired, guards_after_callback
-        proof = acquire(current, module, **kwargs)
-        if not fired:
-            fired = True
-            if action == "close":
-                api.controls.close()
-            elif action == "invalidate":
-                api.controls._live_source_reader.invalidate()
-            else:
-                nested.append(api.controls._live_snapshot())
-            guards_after_callback = len(api.state.guards)
-        return proof
+    def supersede() -> None:
+        nonlocal guards
+        if action == "close":
+            api.controls.close()
+        elif action == "invalidate":
+            api.controls._live_source_reader.invalidate()
+        else:
+            nested.append(api.controls._live_snapshot())
+        guards = len(api.state.guards)
 
-    monkeypatch.setattr(evidence, "acquire_source_evidence", supersede)
-    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+    api.state.action = _once(supersede)
+    with pytest.raises(api.changed, match="owner changed"):
         api.controls._live_snapshot()
-    assert len(api.state.guards) == guards_after_callback
-    if nested:
-        assert api.controls._live_source_reader._snapshot is nested[0]
-    else:
-        assert api.controls._live_source_reader._snapshot is None
+    assert len(api.state.guards) == guards
+    expected = nested[0] if nested else None
+    assert api.controls._live_source_reader._snapshot is expected
 
 
-def test_live_owner_key_distinguishes_replacement_but_not_native_proxy_aliases(
-    reader_api: SimpleNamespace,
+@pytest.mark.parametrize("path", ["live", "output"])
+def test_a_board_replaced_during_a_read_is_refused(
+    reader_api: SimpleNamespace, path: str
 ) -> None:
-    """One SWIG allocation can have aliases; reopening the same path is distinct."""
+    """Copper from one board and net classes from another never make one snapshot."""
     api = reader_api
-    first = api.controls._live_snapshot()
-    api.native.board = SimpleNamespace(**vars(api.native.board))
-    assert api.controls._live_snapshot() is first
-    api.native.board.this = 202
-    replacement = api.controls._live_snapshot()
-    assert replacement == first and replacement is not first
-    assert len(api.state.builds) == 2
+    read = api.controls._live_snapshot
+    if path == "output":
+        read = partial(api.controls.snapshot_output, _output(api))
 
+    def replace_board() -> None:
+        api.native.board.this = 404
 
-def _replace_during(
-    api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, step: str, board: Any
-) -> None:
-    """Let another board take ``board``'s place just before ``step`` returns."""
-    package = api.native.integration.__package__
-    owner = importlib.import_module(f"{package}.source_evidence")
-    if step == "snapshot_board":
-        owner = api.adapter
-    original = getattr(owner, step)
-
-    def replaced(*args: Any, **kwargs: Any) -> Any:
-        result = original(*args, **kwargs)
-        board.this = 404
-        return result
-
-    monkeypatch.setattr(owner, step, replaced)
-
-
-@pytest.mark.parametrize("step", ["acquire_source_evidence", "snapshot_board"])
-def test_a_board_replaced_during_a_live_read_is_refused(
-    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, step: str
-) -> None:
-    """Evidence and geometry from two boards never make one snapshot."""
-    api = reader_api
-    _replace_during(api, monkeypatch, step, api.native.board)
+    api.state.action = replace_board
     with pytest.raises(
         api.native.model.ValidationError, match="source board changed during reading"
     ):
-        api.controls._live_snapshot()
+        read()
     assert api.controls._live_source_reader._snapshot is None
+    assert api.controls._output_source_reader._snapshot is None
 
 
 @pytest.mark.parametrize(
@@ -261,7 +202,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     monkeypatch.setattr(render, "SectionRenderer", construct)
     try:
         with pytest.raises(
-            (native.model.ValidationError, api.adapter.BoardSnapshotError),
+            (native.model.ValidationError, api.changed),
             match=refusal if change == "refused_by_window" else "changed|closed|Select",
         ):
             captures.preview(section)
@@ -306,10 +247,7 @@ def test_a_board_replaced_at_any_identity_read_is_not_previewed(
             calls = 0
             try:
                 captures.preview(section)
-            except (
-                native.model.ValidationError,
-                reader_api.adapter.BoardSnapshotError,
-            ):
+            except (native.model.ValidationError, reader_api.changed):
                 refused.append(replace_at)
             else:
                 assert captures.renderer.board is native.board
@@ -327,78 +265,56 @@ def test_a_board_replaced_at_any_identity_read_is_not_previewed(
 
 
 def _output(api: SimpleNamespace, name: str = "A") -> Any:
-    """Select a fabrication output without changing the live editor source."""
+    """Select an output variant for fabrication, and return the view of it."""
     api.native.parent._variant_controller = SimpleNamespace(
         session=SimpleNamespace(output_variant=name)
     )
-    return SimpleNamespace(
-        version="output",
-        this=303,
-        GetFileName=lambda: api.native.board_path,
-        GetCurrentVariant=lambda: name,
-    )
+    return SimpleNamespace(board=SimpleNamespace(version="output"), variant=name)
 
 
-def test_output_reader_reuses_final_variant_snapshot_and_checks_live_metadata(
+def test_output_reads_reuse_the_snapshot_and_follow_the_open_boards_classes(
     reader_api: SimpleNamespace,
 ) -> None:
-    """The cached object includes variant hashing and fresh live class metadata."""
+    """A view keeps its copper, but its net classes are the open board's."""
     api = reader_api
-    board = _output(api)
-    first = api.controls.snapshot_output_board(board)
-    assert api.controls.snapshot_output_board(board) is first
-    assert len(api.state.builds) == 1
-    assert api.state.builds[0][1] is api.native.board
+    view = _output(api)
+    first = api.controls.snapshot_output(view)
+    assert api.controls.snapshot_output(view) is first
     api.native.board.version = "different native classes"
-    changed = api.controls.snapshot_output_board(board)
-    assert changed is not first and changed != first
-    assert len(api.state.builds) == 2
+    assert api.controls.snapshot_output(view) != first
     api.native.parent._variant_controller.session.output_variant = "B"
     with pytest.raises(ValueError, match="output variant changed"):
-        api.controls.snapshot_output_board(board)
+        api.controls.snapshot_output(view)
 
 
-@pytest.mark.parametrize("step", ["acquire_source_evidence", "snapshot_board"])
-@pytest.mark.parametrize("replaced", ["output", "live"])
-def test_a_board_replaced_during_an_output_read_is_refused(
-    reader_api: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-    replaced: str,
-    step: str,
-) -> None:
-    """The output copy and the open board that gives its classes both stay the same."""
-    api = reader_api
-    board = _output(api)
-    _replace_during(
-        api, monkeypatch, step, board if replaced == "output" else api.native.board
-    )
-    with pytest.raises(
-        api.native.model.ValidationError,
-        match="output source board changed during reading",
-    ):
-        api.controls.snapshot_output_board(board)
-    assert api.controls._output_source_reader._snapshot is None
-
-
-def test_output_selection_changed_during_build_cannot_publish_old_snapshot(
+def test_without_a_view_the_output_is_the_open_board(
     reader_api: SimpleNamespace,
 ) -> None:
-    """The post-build proof checks selection again before returning a candidate."""
+    """An ordinary board is plotted itself, so its live snapshot is the output's."""
     api = reader_api
-    board = _output(api)
+    assert api.controls.snapshot_output(None) is api.controls._live_snapshot()
+    assert api.state.reads == [api.controls.backend] * 2
+
+
+def test_an_output_selection_changed_during_a_read_is_refused(
+    reader_api: SimpleNamespace,
+) -> None:
+    """The selection is checked again after the read."""
+    api = reader_api
+    view = _output(api)
 
     def change_selection() -> None:
         api.native.parent._variant_controller.session.output_variant = "B"
 
     api.state.action = change_selection
     with pytest.raises(ValueError, match="output variant changed"):
-        api.controls.snapshot_output_board(board)
+        api.controls.snapshot_output(view)
 
 
 def test_output_owner_close_invalidates_reader_before_native_release(
     reader_api: SimpleNamespace,
 ) -> None:
-    """Dependent capture state and snapshot bytes clear before native destruction."""
+    """What depends on the view lets go of it before its board is destroyed."""
     api = reader_api
     _output(api)
     steps: list[str] = []
@@ -407,12 +323,8 @@ def test_output_owner_close_invalidates_reader_before_native_release(
         """Expose native lifetime ordering independently of its Python wrapper."""
 
         def __init__(self, name: str, _guard: Any = None) -> None:
-            self.board = SimpleNamespace(
-                version="output",
-                this=303,
-                GetFileName=lambda: api.native.board_path,
-                GetCurrentVariant=lambda: name,
-            )
+            self.board = SimpleNamespace(version="output")
+            self.variant = name
             self.closed = False
 
         def close(self) -> None:
@@ -435,66 +347,25 @@ def test_output_owner_close_invalidates_reader_before_native_release(
     assert steps == ["capture-invalidate", "native-close"]
 
 
-@pytest.mark.parametrize("nested_revision", [False, True])
-def test_failed_output_preparation_clears_only_its_own_published_slot(
-    reader_api: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-    nested_revision: bool,
+def test_a_failed_output_preparation_closes_its_view(
+    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Failed preparation releases its allocation without discarding newer work."""
+    """A view whose open board fails the last check is not kept."""
     api = reader_api
-    _output(api)
-    closed_slots: list[Any] = []
-    owners: list[Any] = []
-    nested: list[Any] = []
-
-    class Owner:
-        """Observe reader ownership at the exact native destruction boundary."""
-
-        def __init__(self, name: str, _guard: Any = None) -> None:
-            self.board = SimpleNamespace(
-                version="output",
-                this=303 + len(owners),
-                GetFileName=lambda: api.native.board_path,
-                GetCurrentVariant=lambda: name,
-            )
-            self.close_calls = 0
-            owners.append(self)
-
-        def close(self) -> None:
-            self.close_calls += 1
-            closed_slots.append(api.controls._output_source_reader._snapshot)
-
-    api.controls.backend.board_view = Owner
-    source_revision = api.controls._source_revision
-    reads = 0
-
-    def fail_after_output_publication() -> Any:
-        """Fail the final live check after a completed detached snapshot read."""
-        nonlocal reads
-        reads += 1
-        if reads == 2:
-            if nested_revision:
-                replacement = api.native.integration.OutputBoardSession(
-                    api.controls, lambda: None
-                )
-                nested.append(replacement)
-                nested.append(replacement.snapshot())
-            raise ValueError("final live verification failed")
-        return source_revision()
-
-    monkeypatch.setattr(api.controls, "_source_revision", fail_after_output_publication)
+    view = _output(api)
+    view.close = MagicMock()
+    api.controls.backend.board_view = lambda _name, _guard=None: view
+    revision = api.controls._source_revision()
+    monkeypatch.setattr(
+        api.controls,
+        "_source_revision",
+        MagicMock(side_effect=[revision, ValueError("final live check failed")]),
+    )
     output = api.native.integration.OutputBoardSession(api.controls, lambda: None)
-    try:
-        with pytest.raises(ValueError, match="final live verification failed"):
-            output.snapshot()
-        assert owners[0].close_calls == 1
-        expected = nested[1] if nested_revision else None
-        assert len(closed_slots) == 1 and closed_slots[0] is expected
-        assert api.controls._output_source_reader._snapshot is expected
-    finally:
-        if nested:
-            nested[0].close()
+    with pytest.raises(ValueError, match="final live check failed"):
+        output.snapshot()
+    view.close.assert_called_once_with()
+    assert output.view is None
 
 
 class _FreeableBoard:
@@ -558,16 +429,13 @@ def _guarded_output_session(api: SimpleNamespace) -> tuple[Any, list[str]]:
     """Reject every simulated native access once the owning allocation is freed."""
     _output(api)
     dead_reads: list[str] = []
-    allocations: list[int] = []
 
     class Owner:
         """Invalidate the allocation while leaving the borrowed Python wrapper alive."""
 
         def __init__(self, name: str, _guard: Any = None) -> None:
-            allocations.append(303 + len(allocations))
-            self.board = _FreeableBoard(
-                name, allocations[-1], api.native.board_path, dead_reads
-            )
+            self.variant = name
+            self.board = _FreeableBoard(name, 303, api.native.board_path, dead_reads)
 
         def close(self) -> None:
             self.board.closed = True
@@ -592,26 +460,6 @@ def _on_call(number: int, action: Callable[[], None]) -> Callable[[], None]:
 
 
 @pytest.mark.parametrize("identity_read", [1, 2])
-def test_output_closed_while_its_uuid_is_read_is_not_read_again(
-    reader_api: SimpleNamespace, identity_read: int
-) -> None:
-    """KiCad can release the copy inside one getter, before the next one."""
-    api = reader_api
-    output, dead_reads = _guarded_output_session(api)
-    board = output.board
-    board.while_naming = _on_call(identity_read, output.close)
-    evidence = importlib.import_module(
-        api.native.integration.__package__ + ".source_evidence"
-    )
-
-    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
-        api.controls.snapshot_output_board(board)
-
-    assert board.closed
-    assert dead_reads == []
-
-
-@pytest.mark.parametrize("identity_read", [1, 2])
 def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
     reader_api: SimpleNamespace, identity_read: int
 ) -> None:
@@ -622,20 +470,18 @@ def test_live_board_closed_while_its_uuid_is_read_is_not_read_again(
     api.native.board = board
     api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
     api.controls.backend = SwigBackend(api.native.pcbnew)
-    evidence = importlib.import_module(
-        api.native.integration.__package__ + ".source_evidence"
-    )
 
     def close() -> None:
         api.controls.close()
         board.closed = True
 
     board.while_naming = _on_call(identity_read, close)
-    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+    with pytest.raises(api.changed, match="owner changed"):
         api.controls._live_snapshot()
 
     assert board.closed
-    assert dead_reads == [] and api.state.proofs == []
+    assert dead_reads == []
+    assert len(api.state.reads) == (0 if identity_read == 1 else 1)
 
 
 def _output_over_the_live_board(
@@ -669,10 +515,7 @@ def test_a_live_board_closed_as_its_output_view_is_made_is_not_read_again(
         return make_view(*args)
 
     monkeypatch.setattr(api.controls.backend, "board_view", view)
-    evidence = importlib.import_module(
-        api.native.integration.__package__ + ".source_evidence"
-    )
-    with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
+    with pytest.raises(api.changed, match="owner changed"):
         output.snapshot()
 
     assert board.closed
@@ -754,7 +597,7 @@ def test_the_windows_board_check_stops_once_the_controls_close(
         captures = native.integration.CaptureSession(controls, tmp_path)
         read: Callable[[], Any] = controls._live_snapshot
         if path == "output":
-            read = partial(controls.snapshot_output_board, output)
+            read = partial(controls.snapshot_output, output)
         elif path == "renderer":
             snapshot = captures.snapshot()
             section = native.matching.analyze(
@@ -774,7 +617,7 @@ def test_the_windows_board_check_stops_once_the_controls_close(
         refusal = None
         try:
             read()
-        except (native.model.ValidationError, api.adapter.BoardSnapshotError) as error:
+        except (native.model.ValidationError, api.changed) as error:
             refusal = error
         finally:
             captures.close()
@@ -790,30 +633,20 @@ def test_the_windows_board_check_stops_once_the_controls_close(
 
 
 @pytest.mark.parametrize("nested_revision", [False, True])
-@pytest.mark.parametrize(
-    "boundary", ["warm", "cold", "postcheck", "unsupported", "metadata"]
-)
-def test_output_acquisition_close_rejects_before_any_deleted_native_access(
+@pytest.mark.parametrize("boundary", ["read", "window_check"])
+def test_an_output_closed_during_its_read_is_not_read_again(
     reader_api: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     nested_revision: bool,
     boundary: str,
 ) -> None:
-    """A callback can close or replace output while a fresh proof is acquired."""
+    """The view can be closed, or replaced by a newer one, while it is being read."""
     api = reader_api
     output, dead_reads = _guarded_output_session(api)
-    board = output.board
-    evidence = importlib.import_module(
-        api.native.integration.__package__ + ".source_evidence"
-    )
-    acquire = evidence.acquire_source_evidence
+    view = output.view
     nested: list[Any] = []
-    if boundary in ("cold", "postcheck"):
-        api.controls._invalidate_output_source()
-    proofs = 0
 
     def close_or_replace() -> None:
-        """Close the old native allocation, optionally publishing a newer result."""
         output.close()
         if nested_revision:
             replacement = api.native.integration.OutputBoardSession(
@@ -822,68 +655,31 @@ def test_output_acquisition_close_rejects_before_any_deleted_native_access(
             nested.append(replacement)
             nested.append(replacement.snapshot())
 
-    def close_after_acquire(current: Any, module: Any, **kwargs: Any) -> Any:
-        """Return valid old bytes after closing or replacing their native owner."""
-        nonlocal proofs
-        proof = acquire(current, module, **kwargs)
-        if current is board:
-            proofs += 1
-            if boundary != "metadata" and (boundary != "postcheck" or proofs == 2):
-                close_or_replace()
-                if boundary == "unsupported":
-                    raise evidence.SourceEvidenceUnavailable("missing capability")
-        return proof
+    if boundary == "read":
+        api.state.action = _once(close_or_replace)
+    else:
+        window_check = api.native.parent._legacy_board
+        # The second check is the one after the read.
+        closing = _on_call(2, close_or_replace)
 
-    monkeypatch.setattr(evidence, "acquire_source_evidence", close_after_acquire)
-    if boundary == "metadata":
-        get_live = api.native.parent._legacy_board
-        guards = 0
-
-        def close_from_metadata_guard(guard: Callable[[], None]) -> Any:
-            """Model invalidation inside the parent check before borrowed getters."""
-            nonlocal guards
-            live = get_live(guard)
-            guards += 1
-            if guards == 2:
-                close_or_replace()
+        def close_from_window_check(guard: Callable[[], None]) -> Any:
+            live = window_check(guard)
+            closing()
             return live
 
-        monkeypatch.setattr(
-            api.native.parent, "_legacy_board", close_from_metadata_guard
-        )
+        monkeypatch.setattr(api.native.parent, "_legacy_board", close_from_window_check)
     try:
-        with pytest.raises(evidence.SourceSnapshotChanged, match="owner changed"):
-            api.controls.snapshot_output_board(board)
-        assert dead_reads == []
+        with pytest.raises(api.changed, match="owner changed"):
+            api.controls.snapshot_output(view)
+        assert view.board.closed and dead_reads == []
         if nested_revision:
             assert api.controls._output_source_reader._snapshot is nested[1]
-            assert api.controls.snapshot_output_board(nested[0].board) is nested[1]
+            assert api.controls.snapshot_output(nested[0].view) is nested[1]
         else:
             assert api.controls._output_source_reader._snapshot is None
     finally:
         if nested:
             nested[0].close()
-
-
-def test_nonvariant_report_board_has_a_separate_bounded_reader_slot(
-    reader_api: SimpleNamespace,
-) -> None:
-    """Report reads cannot replace the live memo or retain previous native owners."""
-    api = reader_api
-    live = api.controls._live_snapshot()
-    first_board = SimpleNamespace(
-        version="report", this=303, GetFileName=lambda: api.native.board_path
-    )
-    first = api.controls.snapshot_output_board(first_board)
-    assert api.controls.snapshot_output_board(first_board) is first
-    second_board = SimpleNamespace(
-        version="report", this=404, GetFileName=lambda: api.native.board_path
-    )
-    second = api.controls.snapshot_output_board(second_board)
-    assert second == first and second is not first
-    assert api.controls._live_snapshot() is live
-    assert api.controls._output_source_reader._snapshot is second
-    assert all(metadata is None for _board, metadata in api.state.builds)
 
 
 def test_controls_close_discards_owned_snapshots_and_rejects_later_reads(
@@ -893,29 +689,71 @@ def test_controls_close_discards_owned_snapshots_and_rejects_later_reads(
     api = reader_api
     api.controls._live_snapshot()
     api.controls.close()
-    proofs = len(api.state.proofs)
+    reads = len(api.state.reads)
     for _attempt in range(2):
         with pytest.raises(ValueError, match="closed"):
             api.controls._live_snapshot()
-    assert len(api.state.proofs) == proofs
+    assert len(api.state.reads) == reads
     assert api.controls._live_source_reader._snapshot is None
     assert api.controls._output_source_reader._snapshot is None
 
 
-def test_prepared_source_keeps_original_uncached_failure(
-    reader_api: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+def test_prepared_source_keeps_the_failure_to_read_it(
+    reader_api: SimpleNamespace,
 ) -> None:
-    """A warm live snapshot cannot replace preparation's original failure."""
+    """A snapshot kept from before cannot stand for a board that can't be read."""
     api = reader_api
     api.controls._live_snapshot()
-    error = RuntimeError("prepared source failed")
+    api.state.error = RuntimeError("prepared source failed")
+    prepared = api.controls.prepared_source_revision()
+    assert prepared.error is api.state.error and prepared.revision is None
 
-    def fail(*_args: Any, **_kwargs: Any) -> Any:
-        raise error
 
-    monkeypatch.setattr(api.adapter, "snapshot_board", fail)
-    prepared = api.controls.prepared_source_revision(api.native.board)
-    assert prepared.error is error and prepared.revision is None
+@pytest.mark.parametrize("refused", ["board", "variant"])
+def test_a_refused_board_or_variant_is_not_a_prepared_source(
+    reader_api: SimpleNamespace, refused: str
+) -> None:
+    """Only a failure to read the copper leaves the settings open to a reset."""
+    api = reader_api
+    if refused == "board":
+        api.state.guard_error = ValueError("board was replaced")
+    else:
+        _output(api, name=None)
+    with pytest.raises(ValueError, match="replaced|Select an available"):
+        api.controls.prepared_source_revision()
+
+
+@pytest.mark.parametrize("stopped", ["refused", "replaced", "overtaken"])
+def test_a_board_refused_during_the_read_is_not_a_prepared_source(
+    reader_api: SimpleNamespace, stopped: str
+) -> None:
+    """The settings are open to a reset only while the board is still the one read."""
+    api = reader_api
+
+    def stop() -> None:
+        if stopped == "refused":
+            api.state.guard_error = ValueError("database is locked")
+        elif stopped == "replaced":
+            api.native.board.this = 404
+        else:
+            api.controls._live_source_reader.invalidate()
+
+    api.state.action = _once(stop)
+    refusals = (ValueError, api.changed)
+    with pytest.raises(refusals, match="is locked|changed during reading"):
+        api.controls.prepared_source_revision()
+
+
+def test_captures_are_not_reused_for_an_output_that_changed(
+    reader_api: SimpleNamespace,
+) -> None:
+    """The report would show what the files no longer hold."""
+    api = reader_api
+    plan = SimpleNamespace(snapshot=api.controls._live_snapshot())
+    assert api.controls.export_capture_options(plan, None)
+    api.native.board.version = "edited"
+    with pytest.raises(ValueError, match="changed before capture reuse"):
+        api.controls.export_capture_options(plan, None)
 
 
 def test_accepted_frame_close_releases_readers_after_retryable_save(

@@ -1,325 +1,114 @@
-"""A fresh source proof may skip materialization, never freshness checks."""
+"""Every read asks for the board's facts; only building from equal ones is spared."""
 
-from typing import Any
+from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 
+from impedance.board_snapshot import SnapshotSource, build_snapshot
 from impedance.model import BoardSnapshot
-from impedance.source_evidence import (
-    SourceEvidence,
-    SourceEvidenceUnavailable,
-    SourceSnapshotChanged,
-    SourceSnapshotReader,
+from impedance.source_reader import SourceSnapshotChanged, SourceSnapshotReader
+from kicad_backend.records import CopperFacts, CopperTrack
+
+_TRACK = CopperTrack("t", "F.Cu", "CLK", 150_000, (0, 0), (2_000_000, 0))
+_SOURCE = SnapshotSource(CopperFacts(("F.Cu", "B.Cu"), (_TRACK,)), ("rules",))
+
+
+def _read(reader: SourceSnapshotReader, source: SnapshotSource) -> BoardSnapshot:
+    """Read ``source`` as an equal copy, as another read of a board gives one."""
+    copy = replace(source, facts=replace(source.facts))
+    return reader.read(lambda _guard: copy)
+
+
+def test_an_equal_source_gives_the_kept_snapshot() -> None:
+    """The snapshot shows the facts, and one of an equal read is the same object."""
+    reader = SourceSnapshotReader()
+    first = _read(reader, _SOURCE)
+    assert first == build_snapshot(_SOURCE)
+    assert _read(reader, _SOURCE) is first
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        replace(
+            _SOURCE,
+            facts=replace(_SOURCE.facts, tracks=(replace(_TRACK, width_nm=150_001),)),
+        ),
+        replace(_SOURCE, facts=replace(_SOURCE.facts, context_records=("text",))),
+        replace(_SOURCE, project_records=("other rules",)),
+        replace(_SOURCE, variant=""),
+    ],
+    ids=["copper", "context", "project", "variant"],
 )
-
-
-def test_unchanged_reads_acquire_fresh_evidence_and_build_once() -> None:
-    """Check fresh proof at every boundary while reusing one materialization."""
+def test_any_changed_part_of_the_source_gives_a_new_snapshot(
+    changed: SnapshotSource,
+) -> None:
+    """Copper, what is around it, the project's rules and the variant all count."""
     reader = SourceSnapshotReader()
-    calls = {"evidence": 0, "build": 0}
-
-    def acquire() -> SourceEvidence:
-        calls["evidence"] += 1
-        return SourceEvidence(b"complete")
-
-    def build() -> BoardSnapshot:
-        calls["build"] += 1
-        return BoardSnapshot(("F.Cu",), ())
-
-    first = reader.read(acquire, build, owner_key=("board", 1))
-    for _ in range(10):
-        assert reader.read(acquire, build, owner_key=("board", 1)) is first
-    assert calls == {"evidence": 12, "build": 1}
-    assert reader.statistics.evidence_reads == 12
-    assert reader.statistics.builds == 1
-    assert reader.statistics.hits == 10
+    first = _read(reader, _SOURCE)
+    second = _read(reader, changed)
+    assert second == build_snapshot(changed) != first
+    assert _read(reader, _SOURCE) == first
 
 
-@pytest.mark.parametrize("change", ["evidence", "owner", "force"])
-def test_changed_evidence_owner_or_force_rebuilds(change: str) -> None:
-    """Rebuild when either source ownership, proof or a forced barrier changes."""
+def test_a_failed_read_gives_no_snapshot() -> None:
+    """What could not be read is not answered with the kept snapshot."""
     reader = SourceSnapshotReader()
-    evidence = [b"before"]
-    build = lambda: BoardSnapshot(("F.Cu",), ())
-    acquire = lambda: SourceEvidence(evidence[0])
-    first = reader.read(acquire, build, owner_key=(1,))
-    if change == "evidence":
-        evidence[0] = b"after"
-    result = reader.read(
-        acquire,
-        build,
-        owner_key=(2,) if change == "owner" else (1,),
-        force=change == "force",
-    )
-    assert result == first
-    assert result is not first
-    assert reader.statistics.builds == 2
+    first = _read(reader, _SOURCE)
 
-
-def test_mutation_during_build_is_not_published_or_returned() -> None:
-    """Discard obsolete materialization when its source changes during reading."""
-    reader = SourceSnapshotReader()
-    evidence = [b"before"]
-
-    def build() -> BoardSnapshot:
-        evidence[0] = b"after"
-        return BoardSnapshot(("F.Cu",), ())
-
-    with pytest.raises(SourceSnapshotChanged, match="changed"):
-        reader.read(lambda: SourceEvidence(evidence[0]), build, owner_key=(1,))
-    assert reader.statistics.invalidations >= 1
-    assert (
-        reader.read(
-            lambda: SourceEvidence(evidence[0]),
-            lambda: BoardSnapshot((), ()),
-            owner_key=(1,),
-        ).layers
-        == ()
-    )
-
-
-@pytest.mark.parametrize("phase", ["acquire", "build", "postcheck"])
-def test_errors_invalidate_previous_success(phase: str) -> None:
-    """Propagate real errors and prevent reuse after failed reads."""
-    reader = SourceSnapshotReader()
-    old = reader.read(
-        lambda: SourceEvidence(b"one"),
-        lambda: BoardSnapshot(("F.Cu",), ()),
-        owner_key=(1,),
-    )
-    reads = 0
-
-    def acquire() -> SourceEvidence:
-        nonlocal reads
-        reads += 1
-        if phase == "acquire" or (phase == "postcheck" and reads == 2):
-            raise RuntimeError("native read failed")
-        return SourceEvidence(b"two")
-
-    def build() -> BoardSnapshot:
-        if phase == "build":
-            raise RuntimeError("native read failed")
-        return BoardSnapshot(("F.Cu",), ())
+    def fail(_guard: Callable[[], None]) -> SnapshotSource:
+        raise RuntimeError("native read failed")
 
     with pytest.raises(RuntimeError, match="native read failed"):
-        reader.read(acquire, build, owner_key=(1,))
-    fresh = reader.read(
-        lambda: SourceEvidence(b"one"),
-        lambda: BoardSnapshot(("F.Cu",), ()),
-        owner_key=(1,),
-    )
-    assert fresh == old and fresh is not old
+        reader.read(fail)
+    assert _read(reader, _SOURCE) == first
 
 
-def test_unsupported_evidence_uses_original_builder_every_time() -> None:
-    """Fall back without retaining unsupported evidence as a currentness proof."""
+def test_a_closed_reader_reads_nothing() -> None:
+    """Neither a read nor a guard starts once its owner closed."""
     reader = SourceSnapshotReader()
-
-    def unsupported() -> SourceEvidence:
-        raise SourceEvidenceUnavailable("unsupported binding")
-
-    first = reader.read(unsupported, lambda: BoardSnapshot((), ()), owner_key=(1,))
-    second = reader.read(unsupported, lambda: BoardSnapshot((), ()), owner_key=(1,))
-    assert first is not second
-    assert reader.statistics.fallbacks == 2
-    assert reader.statistics.fallback_reasons == {"unsupported binding": 2}
-
-
-def test_unsupported_postcheck_discards_candidate_and_uses_fresh_builder() -> None:
-    """Discard the unproved candidate before taking the original fallback path."""
-    reader = SourceSnapshotReader()
-    calls = 0
-    builds = 0
-
-    def acquire() -> SourceEvidence:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise SourceEvidenceUnavailable("postcheck unavailable")
-        return SourceEvidence(b"source")
-
-    def build() -> BoardSnapshot:
-        nonlocal builds
-        builds += 1
-        return BoardSnapshot((str(builds),), ())
-
-    assert reader.read(acquire, build, owner_key=(1,)).layers == ("2",)
-    assert reader.statistics.builds == 2
-    assert reader.statistics.fallbacks == 1
-
-
-@pytest.mark.parametrize("phase", ["acquire", "build", "postcheck"])
-def test_closed_owner_aborts_before_any_further_native_operation(phase: str) -> None:
-    """Stop at every operation boundary when the native owner closes."""
-    reader = SourceSnapshotReader()
-    calls: list[str] = []
-
-    def acquire() -> SourceEvidence:
-        calls.append("acquire")
-        if phase == "acquire" or (phase == "postcheck" and len(calls) == 3):
-            reader.close()
-        return SourceEvidence(b"source")
-
-    def build() -> BoardSnapshot:
-        calls.append("build")
-        if phase == "build":
-            reader.close()
-        return BoardSnapshot((), ())
-
-    with pytest.raises(SourceSnapshotChanged):
-        reader.read(acquire, build, owner_key=(1,))
-    assert (
-        calls
-        == {
-            "acquire": ["acquire"],
-            "build": ["acquire", "build"],
-            "postcheck": ["acquire", "build", "acquire"],
-        }[phase]
-    )
-    with pytest.raises(SourceSnapshotChanged):
-        reader.read(acquire, build, owner_key=(1,))
-
-
-def test_nested_read_supersedes_outer_without_publishing_older_revision() -> None:
-    """Preserve the newer nested result and reject obsolete outer work."""
-    reader = SourceSnapshotReader()
-    nested: list[BoardSnapshot] = []
-
-    def acquire_outer() -> SourceEvidence:
-        nested.append(
-            reader.read(
-                lambda: SourceEvidence(b"new"),
-                lambda: BoardSnapshot(("new",), ()),
-                owner_key=(1,),
-            )
-        )
-        return SourceEvidence(b"old")
-
-    with pytest.raises(SourceSnapshotChanged):
-        reader.read(
-            acquire_outer, lambda: pytest.fail("obsolete build"), owner_key=(1,)
-        )
-    assert (
-        reader.read(
-            lambda: SourceEvidence(b"new"),
-            lambda: pytest.fail("nested state lost"),
-            owner_key=(1,),
-        )
-        is nested[0]
-    )
-
-
-def test_nonprimitive_owner_key_is_uncached_and_not_retained() -> None:
-    """Avoid retaining native wrappers or mutable keys inside the reader."""
-    reader = SourceSnapshotReader()
-    native_owner = object()
-    first = reader.read(
-        lambda: SourceEvidence(b"source"),
-        lambda: BoardSnapshot((), ()),
-        owner_key=native_owner,
-    )
-    second = reader.read(
-        lambda: SourceEvidence(b"source"),
-        lambda: BoardSnapshot((), ()),
-        owner_key=native_owner,
-    )
-    assert first is not second
-    assert reader.statistics.fallbacks == 2
-
-
-@pytest.mark.parametrize("payload", [[], {}, bytearray(b"x"), "x"])
-def test_evidence_requires_exact_immutable_bytes(payload: Any) -> None:
-    """Reject mutable or opaque evidence payloads."""
-    with pytest.raises(TypeError):
-        SourceEvidence(payload)
-
-
-def test_statistics_distinguish_forced_postchecked_failed_and_superseded_reads() -> (
-    None
-):
-    """Report real work and failure modes without counting capability fallback as failure."""
-    reader = SourceSnapshotReader()
-    acquire = lambda: SourceEvidence(b"source")
-    build = lambda: BoardSnapshot((), ())
-    reader.read(acquire, build, owner_key=(1,))
-    reader.read(acquire, build, owner_key=(1,), force=True)
-    assert reader.statistics.forced_reads == 1
-    assert reader.statistics.postchecks == 2
-    assert reader.statistics.failures == 0
-    assert reader.statistics.superseded == 0
-
-    def unsupported() -> SourceEvidence:
-        raise SourceEvidenceUnavailable("unsupported binding")
-
-    reader.read(unsupported, build, owner_key=(1,))
-    assert reader.statistics.fallbacks == 1
-    assert reader.statistics.failures == 0
-
-    def nested() -> SourceEvidence:
-        reader.read(acquire, build, owner_key=(1,))
-        return SourceEvidence(b"obsolete")
-
-    with pytest.raises(SourceSnapshotChanged):
-        reader.read(nested, build, owner_key=(1,))
-    assert reader.statistics.superseded == 1
-    assert reader.statistics.failures == 1
-    assert reader.statistics.postchecks == 3
     reader.close()
     with pytest.raises(SourceSnapshotChanged):
-        reader.read(acquire, build, owner_key=(1,), force=True)
-    assert reader.statistics.forced_reads == 2
-    assert reader.statistics.failures == 2
-    assert reader.statistics.superseded == 1
-    assert reader.statistics.postchecks == 3
+        reader.read(lambda _guard: pytest.fail("a closed owner's board was read"))
+    with pytest.raises(SourceSnapshotChanged):
+        reader.lifetime_guard()
 
 
 @pytest.mark.parametrize("change", ["close", "invalidate", "nested_read"])
-def test_lifetime_guard_rejects_owner_changes_before_additional_native_reads(
+def test_a_superseded_read_stops_at_its_guard_and_publishes_nothing(
     change: str,
 ) -> None:
-    """Guard acquisition closures before post-proof native metadata inspection."""
+    """A close or a newer read while KiCad answers ends the read; a newer one's stays."""
     reader = SourceSnapshotReader()
+    newer = replace(_SOURCE, project_records=("newer rules",))
     calls: list[str] = []
-    nested: list[BoardSnapshot] = []
 
-    def acquire() -> SourceEvidence:
-        guard = reader.lifetime_guard()
-        calls.append("acquire")
-        if change == "close":
-            reader.close()
-        elif change == "invalidate":
-            reader.invalidate()
+    def acquire(guard: Callable[[], None]) -> SnapshotSource:
+        calls.append("board")
+        if change == "nested_read":
+            _read(reader, newer)
         else:
-            nested.append(
-                reader.read(
-                    lambda: SourceEvidence(b"new"),
-                    lambda: BoardSnapshot(("new",), ()),
-                    owner_key=(1,),
-                )
-            )
+            getattr(reader, change)()
         guard()
-        calls.append("native metadata")
-        return SourceEvidence(b"obsolete")
+        calls.append("metadata")
+        return _SOURCE
 
     with pytest.raises(SourceSnapshotChanged):
-        reader.read(acquire, lambda: pytest.fail("obsolete build"), owner_key=(1,))
-    assert calls == ["acquire"]
-    assert reader.statistics.superseded == 1
-    assert reader.statistics.failures == 1
-    if nested:
-        assert (
-            reader.read(
-                lambda: SourceEvidence(b"new"),
-                lambda: pytest.fail("nested slot lost"),
-                owner_key=(1,),
-            )
-            is nested[0]
-        )
+        reader.read(acquire)
+    assert calls == ["board"]
+    expected = build_snapshot(newer) if change == "nested_read" else None
+    assert reader._snapshot == expected
 
 
-def test_lifetime_guard_rejects_an_already_closed_owner() -> None:
-    """Prevent acquisition closures from starting native reads after owner close."""
+def test_a_read_superseded_at_its_end_is_not_published() -> None:
+    """The reader asks once more itself, whether or not ``acquire`` did."""
     reader = SourceSnapshotReader()
-    reader.close()
+
+    def acquire(_guard: Callable[[], None]) -> SnapshotSource:
+        reader.invalidate()
+        return _SOURCE
+
     with pytest.raises(SourceSnapshotChanged):
-        reader.lifetime_guard()
+        reader.read(acquire)
+    assert reader._snapshot is None

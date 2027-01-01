@@ -13,6 +13,9 @@ from zipfile import ZipFile
 
 import pytest
 
+from kicad_backend.swig.context_records import read_context_records
+
+from .impedance_backend_support import serve_snapshots
 from .test_impedance_controls import (
     PNG,
     MemoryDatabase,
@@ -59,27 +62,24 @@ def _variant_controls(
     )
     harness.parent._legacy_board = lambda _guard: live
     factory = module()
-    adapter = importlib.import_module(
-        f"{harness.integration.__package__}.pcbnew_adapter"
-    )
     model_snapshot = _snapshot(harness)
 
-    def snapshot(current: Any, _pcbnew: Any, *, netclass_source: Any = None) -> Any:
-        assert netclass_source is None or netclass_source is live
-        state.sources.append((current, netclass_source))
+    def snapshot(output: Any) -> Any:
+        variant = getattr(output, "variant", None)
+        state.sources.append(variant)
+        current = live if variant is None else output.board
+        records = read_context_records(current, factory, (), frozenset())
         return replace(
             model_snapshot,
-            context_digest=adapter._context_digest(
-                current, factory, (), ("F.Cu", "B.Cu")
-            )
-            + state.version,
+            context_digest=repr((sorted(records), state.version)),
         )
 
-    monkeypatch.setattr(adapter, "snapshot_board", snapshot)
+    serve_snapshots(monkeypatch, harness.integration, snapshot)
 
     class Owner:
         def __init__(self, name: str, _guard: Any = None) -> None:
             self.board = board(name)
+            self.variant = name
             self.closed = False
             self.close_calls = 0
             state.owners.append(self)
@@ -142,7 +142,7 @@ def test_configure_approves_output_a_with_editor_b_and_reopens_current(
     assert state.live.variant == "B"
     assert state.live.drawings[0].__dict__ == before
     assert Path(harness.board_path).read_bytes() == source_bytes
-    assert any(source is state.live for _current, source in state.sources)
+    assert set(state.sources) == {None, "A"}
     assert all(renderer.closed for renderer in harness.renderers)
     harness.modal_result = harness.wx.ID_CANCEL
     harness.modal_action = None
@@ -389,7 +389,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     window.store.generation_counter_transaction = generation_counter
     window.store.get_generation_count.side_effect = lambda: counter[0]
     with closing(harness.backend.board_view("A")) as view:
-        window.fabrication.get_report_board = lambda: view.board
+        window.fabrication.get_report_view = lambda: view
         runtime.JLCPCBTools.generate_fabrication_data(window)
     assert state.live.variant == "B"
     assert Path(harness.board_path).read_bytes() == source_bytes

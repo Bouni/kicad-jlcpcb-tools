@@ -19,13 +19,9 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from impedance import render as renderer_module
+from impedance.board_snapshot import sample_arc
 from impedance.model import BoardSnapshot, Bounds, Section, Trace
-from impedance.pcbnew_adapter import (
-    BoardSnapshotError,
-    copper_layers,
-    sample_arc,
-    snapshot_board,
-)
+from impedance.project_context import ProjectContextError
 from impedance.render import (
     RenderError,
     SectionRenderer,
@@ -40,6 +36,8 @@ from kicad_backend.swig.context_records import (
     _footprint_context_record,
     _without_fill_cache,
 )
+from kicad_backend.swig.copper import copper_layers
+from tests.impedance_snapshot_support import snapshot_board
 from tests.test_impedance_controls import harness as _capture_harness
 from tests.test_impedance_text_context import Footprint, NativeText
 
@@ -528,7 +526,7 @@ class FakeBoard:
 
     def GetEnabledLayers(self) -> Any:
         """Return the layer stack in physical order."""
-        return SimpleNamespace(CuStack=lambda: self.layers)
+        return SimpleNamespace(CuStack=lambda: self.layers, Seq=lambda: self.layers)
 
     def GetFootprints(self) -> tuple[Any, ...]:
         """Return serialized context placeholders."""
@@ -1177,7 +1175,7 @@ def test_missing_context_serializer_fails_with_actionable_error() -> None:
     """Do not silently review an incomplete board fingerprint."""
     module = pcbnew()
     del module.PCB_IO_KICAD_SEXPR
-    with pytest.raises(BoardSnapshotError, match="fingerprint PCB context"):
+    with pytest.raises(BackendError, match="fingerprint PCB context"):
         snapshot_board(FakeBoard(context=(SimpleNamespace(serialized="pad"),)), module)
 
 
@@ -1214,7 +1212,7 @@ def test_invalid_external_project_is_an_actionable_snapshot_error(
     board = FakeBoard()
     board.GetFileName = lambda: str(tmp_path / "board.kicad_pcb")
     (tmp_path / "project.kicad_pro").write_text("{malformed", encoding="utf-8")
-    with pytest.raises(BoardSnapshotError, match="project|Project"):
+    with pytest.raises(ProjectContextError, match="project|Project"):
         snapshot_board(board, pcbnew())
 
 

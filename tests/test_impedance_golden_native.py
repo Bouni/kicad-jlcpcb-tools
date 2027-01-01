@@ -22,12 +22,14 @@ from typing import Any
 
 import pytest
 
+from impedance.board_snapshot import build_snapshot, read_source
 from impedance.matching import analyze
 from impedance.model import BoardSnapshot, Config, LayerSettings, Specification
-from impedance.pcbnew_adapter import snapshot_board
 from impedance.render import SectionRenderer
 from impedance.review_tracking import layer_fingerprint, source_fingerprint
+from kicad_backend.guards import unguarded
 from kicad_backend.swig import SwigBackend
+from tests.impedance_snapshot_support import snapshot_board
 from tests.native_kicad_support import Editor, native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 from tests.rf_impedance_combined import COMBINED_BOARDS
@@ -284,7 +286,10 @@ def test_an_output_variant_review_matches_its_expected_values(
     _track(pcbnew, board, "USB_N", (2, 14.35), (22, 14.35))
     with closing(SwigBackend(Editor(pcbnew, board)).board_view("Lite")) as view:
         copy = view.board
-        snapshot = snapshot_board(copy, pcbnew, netclass_source=board)
+        # An approval binds this digest to the variant's name as well, which
+        # test_impedance_board_snapshot.py pins.
+        source = read_source(view, str(board.GetFileName()), None, unguarded)
+        snapshot = build_snapshot(source)
         check_golden(
             "impedance/variants",
             pcbnew,

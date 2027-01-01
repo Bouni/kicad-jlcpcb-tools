@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from impedance.pcbnew_adapter import snapshot_board
+from tests.impedance_snapshot_support import snapshot_board
 
 
 @pytest.mark.parametrize("getter", ["GetPosition", "GetRadius"])

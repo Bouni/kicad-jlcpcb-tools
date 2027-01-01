@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 import pytest
 
+from .impedance_backend_support import serve_snapshots
 from .test_impedance_controls import PNG, Store, _configuration, _snapshot, harness
 from .test_impedance_report_pipeline import _html_images, _media, _png
 
@@ -26,29 +27,24 @@ def project(
     api.board.context = "prepared"
     api.pixels = PNG
     package = api.integration.__package__
-    adapter = importlib.import_module(f"{package}.pcbnew_adapter")
     renderer = importlib.import_module(f"{package}.render").SectionRenderer
 
-    def snapshot(board: Any, provider: Any, *, netclass_source: Any = None) -> Any:
-        assert provider is api.pcbnew
-        if board is not api.board:
-            assert netclass_source is api.board
+    def snapshot(output: Any) -> Any:
+        board = api.board if output is api.backend else output.board
         return replace(_snapshot(api), context_digest=board.context)
 
     def view(name: str, _guard: Any = None) -> SimpleNamespace:
         copy = SimpleNamespace(
-            GetFileName=api.board.GetFileName,
-            GetCurrentVariant=lambda: name,
-            context=api.board.context,
+            GetFileName=api.board.GetFileName, context=api.board.context
         )
-        return SimpleNamespace(board=copy, close=lambda: None)
+        return SimpleNamespace(board=copy, variant=name, close=lambda: None)
 
     def render(self: Any, _section: Any, destination: Path, **_dimensions: int) -> Path:
         assert not self.closed
         destination.write_bytes(api.pixels)
         return destination
 
-    monkeypatch.setattr(adapter, "snapshot_board", snapshot)
+    serve_snapshots(monkeypatch, api.integration, snapshot)
     monkeypatch.setattr(renderer, "render", render)
     monkeypatch.setattr(api.backend, "board_view", view)
     return api
@@ -105,8 +101,9 @@ def test_relocated_review_generates_both_reports_without_ui_or_writes(
     fabrication = SimpleNamespace()
     plotted = api.board
     if variant is not None:
-        plotted = api.backend.board_view(variant).board
-        fabrication.get_report_board = lambda: plotted
+        view = api.backend.board_view(variant)
+        plotted = view.board
+        fabrication.get_report_view = lambda: view
     with closing(
         api.integration.ImpedanceExport.for_project(api.backend, db, variant)
     ) as export:
@@ -143,7 +140,7 @@ def test_export_rejects_different_output_variant_and_changed_pixels(
         export.preflight(2)
     api.pixels = _png(800, 420, color=b"xyz")
     fabrication = SimpleNamespace(
-        get_report_board=lambda: api.backend.board_view("Lite").board
+        get_report_view=lambda: api.backend.board_view("Lite")
     )
     with closing(open_export(api.backend, api.database_path, "Lite")) as export:
         plan = export.preflight(2)

@@ -40,20 +40,17 @@ _PLAIN_TYPES = {
 # Whatever its name, one annotated with this has a live board.
 _LIVE_TYPE = "BoardView"
 # What gives live objects: pcbnew itself, the window's accessors for code still
-# to move, fabrication's report board, and the backend's board view, whose board is
-# KiCad's until impedance reads and plots through the view itself.
+# to move, and the backend's board view, which fabrication hands to impedance and
+# whose board is KiCad's until impedance plots through the view itself.
 _LIVE_ACCESSORS = (
     "GetBoard",
     "_legacy_board",
     "_legacy_footprints",
-    "get_report_board",
+    "get_report_view",
     "board_view",
 )
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
-    # Impedance slice 2: copper, freshness and context reads.
-    "impedance/pcbnew_adapter.py",
-    "impedance/source_evidence.py",
     # Impedance slice 3: layer plots and the empty-zone preview.
     "copper_zone_dialog.py",
     "copper_zone_preview.py",
@@ -175,7 +172,7 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ("board = window._legacy_board()", ["line 1: _legacy_board"]),
         ('getattr(window, "_legacy_board", None)', ["line 1: _legacy_board"]),
         ("window._legacy_footprints(keys)", ["line 1: _legacy_footprints"]),
-        ("fabrication.get_report_board()", ["line 1: get_report_board"]),
+        ("fabrication.get_report_view()", ["line 1: get_report_view"]),
         ("backend.board_view(name)", ["line 1: board_view"]),
         ("def f(view: BoardView): ...", ["line 1: view"]),
         ('class A:\n    view: Optional["BoardView"]', ["line 2: view"]),

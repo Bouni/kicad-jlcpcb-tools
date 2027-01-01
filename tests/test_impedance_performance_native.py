@@ -42,6 +42,7 @@ from tests.impedance_performance_fixtures import (
     routed_draft,
     routed_workbook,
 )
+from tests.impedance_snapshot_support import snapshot_board
 from tests.native_wx_support import pump, run_native, wait_until
 
 if TYPE_CHECKING:
@@ -148,11 +149,11 @@ def _assert_save_source_freshness(sample: dict[str, Any]) -> None:
     functions = sample["save_functions"]
     counts = {
         name: functions.get(name, {}).get("calls", 0)
-        for name in ("source_currentness", "source_evidence", "snapshot")
+        for name in ("source_currentness", "source_read", "snapshot")
     }
     sample["save_source_freshness"] = counts
     assert counts["source_currentness"] == 1, counts
-    assert counts["source_evidence"] == 1, counts
+    assert counts["source_read"] == 1, counts
     assert counts["snapshot"] == 0, counts
 
 
@@ -549,8 +550,8 @@ def test_native_kicad_configure_and_save_budgets(
                 "integration": "integration",
                 "database": "database",
                 "repository": "repository",
-                "adapter": "pcbnew_adapter",
-                "source": "source_evidence",
+                "snapshots": "board_snapshot",
+                "reader": "source_reader",
                 "render": "render",
                 "copy": "board_copy",
                 "service": "service",
@@ -570,9 +571,9 @@ def test_native_kicad_configure_and_save_budgets(
     _instrument_dialog(package_name, monkeypatch, metrics, current)
 
     for owner, attribute, label in (
-        (api.adapter, "snapshot_board", "snapshot"),
+        (api.reader, "build_snapshot", "snapshot"),
         (api.integration.ImpedanceControls, "_live_snapshot", "source_currentness"),
-        (api.source, "acquire_source_evidence", "source_evidence"),
+        (api.integration, "read_source", "source_read"),
         (api.render.SectionRenderer, "render", "render"),
         (api.render.SectionRenderer, "_plot_layer", "native_plot"),
         (api.render, "copy_for_render", "board_copy"),
@@ -609,7 +610,7 @@ def test_native_kicad_configure_and_save_budgets(
 
             # Establish the prior approved source, not the next opening's result.
             fill_planes()
-            source = api.adapter.snapshot_board(board, provider)
+            source = snapshot_board(board, provider, snapshots=api.snapshots)
             assert len(source.traces) == len(workbook.snapshot.traces)
             assert not source.net_class_error
             assert {spec.net_class for spec in workbook.draft.specifications} <= set(
@@ -829,8 +830,7 @@ def _run_first_use(output: Path) -> None:
                     "repository": "repository",
                     "catalog": "catalog_cache",
                     "matching": "matching",
-                    "adapter": "pcbnew_adapter",
-                    "source": "source_evidence",
+                    "reader": "source_reader",
                     "render": "render",
                     "integration": "integration",
                 }.items()
@@ -892,13 +892,13 @@ def _run_first_use(output: Path) -> None:
                 assert not any(cold_modules.values()), cold_modules
                 for owner, attribute, label in (
                     (api.matching, "analyze", "matching"),
-                    (api.adapter, "snapshot_board", "snapshot"),
+                    (api.reader, "build_snapshot", "snapshot"),
                     (
                         api.integration.ImpedanceControls,
                         "_live_snapshot",
                         "source_currentness",
                     ),
-                    (api.source, "acquire_source_evidence", "source_evidence"),
+                    (api.integration, "read_source", "source_read"),
                     (api.render.SectionRenderer, "render", "render"),
                     (api.integration, "read_theme_context", "appearance"),
                     (api.repository.ImpedanceRepository, "load", "settings_load"),

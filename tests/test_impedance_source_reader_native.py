@@ -1,4 +1,4 @@
-"""Check complete source evidence against the uncached native snapshot oracle."""
+"""Check the reader against snapshots built from separate reads of real boards."""
 
 import os
 from pathlib import Path
@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from impedance.pcbnew_adapter import snapshot_board
-from impedance.source_evidence import SourceSnapshotReader, acquire_source_evidence
+from impedance.source_reader import SourceSnapshotReader
 from kicad_backend.swig.detached import NativeBoardOwner, empty_board
+from tests.impedance_snapshot_support import read_board, snapshot_board
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
 
@@ -92,7 +92,7 @@ def test_native_changed_source_cannot_reuse_the_previous_snapshot(
     change: str,
 ) -> None:
     """Raw setters and adjacent same-mtime contents remain fresh dependencies."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as board:
@@ -106,14 +106,11 @@ def test_native_changed_source_cannot_reuse_the_previous_snapshot(
             encoding="utf-8",
         )
         original = snapshot_board(board, pcbnew)
-        before = acquire_source_evidence(board, pcbnew)
+        before = read_board(board, pcbnew)
         reader = SourceSnapshotReader()
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
-        build = lambda: snapshot_board(board, pcbnew)
-        assert reader.read(acquire, build, owner_key=(1,)) == original
-        assert reader.read(acquire, build, owner_key=(1,)) is reader.read(
-            acquire, build, owner_key=(1,)
-        )
+        acquire = lambda _guard=None: read_board(board, pcbnew)
+        assert reader.read(acquire) == original
+        assert reader.read(acquire) is reader.read(acquire)
         if change == "width":
             track.SetWidth(210_000)
         elif change == "start":
@@ -149,24 +146,22 @@ def test_native_changed_source_cannot_reuse_the_previous_snapshot(
         else:
             board.Remove(track)
         native_before = _record(board, pcbnew)
-        evidence = acquire_source_evidence(board, pcbnew)
-        assert evidence != before
+        assert read_board(board, pcbnew) != before
         assert _record(board, pcbnew) == native_before
         expected = snapshot_board(board, pcbnew)
-        actual = reader.read(acquire, build, owner_key=(1,))
+        actual = reader.read(acquire)
         assert expected != original
         assert actual == expected
-        assert reader.statistics.builds == 2
         assert _record(board, pcbnew) == native_before
         reader.close()
 
 
-def test_native_evidence_acquisition_preserves_live_state(
+def test_reading_a_native_board_preserves_its_state(
     request: pytest.FixtureRequest,
     tmp_path: Path,
 ) -> None:
     """Repeated reads preserve geometry, settings, files and owner associations."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as board:
@@ -178,9 +173,9 @@ def test_native_evidence_acquisition_preserves_live_state(
         thickness = settings.GetBoardThickness()
         project = board.GetProject()
         reference = snapshot_board(board, pcbnew)
-        first = acquire_source_evidence(board, pcbnew)
+        first = read_board(board, pcbnew)
         for _ in range(5):
-            assert acquire_source_evidence(board, pcbnew) == first
+            assert read_board(board, pcbnew) == first
         assert snapshot_board(board, pcbnew) == reference
         assert _record(board, pcbnew) == definitions
         assert board.GetDesignSettings().GetBoardThickness() == thickness
@@ -197,7 +192,7 @@ def test_native_zone_runtime_state_is_freshly_bound_to_its_zone(
     change: str,
 ) -> None:
     """Observe filled polygons and NeedRefill even when definitions stay fixed."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as board:
@@ -222,7 +217,7 @@ def test_native_zone_runtime_state_is_freshly_bound_to_its_zone(
         zone.SetIsFilled(True)
         zone.SetNeedRefill(False)
         parent.Add(zone)
-        before = acquire_source_evidence(board, pcbnew)
+        before = read_board(board, pcbnew)
         original = snapshot_board(board, pcbnew)
         if change == "readiness":
             zone.SetNeedRefill(True)
@@ -237,7 +232,7 @@ def test_native_zone_runtime_state_is_freshly_bound_to_its_zone(
             ):
                 modified.Append(*point)
             zone.SetFilledPolysList(pcbnew.F_Cu, modified)
-        assert acquire_source_evidence(board, pcbnew) != before
+        assert read_board(board, pcbnew) != before
         assert snapshot_board(board, pcbnew) != original
 
 
@@ -258,7 +253,7 @@ def test_native_effective_perimeters_and_exact_angles_match_the_reference(
     change: str,
 ) -> None:
     """Preserve native arc strokes, custom perimeters and binary64 pad angles."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     from math import nextafter
     import struct
@@ -279,10 +274,9 @@ def test_native_effective_perimeters_and_exact_angles_match_the_reference(
         pad.SetOrientationDegrees(0.1234567890123)
         if change == "arc_landing":
             pad.SetPosition(pcbnew.VECTOR2I(20_000_000, 20_000_000))
-        acquire = lambda: acquire_source_evidence(board, pcbnew)
-        build = lambda: snapshot_board(board, pcbnew)
+        acquire = lambda _guard=None: read_board(board, pcbnew)
         reader = SourceSnapshotReader()
-        original = reader.read(acquire, build, owner_key=(1,))
+        original = reader.read(acquire)
         before = acquire()
         if change == "arc_midpoint":
             assert next(
@@ -307,12 +301,11 @@ def test_native_effective_perimeters_and_exact_angles_match_the_reference(
             assert struct.pack(">d", pad.GetOrientationDegrees()) != struct.pack(
                 ">d", previous
             )
-        expected = build()
+        expected = snapshot_board(board, pcbnew)
         assert expected != original
         assert acquire() != before
-        result = reader.read(acquire, build, owner_key=(1,))
+        result = reader.read(acquire)
         assert result == expected
-        assert reader.statistics.builds == 2
         if change in ("arc_width", "arc_landing"):
             assert next(
                 trace for trace in result.traces if trace.is_native_arc
@@ -327,7 +320,7 @@ def test_native_runtime_flash_override_invalidates_fresh_copper_evidence(
     tmp_path: Path,
 ) -> None:
     """Observe fresh connectivity-derived flash decisions and their native geometry."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as board:
@@ -337,13 +330,13 @@ def test_native_runtime_flash_override_invalidates_fresh_copper_evidence(
         pad.SetPosition(pcbnew.VECTOR2I(20_000_000, 20_000_000))
         board.BuildConnectivity()
         assert pad.FlashLayer(pcbnew.F_Cu) is False
-        before = acquire_source_evidence(board, pcbnew)
+        before = read_board(board, pcbnew)
         original = snapshot_board(board, pcbnew)
         pad.SetZoneLayerOverride(pcbnew.F_Cu, pcbnew.ZLO_FORCE_FLASHED)
         assert pad.FlashLayer(pcbnew.F_Cu) is True
         # KiCad 10 also serializes zone_layer_connections. Fresh FlashLayer
         # remains the authoritative effective copper decision in the adapter.
-        assert acquire_source_evidence(board, pcbnew) != before
+        assert read_board(board, pcbnew) != before
         assert snapshot_board(board, pcbnew) != original
 
 
@@ -354,7 +347,7 @@ def test_native_detached_output_uses_fresh_live_netclass_metadata(
     change: str,
 ) -> None:
     """Observe live classes independently from a detached geometry owner's data."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as live, empty_board(pcbnew) as detached:
@@ -367,12 +360,9 @@ def test_native_detached_output_uses_fresh_live_netclass_metadata(
         if change == "definition":
             settings.SetNetclassPatternAssignment("USB_*", "Controlled")
         reader = SourceSnapshotReader()
-        acquire = lambda: acquire_source_evidence(
-            detached, pcbnew, netclass_source=live
-        )
-        build = lambda: snapshot_board(detached, pcbnew, netclass_source=live)
+        acquire = lambda _guard=None: read_board(detached, pcbnew, net_class_board=live)
         before = acquire()
-        first = reader.read(acquire, build, owner_key=(1, 2))
+        first = reader.read(acquire)
         detached_before = snapshot_board(detached, pcbnew)
         assert not first.net_class_error
         if change == "definition":
@@ -380,9 +370,9 @@ def test_native_detached_output_uses_fresh_live_netclass_metadata(
         else:
             settings.SetNetclassPatternAssignment("USB_*", "Controlled")
         assert acquire() != before
-        expected = build()
+        expected = snapshot_board(detached, pcbnew, net_class_board=live)
         assert expected != first
-        assert reader.read(acquire, build, owner_key=(1, 2)) == expected
+        assert reader.read(acquire) == expected
         assert snapshot_board(detached, pcbnew) == detached_before
         reader.close()
 
@@ -392,21 +382,21 @@ def test_native_pairing_changes_are_part_of_fresh_evidence(
     tmp_path: Path,
 ) -> None:
     """Removing an unrouted coupled net invalidates pairing and class metadata."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as board:
         _fixture(pcbnew, board, tmp_path / "pairing.kicad_pcb")
         original = snapshot_board(board, pcbnew)
         assert original.differential_pairs == (("USB_N", "USB_P"),)
-        before = acquire_source_evidence(board, pcbnew)
+        before = read_board(board, pcbnew)
         negative = next(
             net for net in board.GetNetsByName().values() if net.GetNetname() == "USB_N"
         )
         board.Remove(negative)
         expected = snapshot_board(board, pcbnew)
         assert expected.differential_pairs != original.differential_pairs
-        assert acquire_source_evidence(board, pcbnew) != before
+        assert read_board(board, pcbnew) != before
 
 
 @pytest.mark.parametrize("change", ["layers", "thickness"])
@@ -416,20 +406,20 @@ def test_native_enabled_layers_and_board_settings_are_fresh(
     change: str,
 ) -> None:
     """Include stack order and rendering settings in source currentness proof."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     with empty_board(pcbnew) as board:
         _fixture(pcbnew, board, tmp_path / "settings.kicad_pcb")
         original = snapshot_board(board, pcbnew)
-        before = acquire_source_evidence(board, pcbnew)
+        before = read_board(board, pcbnew)
         if change == "layers":
             board.SetCopperLayerCount(4)
         else:
             settings = board.GetDesignSettings()
             settings.SetBoardThickness(settings.GetBoardThickness() + 1_000)
         assert snapshot_board(board, pcbnew) != original
-        assert acquire_source_evidence(board, pcbnew) != before
+        assert read_board(board, pcbnew) != before
 
 
 def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
@@ -437,7 +427,7 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
     tmp_path: Path,
 ) -> None:
     """Release a native allocation and require fresh proof after same-path reload."""
-    if isolated_native(request, "KICAD_SOURCE_EVIDENCE_CHILD", native="kicad"):
+    if isolated_native(request, "KICAD_SOURCE_READER_CHILD", native="kicad"):
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     path = tmp_path / "restore.kicad_pcb"
@@ -446,13 +436,7 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
     reopened = None
     board = owner.board
     track = None
-
-    def owner_key() -> tuple[Any, ...]:
-        """Use actual native allocation, persistent identity and filename values."""
-        return int(board.this), str(board.m_Uuid.AsString()), str(board.GetFileName())
-
-    acquire = lambda: acquire_source_evidence(board, pcbnew)
-    build = lambda: snapshot_board(board, pcbnew)
+    acquire = lambda _guard=None: read_board(board, pcbnew)
     try:
         track = _fixture(pcbnew, board, path)[0]
         # Native save writes used nets only. Route the negative side as well so
@@ -471,15 +455,15 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
         )
         board.Add(negative)
         negative = None
-        original = reader.read(acquire, build, owner_key=owner_key())
+        original = reader.read(acquire)
         track.SetWidth(210_000)
-        changed = reader.read(acquire, build, owner_key=owner_key())
+        changed = reader.read(acquire)
         assert changed != original
         track.SetWidth(200_000)
-        restored = reader.read(acquire, build, owner_key=owner_key())
+        restored = reader.read(acquire)
         assert restored == original and restored is not original
         pcbnew.PCB_IO_KICAD_SEXPR().SaveBoard(str(path), board)
-        persisted = build()
+        persisted = snapshot_board(board, pcbnew)
         reader.close()
         track = board = None
         owner.close()
@@ -489,14 +473,11 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
         board = owner.board
         loaded = None
         reopened = SourceSnapshotReader()
-        reference = build()
-        fresh = reopened.read(acquire, build, owner_key=owner_key())
+        reference = snapshot_board(board, pcbnew)
+        fresh = reopened.read(acquire)
         assert fresh == reference == persisted
         assert fresh is not restored
-        assert reopened.statistics.builds == 1
-        assert reopened.statistics.hits == 0
-        assert reopened.read(acquire, build, owner_key=owner_key()) is fresh
-        assert reopened.statistics.hits == 1
+        assert reopened.read(acquire) is fresh
     finally:
         reader.close()
         if reopened is not None:
