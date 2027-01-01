@@ -874,6 +874,32 @@ def test_a_part_whose_footprint_failed_can_be_fetched_again_at_once(
     assert (session.check.waiting, session.check.anew) == ({}, set())
 
 
+def test_what_could_not_be_fetched_again_is_all_asked_for_by_a_retry(session):
+    """JLC has a new footprint that fails to come, and the same symbol with new pins."""
+    part = sod323("D1", "KA")
+    session.check.refresh([part])
+    session.check.worker.run_pending()
+    record = recorded("C7502694")
+    names = [pin.label for pin in record.symbol_pins]
+    swapped = [
+        replace(pin, label=name) for pin, name in zip(record.symbol_pins, names[::-1])
+    ]
+    session.client.records["C7502694"] = replace(
+        record, puuid="another", symbol_pins=swapped
+    )
+    session.client.failing.add("another")
+    session.check.fetch_again(["C7502694"])
+    session.check.worker.run_pending()
+    assert verdict(session, part).status == FAILED
+
+    session.client.failing.clear()
+    session.check.refresh([part], retry=True)
+    session.check.worker.run_pending()
+    assert session.check.cache.part("C7502694").record.symbol_pins == swapped
+    assert "symbol pin-1 label disagree" in verdict(session, part).notes
+    assert (session.check.waiting, session.check.anew) == ({}, set())
+
+
 def test_a_part_keeps_its_symbol_when_easyeda_names_none_any_more(session, monkeypatch):
     """Without it, nothing may be left to tell its two ends apart by."""
     d1 = led("D1")
