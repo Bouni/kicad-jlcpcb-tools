@@ -132,7 +132,7 @@ from .kicad_backend import (
     BoardSnapshot,
 )
 from .kicad_backend.swig import SwigBackend
-from .kicad_backend.swig.read import board_identity, footprints_by_key
+from .kicad_backend.swig.read import board_identity
 from .kicad_drc import DRCViolationCounter
 from .lcsc import Lcsc, LcscDict, extract_lcsc
 from .lcsc_entry_dialog import LcscEntryDialog
@@ -1112,13 +1112,6 @@ class JLCPCBTools(wx.Frame):
             yield self._read_once
         finally:
             self._read_once = None
-
-    def _legacy_footprints(self, keys: Iterable[str]) -> dict[str, Any]:
-        """Return live SWIG footprints by key, for the editor selection.
-
-        Transitional, until selection goes through the backend.
-        """
-        return footprints_by_key(self._legacy_board(), keys)
 
     def _held_board(self) -> BoardSnapshot:
         """Return the snapshot last read, once the board is checked to be open.
@@ -2733,22 +2726,12 @@ class JLCPCBTools(wx.Frame):
         ):
             self.select_alike_parts()
 
-        # clear the present selections
-        selection = self.pcbnew.GetCurrentSelection()
-        for selected in selection:
-            selected.ClearSelected()
-
-        # select all of the selected items in the footprint_list
-        if self.footprint_list.GetSelectedItemsCount() > 0:
-            references = [
-                self.partlist_data_model.get_reference(item)
-                for item in self.footprint_list.GetSelections()
-            ]
-            selected = find_components(board, references).values()
-            for fp in self._legacy_footprints(fp.key for fp in selected).values():
-                fp.SetSelected()
-            # cause pcbnew to refresh the board with the changes to the selected footprint(s)
-            self.pcbnew.Refresh()
+        references = [
+            self.partlist_data_model.get_reference(item)
+            for item in self.footprint_list.GetSelections()
+        ]
+        selected = find_components(board, references).values()
+        self.session.select([component.key for component in selected])
 
     def enable_part_specific_toolbar_buttons(self, state: bool) -> None:
         """Enable toolbar actions that operate on selected footprints."""

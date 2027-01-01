@@ -9,7 +9,7 @@ it. Other code still works on SWIG objects, among them DRC and the editor's
 selection, until later changes move it behind the interface.
 """
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Optional, Protocol
 
@@ -456,6 +456,14 @@ class BoardBackend(BoardOutput, Protocol):
 
         They are as last filled, in board order. Rule areas are not among
         them. Raise BoardChanged when no board is open.
+        """
+        ...
+
+    def select(self, keys: Collection[str]) -> None:
+        """Select footprints in the PCB editor, in place of what it has selected.
+
+        ``keys`` are those of a snapshot; one no longer on the board is left
+        out. Raise BoardChanged when no board is open.
         """
         ...
 

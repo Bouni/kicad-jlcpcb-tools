@@ -244,15 +244,6 @@ def read_state(footprint: Any, dialect: Dialect) -> ComponentState:
     )
 
 
-def footprints_by_key(board: Any, keys: Iterable[str]) -> dict[str, Any]:
-    """Return the board's footprints with these keys, by key.
-
-    Footprints are keyed as a snapshot keys them (``footprint_keys``), in
-    board order.
-    """
-    return {key: footprint for key, (footprint, _count) in targets(board, keys).items()}
-
-
 def targets(board: Any, keys: Iterable[str]) -> dict[str, tuple[Any, int]]:
     """Return the board's footprints with these keys, by key, as edits find them.
 

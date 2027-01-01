@@ -10,6 +10,7 @@ thread under KiCad.
 """
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import logging
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from ..kicad_backend import (
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
     from ..generation_review import Finding
     from .generation import Generation, ImpedanceReview
     from .variants import VariantCache, VariantSession
+
+logger = logging.getLogger(__name__)
 
 
 def failure_text(error: BaseException, label: str) -> str:
@@ -220,6 +223,18 @@ class PluginSession:
             self.report(error, failure_text(error, label))
             return False
         return True
+
+    def select(self, keys: Collection[str]) -> None:
+        """Select footprints in the PCB editor, in place of what it has selected.
+
+        The board is checked first, as for an edit. A selection that then
+        fails is only logged, since nothing rests on it.
+        """
+        self.check_board()
+        try:
+            self.backend.select(keys)
+        except Exception as error:
+            logger.warning("Could not select PCB footprints: %s", error)
 
     def open_variants(self, cache: "VariantCache") -> "VariantSession":
         """Open a variant matrix session over the project's variant store."""

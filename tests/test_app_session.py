@@ -441,3 +441,39 @@ def test_an_operation_whose_board_read_fails_stops_before_writing(
     ]
     assert session.backend.applied == []
     assert not session.lock.tripped
+
+
+def test_a_view_selects_footprints_on_the_sessions_board(
+    app: SimpleNamespace,
+) -> None:
+    """Another board keeps its selection, and trips the lock as a read does."""
+    session = app.session(app.fake.component("R1"), app.fake.component("R2"))
+    r1, r2 = (component.key for component in session.read_board().components)
+
+    session.select([r2])
+    assert session.backend.selected == (r2,)
+
+    session.backend.board = app.fake.board_info(token="another-board")
+    with pytest.raises(app.api.BoardChanged, match="Reopen JLCPCB Tools"):
+        session.select([r1])
+    assert session.backend.selected == (r2,)
+    assert session.lock.tripped
+
+
+def test_a_selection_that_fails_is_only_logged(
+    app: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing the plugin does rests on what the editor shows as selected."""
+    session = app.session(app.fake.component("R1"))
+
+    def fail(_keys: object) -> None:
+        raise RuntimeError("no footprints")
+
+    monkeypatch.setattr(session.backend, "select", fail)
+
+    session.select([])
+
+    assert "Could not select PCB footprints: no footprints" in caplog.text
+    assert not session.lock.tripped and not session.notices

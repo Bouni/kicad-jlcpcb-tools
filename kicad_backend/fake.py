@@ -6,7 +6,7 @@ board with design variants keeps a ``VariantRecord`` for each footprint a
 variant changes, as KiCad does.
 """
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
@@ -517,6 +517,8 @@ class FakeBackend:
     ``copper`` holds the board's copper, each arc with its outline, and every
     context record. ``context_layers`` names the layers a record's thing lies
     on; one it does not name is never left out.
+
+    ``selected`` holds the keys of the footprints selected in the editor.
     """
 
     def __init__(
@@ -545,6 +547,7 @@ class FakeBackend:
         self.aux_origin_nm = (0, 0)
         self.board_layers = board_layers()
         self.order_number_placeholders = 0
+        self.selected: tuple[str, ...] = ()
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
         self.gerber_jobs: list[GerberJob] = []
@@ -707,6 +710,12 @@ class FakeBackend:
         """Return the number of silkscreen placeholders the test supplied."""
         self.info()
         return self.order_number_placeholders
+
+    def select(self, keys: Collection[str]) -> None:
+        """Select the footprints on the board among these."""
+        self.info()
+        components = keyed_components(self.components)
+        self.selected = tuple(c.key for c in components if c.key in keys)
 
     def _prepare(self, edits: Sequence[ComponentEdit]) -> list[_Planned]:
         """Check a batch against the board, and work out what each edit leads to."""

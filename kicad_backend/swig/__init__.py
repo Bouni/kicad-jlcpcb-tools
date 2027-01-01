@@ -4,7 +4,7 @@ It reaches KiCad through the ``pcbnew`` module its caller passes in, and
 the records it returns hold no SWIG object.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 import logging
 from pathlib import Path
 from typing import Any, Optional
@@ -37,6 +37,7 @@ from .fab import count_placeholders, export_drill, export_gerbers
 from .layer_plots import SwigLayerPlotter
 from .net_classes import read_net_classes
 from .read import board_identity, read_info, read_layers, read_snapshot
+from .selection import select_footprints
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
 from .zones import read_empty_zones, refill_zones, zones_filled
@@ -221,6 +222,10 @@ class SwigBackend:
     def empty_zones(self) -> tuple[EmptyZone, ...]:
         """Find the open board's zones that have a copper layer without copper."""
         return read_empty_zones(self._board(), self._pcbnew)
+
+    def select(self, keys: Collection[str]) -> None:
+        """Select footprints in the PCB editor, in place of what it has selected."""
+        select_footprints(self._board(), self._pcbnew, keys)
 
     def edits_needed(self, edits: Sequence[ComponentEdit]) -> bool:
         """Check a batch against the board without writing anything."""

@@ -39,7 +39,7 @@ _PLAIN_TYPES = {
 }
 # What gives live objects: pcbnew itself, and the window's accessors for code still
 # to move.
-_LIVE_ACCESSORS = ("GetBoard", "_legacy_board", "_legacy_footprints")
+_LIVE_ACCESSORS = ("GetBoard", "_legacy_board")
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
     # PR 5: DRC, saving, selection, schematic and project lookups.
@@ -48,7 +48,6 @@ _HOLDERS = {
     "schematic_safety.py",
     "schematicexport.py",
     "standalone_impl.py",
-    "variant/controller.py",
 }
 
 
@@ -149,7 +148,6 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ('setattr(window, "pcbnew", api)', ["line 1: pcbnew"]),
         ("board = window._legacy_board()", ["line 1: _legacy_board"]),
         ('getattr(window, "_legacy_board", None)', ["line 1: _legacy_board"]),
-        ("window._legacy_footprints(keys)", ["line 1: _legacy_footprints"]),
         ("def f(board): ...", ["line 1: board"]),
         ("def f(board: Any): ...", ["line 1: board"]),
         ("def f(board: object): ...", ["line 1: board"]),

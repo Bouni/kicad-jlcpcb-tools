@@ -385,6 +385,12 @@ def swig_board(
         settings = board.GetDesignSettings().m_NetSettings
         settings.SetNetclass(name, editor.NETCLASS(name))
 
+    def selected() -> list[str]:
+        footprints = list(board.GetFootprints())
+        uuids = (str(fp.m_Uuid.AsString()) for fp in footprints)
+        keys = modules.api.footprint_keys(uuids)
+        return [key for key, fp in zip(keys, footprints) if fp.IsSelected()]
+
     return Board(
         modules.swig.SwigBackend(editor),
         close,
@@ -399,6 +405,7 @@ def swig_board(
         add_via,
         add_text,
         add_net_class,
+        selected,
         holds_variants=dialect.holds_variants,
         builtin_fields=dialect.builtin_fields,
         holds_dnp=dialect.holds_dnp,

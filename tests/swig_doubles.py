@@ -327,6 +327,7 @@ class Footprint:
         self.uuid = uuid or str(uuid5(NAMESPACE_URL, f"swig-double:{reference}"))
         self.path = path
         self.modified = False
+        self.selected = False
         self.descriptions = {"Datasheet": "", "Description": ""}
         self.m_Uuid = SimpleNamespace(AsString=lambda: self.uuid)
 
@@ -421,6 +422,18 @@ class Footprint:
     def GraphicalItems(self) -> Drawings:
         """Return the drawn shapes in a drawings container."""
         return Drawings(self.shapes)
+
+    def IsSelected(self) -> bool:
+        """Return whether the footprint is selected."""
+        return self.selected
+
+    def SetSelected(self) -> None:
+        """Select the footprint."""
+        self.selected = True
+
+    def ClearSelected(self) -> None:
+        """Deselect the footprint."""
+        self.selected = False
 
     def SetModified(self) -> None:
         """Record an edit."""
@@ -554,6 +567,7 @@ def editor(board: Any, version: str = "10.0.4") -> SimpleNamespace:
         GetBoard=lambda: board,
         GetBuildVersion=lambda: version,
         GetMajorMinorVersion=lambda: ".".join(version.split(".")[:2]),
+        GetCurrentSelection=list,
         Refresh=lambda: None,
         FOOTPRINT_VARIANT=lambda name: Variant(name=name),
     )

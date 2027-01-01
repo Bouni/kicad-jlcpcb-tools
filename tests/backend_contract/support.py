@@ -174,7 +174,8 @@ class Board:
     adds a zone that has not been filled, and ``mark_zones()`` marks all of them
     to be filled again, as KiCad does after an edit. ``add_track`` and ``add_via`` add
     copper, a via with a land on each copper layer, ``add_text(text, layer)`` a
-    text, and ``add_net_class(name)`` a net class no net has.
+    text, and ``add_net_class(name)`` a net class no net has. ``selected()``
+    returns the keys of the footprints selected in the editor, in board order.
 
     The rest says what the backend's KiCad holds: the fields every footprint
     has, in order, whether a footprint has a DNP flag, whether it keeps two
@@ -199,6 +200,7 @@ class Board:
     add_via: Callable[[ViaSpec], None]
     add_text: Callable[[str, str], None]
     add_net_class: Callable[[str], None]
+    selected: Callable[[], list[str]]
     holds_variants: bool = True
     builtin_fields: tuple[str, ...] = ("Reference", "Value", "Datasheet", "Description")
     holds_dnp: bool = True
@@ -373,6 +375,10 @@ def fake_board(
         classes = replace(classes, definitions=definitions)
         backend.copper = replace(backend.copper, net_classes=classes)
 
+    def selected() -> list[str]:
+        components = backend.snapshot().components
+        return [c.key for c in components if c.key in backend.selected]
+
     return Board(
         backend,
         close,
@@ -387,4 +393,5 @@ def fake_board(
         add_via,
         add_text,
         add_net_class,
+        selected,
     )
