@@ -168,10 +168,13 @@ class FootprintDetailsDialog(wx.Dialog):
     # What it shows
 
     def refresh(self) -> None:
-        """Show the part as it is now. What the user has typed stays."""
+        """Show the part as it is now. What the user has typed for it stays."""
         detail = self._read()
         if detail is not None:
+            if detail.part.kept_under != self.detail.part.kept_under:
+                self._typed.clear()
             self.detail = self.canvas.detail = detail
+            self.SetTitle(title(detail))
             self._show()
 
     def _show(self) -> None:
@@ -263,7 +266,12 @@ class FootprintDetailsDialog(wx.Dialog):
         return row
 
     def _rotation_box(self) -> Any:
-        """Return the controls that set the user's own rotation."""
+        """Return the controls that set the user's own rotation.
+
+        Each label is made just before its field: Windows' screen readers name a field
+        by the text before it.
+        """
+        angle_label = wx.StaticText(self, label="Set the rotation yourself:")
         self.angle = wx.ComboBox(
             self,
             choices=["0", "90", "180", "270"],
@@ -272,6 +280,8 @@ class FootprintDetailsDialog(wx.Dialog):
         self.angle.SetToolTip(
             "Degrees added to KiCad's angle, counter-clockwise: 0 to 359."
         )
+        degrees = wx.StaticText(self, label="°")
+        note_label = wx.StaticText(self, label="Note:")
         self.note = wx.TextCtrl(self, style=wx.TE_PROCESS_ENTER)
         self.set_button = wx.Button(self, label="Set")
         self.clear_button = wx.Button(self, label="Clear")
@@ -286,10 +296,10 @@ class FootprintDetailsDialog(wx.Dialog):
 
         row = wx.BoxSizer(wx.HORIZONTAL)
         centred = wx.ALIGN_CENTER_VERTICAL | wx.RIGHT
-        row.Add(wx.StaticText(self, label="Set the rotation yourself:"), 0, centred, 5)
+        row.Add(angle_label, 0, centred, 5)
         row.Add(self.angle, 0, centred, 2)
-        row.Add(wx.StaticText(self, label="°"), 0, centred, 2 * BORDER)
-        row.Add(wx.StaticText(self, label="Note:"), 0, centred, 5)
+        row.Add(degrees, 0, centred, 2 * BORDER)
+        row.Add(note_label, 0, centred, 5)
         row.Add(self.note, 1, centred, 2 * BORDER)
         row.Add(self.set_button, 0, centred, 5)
         row.Add(self.clear_button, 0, wx.ALIGN_CENTER_VERTICAL)

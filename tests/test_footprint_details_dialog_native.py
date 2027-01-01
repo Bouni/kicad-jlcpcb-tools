@@ -280,6 +280,42 @@ def test_enter_sets_the_rotation_that_was_entered(
     opened(check)
 
 
+def test_what_was_typed_is_not_meant_for_another_part(
+    opened: Callable[..., None], tmp_path: Path
+) -> None:
+    """A fetch reads the board, where the footprint can have another number by now."""
+
+    def check(ui: SimpleNamespace) -> None:
+        dialog = ui.dialog
+        dialog.angle.SetValue("90")
+        dialog.note.SetValue("by the datasheet")
+        changed = look_closer(
+            tmp_path,
+            replace(sot23("Q1", lcsc="C2286"), key="key of Q1"),
+            recorded("C2286"),
+        )
+        dialog._read = lambda: changed
+        dialog.refresh()
+        assert dialog.GetTitle() == "Q1 · C2286"
+        assert dialog.angle.GetValue() == str(changed.turn) != "90"
+        assert dialog.note.GetValue() == ""
+
+    opened(check)
+
+
+def test_each_field_follows_its_label(opened: Callable[..., None]) -> None:
+    """Windows' screen readers name a field by the text that was made just before it."""
+
+    def check(ui: SimpleNamespace) -> None:
+        before = [
+            field.GetPrevSibling().GetLabel()
+            for field in (ui.dialog.angle, ui.dialog.note)
+        ]
+        assert before == ["Set the rotation yourself:", "Note:"]
+
+    opened(check)
+
+
 def test_a_part_that_can_no_longer_be_read_stays_as_it_was(
     opened: Callable[..., None],
 ) -> None:
