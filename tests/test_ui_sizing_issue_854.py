@@ -14,6 +14,7 @@ Verifies:
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import MagicMock
@@ -409,13 +410,10 @@ def _create_mainwindow_test_env(
     monkeypatch.setattr(mw_module.JLCPCBTools, "init_logger", lambda self: None)
     monkeypatch.setattr(mw_module.JLCPCBTools, "init_data", lambda self: None)
 
-    provider = MagicMock()
-    assert _board_path is not None
-    provider.get_pcbnew().GetBoard().GetFileName.return_value = _board_path
-    provider.get_pcbnew().GetMajorMinorVersion.return_value = "10.0"
-
+    fake = import_module(f"{mw_module.__package__}.kicad_backend.fake")
+    backend = fake.FakeBackend(info=fake.board_info(str(_board_path)))
     window = attach_session(object.__new__(mw_module.JLCPCBTools))
-    mw_module.JLCPCBTools.__init__(window, None, provider)
+    mw_module.JLCPCBTools.__init__(window, None, backend)
     window.library = SimpleNamespace(categories=[])
 
     return window, window.right_toolbar

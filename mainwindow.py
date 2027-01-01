@@ -19,7 +19,6 @@ import sqlite3
 import sys
 import time
 
-import pcbnew as kicad_pcbnew
 import wx  # pylint: disable=import-error
 import wx.dataview as dv  # pylint: disable=import-error
 from wx import adv  # pylint: disable=import-error
@@ -123,13 +122,11 @@ from .impedance.integration import (
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .inclusion_checkboxes import InclusionCheckboxes
 from .kicad_backend import (
+    BoardBackend,
     BoardChanged,
     BoardInfo,
-    BoardLock,
     BoardSnapshot,
 )
-from .kicad_backend.swig import SwigBackend
-from .kicad_backend.swig.read import board_identity
 from .lcsc import Lcsc, LcscDict, extract_lcsc
 from .lcsc_entry_dialog import LcscEntryDialog
 from .library import CorrectionState, Library, LibraryState
@@ -216,14 +213,6 @@ class _LegacyMigrationNoticeError(OSError):
     """Completed recovery could not be reflected in the migration notices."""
 
 
-class KicadProvider:
-    """KiCad implementation of the provider, see standalone_impl.py for the stub version."""
-
-    def get_pcbnew(self):
-        """Get the pcbnew instance."""
-        return kicad_pcbnew
-
-
 class _WindowCatalog:
     """The parts library as the session reads it, through the window's detail cache.
 
@@ -271,17 +260,8 @@ class JLCPCBTools(wx.Frame):
     # Keeps other windows from moving the databases while this one uses them.
     _held_databases: Optional[IO[bytes]] = None
 
-    def __init__(
-        self,
-        parent: Optional[wx.Window],
-        kicad_provider: KicadProvider = KicadProvider(),
-        commit: Optional[Callable[[Callable[[], None]], None]] = None,
-    ) -> None:
-        """Open the window for the board the provider's PCB editor has open.
-
-        ``commit`` runs a board write inside KiCad's action wrapper, for one
-        undo step; the action plugin supplies it.
-        """
+    def __init__(self, parent: Optional[wx.Window], backend: BoardBackend) -> None:
+        """Open the window for the board ``backend`` has open, and for no other."""
         self.library: Optional[Library] = None
         self._catalog_details: LcscDict[dict[str, Any]] = LcscDict()
         self._catalog_ready = False
@@ -290,25 +270,14 @@ class JLCPCBTools(wx.Frame):
         self._closing = False
         self._saving_on_close = False
         self._generating = False
-        self.pcbnew = kicad_provider.get_pcbnew()
-        board = self.pcbnew.GetBoard()
-        self._schematic_board_identity = board_identity(board)
-        # One lock for the board: the backend's, which the session uses and
-        # hands to the variant matrix, so all three refuse it for the same
-        # reason.
         self.session = PluginSession(
-            SwigBackend(
-                self.pcbnew,
-                commit=commit,
-                lock=BoardLock(self._schematic_board_identity),
-            ),
-            self,
-            _WindowCatalog(self),
-            check=self._check_variants,
+            backend, self, _WindowCatalog(self), check=self._check_variants
         )
         self.store: Optional[Store] = None
         self._refreshing_board = False
-        board_filename = str(board.GetFileName())
+        board = backend.info()
+        backend.lock.admit(board.board_token)
+        board_filename = board.file_name
         if not board_filename.strip():
             raise ValueError("Save the PCB before opening the JLCPCB plugin.")
         board_suffix = os.path.splitext(board_filename)[1].lower()
@@ -318,7 +287,7 @@ class JLCPCBTools(wx.Frame):
                 "the JLCPCB plugin."
             )
         # Catalog recovery must retain the table mode chosen at startup.
-        self._variant_mode = self.session.backend.info().has_variants
+        self._variant_mode = board.has_variants
         while not wx.GetApp():
             time.sleep(1)
         wx.Frame.__init__(
@@ -335,8 +304,7 @@ class JLCPCBTools(wx.Frame):
         self.window = wx.GetTopLevelParent(self)
         self.SetSize(HighResWxSize(self.window, wx.Size(1300, 800)))
         self.scale_factor = GetScaleFactor(self.window)
-        self.project_path = os.path.split(self.pcbnew.GetBoard().GetFileName())[0]
-        self.board_name = os.path.split(self.pcbnew.GetBoard().GetFileName())[1]
+        self.project_path, self.board_name = os.path.split(board_filename)
         self.schematic_name = f"{self.board_name.split('.')[0]}.kicad_sch"
         self.hide_bom_parts = False
         self.hide_pos_parts = False
@@ -959,7 +927,7 @@ class JLCPCBTools(wx.Frame):
         self.Bind(wx.EVT_ACTIVATE, self.on_window_activated)
 
     @property
-    def backend(self) -> SwigBackend:
+    def backend(self) -> BoardBackend:
         """The board backend, held by the session."""
         return self.session.backend
 
@@ -1050,16 +1018,6 @@ class JLCPCBTools(wx.Frame):
 
         self.logger.debug("kicad version: %s", self.backend.build_version())
 
-    def _legacy_board(self) -> Any:
-        """Return the live SWIG board, after the session checks it is still the one opened.
-
-        Transitional: for code that still plots, saves, runs DRC, reads
-        drawings and variants, or checks the board through SWIG. Reads of
-        footprints go through ``_read_board`` instead.
-        """
-        self.session.check_board()
-        return self.pcbnew.GetBoard()
-
     def _check_variants(self, info: BoardInfo) -> None:
         """Refuse a board that gained design variants since the window opened without them.
 
@@ -1137,7 +1095,7 @@ class JLCPCBTools(wx.Frame):
         self._refreshing_board = True
         try:
             with self._reading_once() as read:
-                self._legacy_board()
+                self.session.check_board()
                 self._refresh_footprints_preserving_selection()
                 self.start_assembly_enrichment()
                 self.recompute_stock_concerns()
@@ -2379,7 +2337,7 @@ class JLCPCBTools(wx.Frame):
         if getattr(self, "_closing", False) or self.store is None:
             return
         try:
-            self._legacy_board()
+            self.session.check_board()
         except BoardChanged as error:
             self._set_project_storage_error(error)
             return
@@ -3531,7 +3489,7 @@ class JLCPCBTools(wx.Frame):
                     f"Legacy assignment retained for {row.reference} "
                     f"[{', '.join(row.component_ids)}]: {row.reason}"
                 )
-        board = self._legacy_board()
+        self.session.check_board()
         # The schematic may have been replaced after the exporter returned. Only
         # still-present, unambiguous values can substitute for a saved PCB.
         saved_ids = frozenset(outcome.saved) if outcome is not None else frozenset()
@@ -3550,7 +3508,7 @@ class JLCPCBTools(wx.Frame):
             )
         )
         coverage = collect_saved_board_coverage(
-            board.GetFileName(),
+            self.backend.info().file_name,
             state[0],
             plan.rows,
             load_board=read_saved_pcb_assignments,
@@ -3572,7 +3530,7 @@ class JLCPCBTools(wx.Frame):
         if eligible:
 
             def sources_unchanged() -> bool:
-                self._legacy_board()
+                self.session.check_board()
                 current_plan, current_state, _current_board = (
                     self._legacy_migration_state()
                 )

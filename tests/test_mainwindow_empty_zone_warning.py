@@ -18,7 +18,7 @@ from .generation_window_support import (
 )
 from .modal_test_support import ModalDialog, review_pane
 from .test_fabrication_zone_fills import _make_fabrication, _make_zone, zone_harness
-from .wx_harness import load_siblings, mainwindow_stubs, wx_stubs
+from .wx_harness import board_lock, load_siblings, mainwindow_stubs, wx_stubs
 
 __all__ = ["zone_harness"]
 
@@ -104,7 +104,6 @@ def _make_window(
         _project_storage_unavailable=False,
         _catalog_get_part_details=MagicMock(return_value={}),
         is_catalog_available=lambda: True,
-        _legacy_board=MagicMock(return_value=SimpleNamespace()),
         session=stand_in_session(mainwindow, store=MagicMock(), settings=settings),
         generate_button=MagicMock(),
         reset_gauge=MagicMock(),
@@ -269,7 +268,7 @@ def test_review_fills_no_zones_on_a_board_the_plugin_refuses(
     """
     mainwindow, _wx = mainwindow_module
     window, steps = _review_window(mainwindow, [])
-    lock = mainwindow.BoardLock()
+    lock = board_lock(mainwindow.PluginSession)
     lock.trip("The PCB was saved under another name.")
     window.session = SimpleNamespace(
         check_board=lambda _guard=None: lock.check(), generating=False

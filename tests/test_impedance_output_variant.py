@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import pytest
 
 from kicad_backend.swig.context_records import read_context_records
+from kicad_backend.swig.read import board_identity
 
 from .impedance_backend_support import open_controls, render_with, serve_snapshots
 from .test_impedance_controls import (
@@ -27,6 +28,7 @@ from .test_impedance_controls import (
 )
 from .test_impedance_text_context import Board, NativeText, module
 from .test_mainwindow_impedance_flow import _window, runtime
+from .wx_harness import board_lock
 
 __all__ = ["harness", "runtime"]
 
@@ -166,11 +168,11 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     controls, state = _variant_controls(harness, monkeypatch)
     parent = harness.parent
     parent._variant_mode = True
-    lock = runtime.BoardLock(runtime.board_identity(state.live))
+    lock = board_lock(runtime.PluginSession, board_identity(state.live))
     parent.session = runtime.PluginSession(
         SimpleNamespace(
             info=lambda _guard: SimpleNamespace(
-                board_token=runtime.board_identity(parent.pcbnew.GetBoard())
+                board_token=board_identity(parent.pcbnew.GetBoard())
             ),
             lock=lock,
         ),
@@ -179,7 +181,7 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     )
     if failure == "replaced":
         prior_board = SimpleNamespace(GetFileName=state.live.GetFileName)
-        lock.board_token = runtime.board_identity(prior_board)
+        lock.board_token = board_identity(prior_board)
     else:
         lock.trip("The session refuses this board.")
 

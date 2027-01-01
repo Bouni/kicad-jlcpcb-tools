@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kicad_backend.swig.read import board_identity
 from tests import swig_doubles
 from tests.correction_test_support import seed_raw
 from tests.part_preferences_test_support import Board, Footprint
@@ -14,6 +15,7 @@ from tests.test_mainwindow_correction_recovery import (
     _population_window,
     runtime as correction_runtime,
 )
+from tests.wx_harness import swig_backend
 
 runtime = correction_runtime
 
@@ -81,10 +83,10 @@ def _window_with_part(runtime: SimpleNamespace, lcsc: str) -> tuple[Any, Footpri
     board = Board([footprint])
     board.filename = window.pcbnew.GetBoard().GetFileName()
     window.pcbnew = swig_doubles.editor(board)
-    window.session.backend = runtime.mainwindow.SwigBackend(
-        window.pcbnew, lock=window.session.lock
+    window.session.backend = swig_backend(
+        runtime.mainwindow, window.pcbnew, lock=window.session.lock
     )
-    window.session.lock.board_token = runtime.mainwindow.board_identity(board)
+    window.session.lock.board_token = board_identity(board)
     # The refreshed cell, not the remembered preference, is what is under test.
     window.settings = {"part_preferences": {"remember_lcsc_assignments": False}}
 

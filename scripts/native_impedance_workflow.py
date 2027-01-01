@@ -1050,6 +1050,7 @@ def plugin_modules(root: Path) -> SimpleNamespace:
                 "service": "impedance.service",
                 "library": "library",
                 "store": "store",
+                "swig": "kicad_backend.swig",
             }.items()
         }
     )
@@ -1611,10 +1612,6 @@ class FixtureBoardProvider:
     def __init__(self, pcbnew: Any, board: Any) -> None:
         self.pcbnew, self.board = pcbnew, board
 
-    def get_pcbnew(self) -> "FixtureBoardProvider":
-        """Return the real API with only board lookup scoped to our fixture."""
-        return self
-
     def GetBoard(self) -> Any:
         """Return the disposable worker-owned board."""
         return self.board
@@ -1788,7 +1785,7 @@ def _generate_workflow(
         return wx.OK
 
     def new_frame() -> Any:
-        frame = modules.main.JLCPCBTools(None, provider)
+        frame = modules.main.JLCPCBTools(None, modules.swig.SwigBackend(provider))
         frames.append(frame)
         frame.Show()
         app.Yield()

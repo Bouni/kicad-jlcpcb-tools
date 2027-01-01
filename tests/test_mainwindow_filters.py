@@ -123,7 +123,6 @@ def open_window(
             [fake.component(part["reference"]) for part in parts],
             info=fake.board_info(token=window.session.lock.board_token),
         )
-        window.pcbnew.GetCurrentSelection.return_value = []
         selections: list[str] = []
         rows: dict[str, list[Any]] = {}
         table = window.footprint_list

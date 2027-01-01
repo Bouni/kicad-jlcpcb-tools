@@ -6,32 +6,27 @@ from functools import partial
 import os
 from pathlib import Path
 import sys
-from typing import TYPE_CHECKING
 
 import pcbnew  # pylint: disable=import-error
 import wx
 
 from .core.plugin_version import plugin_version
 from .kicad_backend import Unsupported
+from .kicad_backend.swig import SavedBoard, SwigBackend
 from .kicad_backend.swig.commit import ActionDispatcher
 from .kicad_backend.swig.dialects import select
-
-if TYPE_CHECKING:
-    from .kicad_backend.swig import SwigBackend
 
 # Read when KiCad loads the plugin, which it does again after a PCM update.
 VERSION = plugin_version()
 
 
 @contextmanager
-def open_board(path: Path) -> Iterator["SwigBackend"]:
+def open_board(path: Path) -> Iterator[SwigBackend]:
     """Load a saved board with the wx runtime KiCad's plotters need.
 
     A standalone process has no window to receive log messages. Send them
     to stderr so an error cannot open a modal dialog during generation.
     """
-    from .kicad_backend.swig import SavedBoard, SwigBackend
-
     select(pcbnew)
     application = wx.App(False) if wx.GetApp() is None else None
     try:
@@ -129,9 +124,8 @@ class JLCPCBPlugin(pcbnew.ActionPlugin):
                 return
 
             with self._actions.opening():
-                dialog = JLCPCBTools(
-                    None, commit=partial(self._actions.run, context=context)
-                )
+                commit = partial(self._actions.run, context=context)
+                dialog = JLCPCBTools(None, SwigBackend(pcbnew, commit=commit))
                 dialog.Center()
                 dialog.Show()
                 dialog._jlcpcb_context = context

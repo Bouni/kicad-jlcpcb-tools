@@ -43,7 +43,7 @@ def test_details_reports_changed_board_without_opening_dialog(
                 ui.board, "GetFileName", lambda: str(ui.path / "renamed.kicad_pcb")
             )
         else:
-            ui.dialog.pcbnew.board = Board()
+            ui.editor.board = Board()
         ui.dialog.show_assembly_mode_details()
         assert ui.dialog._why_standard_dialog is None
         assert len(ui.messages) == 1

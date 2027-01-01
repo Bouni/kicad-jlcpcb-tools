@@ -70,7 +70,7 @@ def test_native_selection_event_preserves_replacement_board_selection(
         selected = _SelectableFootprint(replacement, "replacement-component", "R1")
         selected.SetSelected()
         replacement.parts = [selected]
-        frame.pcbnew.board = replacement
+        ui.editor.board = replacement
 
         frame.footprint_list.GetEventHandler().ProcessEvent(event)
         pump(ui.wx)

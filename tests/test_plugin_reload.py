@@ -43,7 +43,7 @@ OPENED = []
 
 
 class JLCPCBTools:
-    def __init__(self, parent, **kwargs):
+    def __init__(self, parent, backend):
         OPENED.append(parent)
 
     def Center(self):

@@ -111,7 +111,7 @@ def test_catalog_retry_does_not_restore_a_replaced_board(
 
     def check(ui: Any) -> None:
         _fail_catalog(ui, failure)
-        ui.dialog.pcbnew.board = Board()
+        ui.editor.board = Board()
         _recover_catalog(ui)
         assert ui.dialog.store is None
         assert ui.dialog._project_storage_unavailable

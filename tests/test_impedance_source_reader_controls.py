@@ -18,6 +18,7 @@ from .impedance_backend_support import open_controls, serve_snapshots
 from .test_impedance_controls import _configuration, _snapshot, harness
 from .test_mainwindow_impedance_flow import runtime
 from .test_schematic_autosave_close import CloseEvent, window
+from .wx_harness import swig_backend
 
 __all__ = ["harness", "runtime", "window"]
 
@@ -565,7 +566,7 @@ def _through_the_window(api: SimpleNamespace, runtime: Any) -> Any:
     parent = api.native.parent
     api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
     parent.session = runtime.PluginSession(
-        runtime.SwigBackend(api.native.pcbnew),
+        swig_backend(runtime, api.native.pcbnew),
         parent,
         None,
         check=MethodType(runtime.JLCPCBTools._check_variants, parent),

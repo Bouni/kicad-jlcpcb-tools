@@ -38,7 +38,7 @@ def _seed_preferences(ui: Any, persisted: bool) -> None:
 @contextmanager
 def _second_window(ui: Any) -> Iterator[Any]:
     """Construct a separately loaded settings snapshot for the same live PCB."""
-    frame = ui.mainwindow.JLCPCBTools(ui.dialog.GetParent(), ui.provider)
+    frame = ui.mainwindow.JLCPCBTools(ui.dialog.GetParent(), ui.open_backend())
     try:
         frame.Show()
         pump(ui.wx)

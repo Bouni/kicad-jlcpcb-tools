@@ -17,7 +17,7 @@ from impedance.service import ExportArtifacts
 from .impedance_backend_support import WindowBackend, open_controls
 from .modal_test_support import review_pane
 from .test_mainwindow_empty_zone_warning import _make_window
-from .wx_harness import load_mainwindow, module, wx_stubs
+from .wx_harness import board_lock, load_mainwindow, module, wx_stubs
 
 
 @pytest.fixture
@@ -545,13 +545,14 @@ def test_parts_store_initialization_preserves_assignment_migration(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=board_lock(runtime.PluginSession),
+            check_board=MagicMock(),
+            backend=object(),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
         pcbnew=SimpleNamespace(GetBoard=lambda: board),
-        _legacy_board=lambda: board,
         _impedance=SimpleNamespace(attach_store=MagicMock()),
         library=SimpleNamespace(state=object()),
     )
@@ -606,7 +607,7 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(),
+            lock=board_lock(runtime.PluginSession),
             check_board=MagicMock(),
             backend=WindowBackend(provider),
         ),
@@ -614,7 +615,6 @@ def test_feature_database_failure_keeps_parts_initialization_available(
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
         pcbnew=provider,
-        _legacy_board=lambda: board,
     )
     window._impedance = open_controls(
         runtime, window, MagicMock(), window.session.backend
@@ -648,13 +648,14 @@ def test_variant_store_attaches_impedance_before_controller_startup(
         fabrication=object(),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=board_lock(runtime.PluginSession),
+            check_board=MagicMock(),
+            backend=object(),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
         _initialize_catalog_parts=MagicMock(),
         pcbnew=SimpleNamespace(GetBoard=lambda: board),
-        _legacy_board=lambda: board,
         _impedance=SimpleNamespace(attach_store=MagicMock()),
     )
 
@@ -703,7 +704,9 @@ def test_variant_store_recovery_reattaches_disabled_impedance_controls(
         project_path=str(tmp_path),
         _set_project_storage_error=MagicMock(),
         session=SimpleNamespace(
-            lock=runtime.BoardLock(), check_board=MagicMock(), backend=object()
+            lock=board_lock(runtime.PluginSession),
+            check_board=MagicMock(),
+            backend=object(),
         ),
         _migrate_legacy_assignments=MagicMock(),
         _maybe_show_schematic_storage_notice=MagicMock(),
@@ -735,7 +738,7 @@ def _storage_window(runtime: Any, tmp_path: Path) -> SimpleNamespace:
     window = SimpleNamespace(
         _variant_mode=False,
         session=SimpleNamespace(
-            lock=runtime.BoardLock(),
+            lock=board_lock(runtime.PluginSession),
             check_board=MagicMock(),
             backend=object(),
             footprints=MagicMock(),
@@ -743,7 +746,6 @@ def _storage_window(runtime: Any, tmp_path: Path) -> SimpleNamespace:
         project_path=str(tmp_path),
         fabrication=object(),
         pcbnew=SimpleNamespace(GetBoard=lambda: board),
-        _legacy_board=lambda: board,
         assembly_lookup=SimpleNamespace(invalidate=MagicMock()),
         _assembly_metadata_cache=MagicMock(return_value=object()),
         _migrate_legacy_assignments=MagicMock(),

@@ -10,6 +10,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kicad_backend.swig.read import board_identity
+
 from . import (
     part_preferences_test_support as database_support,
     swig_doubles,
@@ -17,6 +19,7 @@ from . import (
 )
 from .part_preferences_test_support import Board, Footprint
 from .stock_test_support import stock_modules
+from .wx_harness import swig_backend
 
 database_mainwindow = database_support.mainwindow
 _clear_callbacks = layout._clear_callbacks
@@ -80,10 +83,10 @@ def workflow(
         board = Board([Footprint("R1", lcsc="C100"), Footprint("R2", lcsc="C200")])
         board.filename = str(tmp_path / "board.kicad_pcb")
         window.pcbnew = swig_doubles.editor(board)
-        window.session.backend = main.SwigBackend(
-            window.pcbnew, lock=window.session.lock
+        window.session.backend = swig_backend(
+            main, window.pcbnew, lock=window.session.lock
         )
-        window.session.lock.board_token = main.board_identity(board)
+        window.session.lock.board_token = board_identity(board)
         window.store = database_mainwindow.Store(window, str(tmp_path))
         window.library = MagicMock()
         window.library.get_part_details.return_value = {"type": "Basic", "stock": 100}

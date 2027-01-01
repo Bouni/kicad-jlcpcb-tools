@@ -90,10 +90,10 @@ def _ready_toolbar_host(frame: Any, wx: Any) -> dict[str, object]:
 
 
 def _ready_plugin_host(
-    main: Any, provider: Any, wx: Any, cleanup: ExitStack
+    main: Any, backend: Any, wx: Any, cleanup: ExitStack
 ) -> tuple[Any, dict[str, Any]]:
     """Share the real visible host setup without constructing impedance controls twice."""
-    frame = main.JLCPCBTools(None, provider)
+    frame = main.JLCPCBTools(None, backend)
 
     def close_host() -> None:
         if frame:
@@ -665,7 +665,9 @@ def test_native_kicad_configure_and_save_budgets(
             monkeypatch.setattr(
                 shared_preview.WorkbookPreview, "__init__", count_preview
             )
-            frame, host_ready = _ready_plugin_host(plugin.main, provider, wx, cleanup)
+            frame, host_ready = _ready_plugin_host(
+                plugin.main, swig.SwigBackend(provider), wx, cleanup
+            )
             controls = frame._impedance
             controls._prepare_copper_zones = metrics.timed(
                 "copper_preparation", controls._prepare_copper_zones
@@ -822,6 +824,8 @@ def _run_first_use(output: Path) -> None:
         )
         patch.setitem(sys.modules, prefix, package)
         patch.syspath_prepend(str(root / "lib"))
+        # plugin.py imports the backend first, then the window.
+        importlib.import_module(f"{prefix}.kicad_backend.swig")
         main = importlib.import_module(f"{prefix}.mainwindow")
         package_name = f"{prefix}.impedance"
         # These modules are dependencies of ordinary plugin startup. Looking them
@@ -849,6 +853,7 @@ def _run_first_use(output: Path) -> None:
                     "columns": "partselector_columns",
                     "library": "library",
                     "store": "store",
+                    "swig": "kicad_backend.swig",
                 }.items()
             },
         )
@@ -878,9 +883,11 @@ def _run_first_use(output: Path) -> None:
                         (config.stackup,), api.catalog.catalog_checked_at()
                     ),
                 )
-                frame, ready = _ready_plugin_host(main, provider, wx, cleanup)
+                frame, ready = _ready_plugin_host(
+                    main, plugin.swig.SwigBackend(provider), wx, cleanup
+                )
                 controls = frame._impedance
-                assert frame.pcbnew is provider and provider.GetBoard() is board
+                assert provider.GetBoard() is board
                 assert controls.repository.load() == (config, revision)
                 cold_modules = {
                     **{name: name in sys.modules for name in ("wx.grid", "wx.svg")},

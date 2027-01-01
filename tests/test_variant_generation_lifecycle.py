@@ -128,7 +128,6 @@ def generation(mainwindow_module: Any, modules: Any, tmp_path: Path) -> Generati
     window.project_path = str(tmp_path)
     window.pcbnew = SimpleNamespace(GetBoard=lambda: board)
     window._variant_mode = True
-    window._legacy_board = window_module.JLCPCBTools._legacy_board.__get__(window)
     exporter.fill_zone_regions = lambda: []
 
     def plot(*_args: Any) -> None:

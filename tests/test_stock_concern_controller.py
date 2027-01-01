@@ -17,7 +17,14 @@ from .stock_test_support import stock_modules
 from .test_settings_defaults import plugin_dir, shipped_defaults
 from .test_settings_dialog import _dialog, _fire, _settings, _wx
 from .test_stock_concern import CellAttr, part
-from .wx_harness import attach_session, load_mainwindow, load_siblings, module, wx_stubs
+from .wx_harness import (
+    attach_session,
+    load_mainwindow,
+    load_siblings,
+    module,
+    swig_backend,
+    wx_stubs,
+)
 
 
 class Footprint(swig_doubles.Footprint):
@@ -186,8 +193,8 @@ def workflow() -> Iterator[types.SimpleNamespace]:
             board = Board(window.footprints)
             window.store = Store(records, board)
             window.pcbnew = swig_doubles.editor(board)
-            window.session.backend = mainwindow.SwigBackend(
-                window.pcbnew, lock=window.session.lock
+            window.session.backend = swig_backend(
+                mainwindow, window.pcbnew, lock=window.session.lock
             )
             window.partlist_data_model = models.datamodel.PartListDataModel(1.0)
             window.library = MagicMock()

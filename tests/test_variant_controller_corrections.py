@@ -272,7 +272,7 @@ def test_invalid_correction_target_does_not_open_editor(
         elif invalid == "generating":
             ui.controller.session.generating = True
         elif invalid == "replaced":
-            ui.dialog.pcbnew.board = Board()
+            ui.editor.board = Board()
         with modal_handler(ui, manager_type, lambda manager: None) as managers:
             ui.controller.dispatch_action("correction", target)
         assert not created and not managers

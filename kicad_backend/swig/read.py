@@ -2,8 +2,7 @@
 
 The snapshot's reads of the board and its footprints are made here, and
 nothing returned holds a SWIG object. What differs between KiCad majors is
-read through the caller's dialect, and design variants through ``variants``. Code outside the backend still makes its
-own SWIG reads for what the records do not hold yet.
+read through the caller's dialect, and design variants through ``variants``.
 """
 
 from collections import Counter

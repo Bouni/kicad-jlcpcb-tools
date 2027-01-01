@@ -307,7 +307,6 @@ def test_the_plugin_loads_on_this_kicad(
     ) as modules:
         major = str(pcbnew.GetBuildVersion()).split(".", 1)[0]
         assert modules["kicad_backend.swig.dialects"].select(pcbnew).major == int(major)
-        assert modules["mainwindow"].kicad_pcbnew is pcbnew
         assert issubclass(modules["mainwindow"].JLCPCBTools, wx.Frame)
         assert issubclass(modules["partselector"].PartSelectorDialog, wx.Dialog)
         assert callable(modules["schematicexport"].SchematicExport)

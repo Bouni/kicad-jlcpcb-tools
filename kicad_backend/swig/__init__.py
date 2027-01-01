@@ -77,7 +77,7 @@ class SwigBackend:
 
     ``commit`` runs a write inside KiCad's action wrapper, which gives it
     one undo step and marks the board modified; the action plugin supplies
-    it. Without one, writes run directly, as in standalone mode.
+    it. Without one, writes run directly.
 
     ``lock`` is the board's lock, shared with the rest of the plugin; the
     backend checks it before every edit and trips it when a write can no

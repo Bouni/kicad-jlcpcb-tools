@@ -108,7 +108,7 @@ def test_choosing_a_row_shows_its_detail_and_cancel_writes_nothing(
 
     def check(ui: Any) -> None:
         exporter = _prepare(ui)
-        pcbnew = ui.dialog.pcbnew
+        pcbnew = ui.editor
         track = _SelectedItem()
         track.SetSelected()
         pcbnew.other_items.append(track)

@@ -5,8 +5,7 @@ immutable records in ``records``; ``fake`` holds a board in memory for
 tests. The ``swig`` package implements the interface over KiCad's SWIG
 bindings, and writes edits inside KiCad's undo step. ``BoardLock`` says
 whether the board may still be trusted, for every reader and editor of
-it. Other code still works on SWIG objects, among them DRC and the editor's
-selection, until later changes move it behind the interface.
+it.
 """
 
 from collections.abc import Callable, Collection, Iterator, Sequence

@@ -9,7 +9,7 @@ import pytest
 
 from . import part_preferences_test_support as support, swig_doubles
 from .part_preferences_test_support import Footprint, act
-from .wx_harness import load_siblings, module
+from .wx_harness import load_siblings, module, swig_backend
 
 mainwindow = support.mainwindow
 make_window = support.make_window
@@ -647,8 +647,8 @@ def test_a_read_back_that_finds_another_board_stops_further_edits(
         apply()
         window.pcbnew.GetBoard = lambda: replacement
 
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=run_then_replace, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=run_then_replace, lock=window.session.lock
     )
 
     act("picker", window, mainwindow, monkeypatch, "C200")
@@ -675,8 +675,8 @@ def test_a_read_back_that_fails_after_the_edit_is_kept_stops_further_edits(
         apply()
         monkeypatch.setattr(board, "GetFootprints", unreadable)
 
-    window.session.backend = mainwindow.SwigBackend(
-        window.pcbnew, commit=run_then_fail_reads, lock=window.session.lock
+    window.session.backend = swig_backend(
+        mainwindow, window.pcbnew, commit=run_then_fail_reads, lock=window.session.lock
     )
 
     window._toggle_exclusions(bom=True, pos=False)
@@ -689,7 +689,6 @@ def test_a_read_back_that_fails_after_the_edit_is_kept_stops_further_edits(
         "A board edit was applied to the open PCB, but the PCB could not be read "
         "again. Inspect the PCB and reopen JLCPCB Tools. (footprint list unavailable)"
     )
-    # Every later check of the board gives the same reason.
-    for check in (window.session.check_board, window._legacy_board):
-        with pytest.raises(mainwindow.BoardChanged, match="applied to the open PCB"):
-            check()
+    # A later check of the board gives the same reason.
+    with pytest.raises(mainwindow.BoardChanged, match="applied to the open PCB"):
+        window.session.check_board()
