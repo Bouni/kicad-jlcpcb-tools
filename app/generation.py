@@ -5,7 +5,8 @@ view calls its steps in order, from ``begin`` to ``run_post_hook``, and
 ``end`` however the run went. Two things are the user's to decide: what the
 checks found, and what to do when the pre-generate hook fails. The step that
 finds one returns it, and the step after it takes the user's choice as an
-argument, and refuses to go on without it.
+argument, and refuses to go on without it. No file is made until ``resume``,
+the step after the hook, has succeeded.
 
 While JLC's footprints place the parts (``uses_footprints``), a third comes
 before these: ``gather_footprints`` asks for those not at hand, and the user
@@ -187,7 +188,7 @@ class Generation:
         self._variants = variants
         self._impedance = impedance
         self._run_drc = run_drc
-        self._begun = False
+        self._begun = self._resumed = False
         self._skip_footprints = False
         self._output: OutputAssemblySnapshot
         self._pre_hook: HookRunResult
@@ -448,10 +449,19 @@ class Generation:
         ``ignore_failed_hook`` is the user's choice about a hook that failed;
         without it the failure stops the run here.
         """
+        self._resumed = False
         if not self._pre_hook.succeeded and not ignore_failed_hook:
             raise RuntimeError("The pre-generate hook failed")
         self._fabrication.validate_generation()
         self._verify_impedance("after board preparation")
+        self._resumed = True
+
+    def _require_resumed(self) -> None:
+        """Stop a caller that passed over ``resume``, or went on after it failed."""
+        if not self._resumed:
+            raise RuntimeError(
+                "Generate has not been resumed after its pre-generate hook"
+            )
 
     def plot(self, layer_count: Optional[int]) -> None:
         """Plot the Gerber files, write the drill files, and render the reports.
@@ -459,6 +469,7 @@ class Generation:
         ``layer_count`` is the number of copper layers to order, None for
         the board's own.
         """
+        self._require_resumed()
         self.steps.run(
             "Plotting Gerbers", self._fabrication.generate_geber, layer_count
         )
@@ -469,6 +480,7 @@ class Generation:
 
     def archive(self) -> None:
         """Zip the plotted files, with impedance's reports, for upload."""
+        self._require_resumed()
         self._verify_impedance(
             "before Gerber archive"
             if self._reports is None
@@ -490,6 +502,7 @@ class Generation:
 
     def write_parts(self) -> None:
         """Write the CPL and the BOM from what ``begin`` captured."""
+        self._require_resumed()
         self.steps.run(
             "Generating placement file (CPL)",
             self._fabrication.write_cpl,
@@ -499,6 +512,7 @@ class Generation:
 
     def publish(self) -> None:
         """Count the generation, and put a variant's files in their final place."""
+        self._require_resumed()
         if self._variants is None:
             self.steps.run("Updating the generation count", self._count_generation)
         else:
@@ -529,11 +543,13 @@ class Generation:
 
     def validate_publication(self) -> None:
         """Check a staged bundle as ``publish_staged`` does, for a dry run."""
+        self._require_resumed()
         self._check_publication()
         self._fabrication.validate_publication()
 
     def publish_staged(self, *, record_generation: bool = True) -> None:
         """Publish a staged bundle and optionally commit the counter with it."""
+        self._require_resumed()
         self._check_publication()
         self._publish_files(record_generation)
 
@@ -555,6 +571,7 @@ class Generation:
 
     def run_post_hook(self) -> HookRunResult:
         """Run the user's post-generate hook, if there is one."""
+        self._require_resumed()
         return self._run_hook("post")
 
     def _run_hook(self, stage: str) -> HookRunResult:
