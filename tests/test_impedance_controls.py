@@ -326,10 +326,15 @@ def harness(
         """Write a scratch artifact or fail after opening its destination."""
 
         def __init__(
-            self, board: Any, pcbnew: Any, *, appearance: object = None
+            self,
+            output: Any,
+            _settings_dir: str,
+            *,
+            appearance: object = None,
+            guard: Any = None,
         ) -> None:
-            self.board = board
-            self.pcbnew = pcbnew
+            self.output = output
+            self.open_board = state.board
             self.appearance = appearance
             self.closed = False
             self.close_calls = 0
@@ -401,7 +406,14 @@ def harness(
     monkeypatch.setitem(sys.modules, "wx.dataview", dataview)
     for module_name, symbols in (
         ("dialog", {"ImpedanceDialog": ConfigurationDialog}),
-        ("render", {"SectionRenderer": Renderer, "section_viewport": section_viewport}),
+        (
+            "render",
+            {
+                "SectionRenderer": Renderer,
+                "open_renderer": Renderer,
+                "section_viewport": section_viewport,
+            },
+        ),
     ):
         module = ModuleType(f"{package_name}.{module_name}")
         module.__dict__.update(symbols)
@@ -434,7 +446,9 @@ def harness(
         return state.preparation_result
 
     state.parent = SimpleNamespace(
-        pcbnew=state.pcbnew, prepare_copper_zones=prepare_copper_zones
+        pcbnew=state.pcbnew,
+        prepare_copper_zones=prepare_copper_zones,
+        session=SimpleNamespace(check_board=lambda _guard=None: None),
     )
     state.toolbar_controls = []
     state.toolbar = SimpleNamespace(AddControl=state.toolbar_controls.append)

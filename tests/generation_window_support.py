@@ -12,7 +12,12 @@ from unittest.mock import MagicMock
 
 
 class GenerationWindow(SimpleNamespace):
-    """A stand-in whose store and settings are its session's, as the window's are."""
+    """A stand-in with its session's backend, store and settings, like the window."""
+
+    @property
+    def backend(self) -> Any:
+        """Return the session's board backend."""
+        return self.session.backend
 
     @property
     def store(self) -> Any:
@@ -40,7 +45,8 @@ def stand_in_session(mainwindow: ModuleType, **parts: Any) -> SimpleNamespace:
         generating=False,
         footprints=SimpleNamespace(wanted=False),
         backend=SimpleNamespace(
-            info=lambda _guard=None: SimpleNamespace(file_name="board.kicad_pcb")
+            info=lambda _guard=None: SimpleNamespace(file_name="board.kicad_pcb"),
+            settings_dir=lambda: "settings",
         ),
         **parts,
     )

@@ -19,6 +19,21 @@ def refill_zones(board: Any, pcbnew: Any) -> None:
         pcbnew.Refresh()
 
 
+def zones_filled(board: Any) -> bool:
+    """Return whether every copper zone is filled, and none marked to be again."""
+
+    def filled(zone: Any) -> bool:
+        """Pass over rule areas and zones on technical layers, which hold no copper."""
+        holds_copper = zone.IsOnCopperLayer() and not zone.GetIsRuleArea()
+        return not holds_copper or (zone.IsFilled() and not zone.NeedRefill())
+
+    return all(filled(zone) for zone in board.Zones()) and all(
+        filled(zone)
+        for footprint in board.GetFootprints()
+        for zone in footprint.Zones()
+    )
+
+
 def _copy_point(point: Any) -> _Point:
     """Reject unavailable coordinates instead of fabricating a fallback origin."""
     x, y = point.x, point.y

@@ -3,7 +3,6 @@
 from copy import deepcopy
 from dataclasses import replace
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,6 +42,17 @@ class ContextBoard:
         self.destroyed = False
         self.zones: tuple[Any, ...] = ()
         self.footprints: tuple[Any, ...] = ()
+
+    @staticmethod
+    def __swig_destroy__(board: "ContextBoard") -> None:
+        """Release a board KiCad read, once."""
+        assert not board.destroyed
+        board.destroyed = True
+
+    @property
+    def this(self) -> "ContextBoard":
+        """Stand for KiCad's own pointer to the board."""
+        return self
 
     @property
     def thisown(self) -> bool:
@@ -186,11 +196,6 @@ def native_module(source: ContextBoard) -> Any:
     """Serialize observed copied settings, never record-only setter calls."""
     allocations = []
 
-    def destroy(board: ContextBoard) -> None:
-        """Delete only a newly allocated shadow, once, never the editor's board."""
-        assert board is not source and board in allocations and not board.destroyed
-        board.destroyed = True
-
     class Output:
         """Represent the string formatter's owned output buffer."""
 
@@ -205,10 +210,10 @@ def native_module(source: ContextBoard) -> Any:
 
         text = ""
 
-        def LoadBoard(self, filename: str, append: Any) -> ContextBoard:
+        def DoLoad(self, content: str, *nothing: Any) -> ContextBoard:
             """Allocate a different settings board through the raw loader contract."""
-            assert append is None
-            assert Path(filename).read_text(encoding="utf-8").startswith("(kicad_pcb")
+            assert nothing == (None, None, None, 0)
+            assert content.startswith("(kicad_pcb")
             board = ContextBoard()
             allocations.append(board)
             return board
@@ -254,10 +259,10 @@ def native_module(source: ContextBoard) -> Any:
     return SimpleNamespace(
         PCB_IO_KICAD_SEXPR=IO,
         STRING_FORMATTER=Output,
+        STRING_LINE_READER=lambda content, _name: content,
         F_Cu=0,
         In1_Cu=4,
         B_Cu=2,
-        BOARD=SimpleNamespace(__swig_destroy__=destroy),
         allocations=allocations,
     )
 
@@ -309,7 +314,7 @@ def test_snapshot_releases_settings_shadow_on_success_and_failure(
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
-        ("empty-load", "KiCad returned an empty board snapshot."),
+        ("empty-load", "KiCad could not read back the copy of the board"),
         ("truncated", "KiCad returned an incomplete board settings record."),
     ],
 )
@@ -325,7 +330,7 @@ def test_unusable_board_settings_are_named_once(
         output.text = '(kicad_pcb (general (thickness 1.6)) (paper "A4"'
 
     name, stub = {
-        "empty-load": ("LoadBoard", lambda *_args: None),
+        "empty-load": ("DoLoad", lambda *_args: None),
         "truncated": ("FormatBoardToFormatter", truncated),
     }[failure]
     monkeypatch.setattr(module.PCB_IO_KICAD_SEXPR, name, stub)

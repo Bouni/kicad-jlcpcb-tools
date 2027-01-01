@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from kicad_backend.swig.detached import empty_board
 from tests.impedance_backend_support import WindowBackend
 from tests.impedance_native_metrics import (
     NativeMetrics,
@@ -553,10 +554,12 @@ def test_native_kicad_configure_and_save_budgets(
                 "snapshots": "board_snapshot",
                 "reader": "source_reader",
                 "render": "render",
-                "copy": "board_copy",
                 "service": "service",
             }.items()
         }
+    )
+    swig = importlib.import_module(
+        package_name.rpartition("impedance")[0] + "kicad_backend.swig"
     )
     monkeypatch.setattr(
         api.dialog.ImpedanceDialog, "_sync_catalog_count", lambda *_: None
@@ -575,8 +578,8 @@ def test_native_kicad_configure_and_save_budgets(
         (api.integration.ImpedanceControls, "_live_snapshot", "source_currentness"),
         (api.integration, "read_source", "source_read"),
         (api.render.SectionRenderer, "render", "render"),
-        (api.render.SectionRenderer, "_plot_layer", "native_plot"),
-        (api.render, "copy_for_render", "board_copy"),
+        (swig.SwigLayerPlotter, "plot", "native_plot"),
+        (swig.SwigBackend, "layer_plotter", "board_copy"),
         (api.render, "compose_layer_svgs", "svg_composition"),
         (api.render, "annotated_svg", "svg_annotation"),
         (api.render, "_wx_rasterize", "rasterization"),
@@ -599,7 +602,7 @@ def test_native_kicad_configure_and_save_budgets(
         """Close all captures and controls before releasing the disposable board."""
         workbook = routed_workbook(api, hashlib.sha256(_PNG).hexdigest())
         path = tmp_path / "native-representative.kicad_pcb"
-        with api.copy.empty_board(pcbnew) as board, ExitStack() as cleanup:
+        with empty_board(pcbnew) as board, ExitStack() as cleanup:
             populate_native_board(board, pcbnew, workbook, path)
             provider = FixtureBoardProvider(pcbnew, board)
 
@@ -620,7 +623,10 @@ def test_native_kicad_configure_and_save_budgets(
             if approved:
                 history_dir = tmp_path / "prior-review"
                 history_dir.mkdir()
-                with api.render.SectionRenderer(board, provider) as renderer:
+                backend = swig.SwigBackend(provider)
+                with api.render.open_renderer(
+                    backend, backend.settings_dir()
+                ) as renderer:
 
                     def previous_pixels(section: Section) -> str:
                         image = renderer.render(
@@ -825,7 +831,6 @@ def _run_first_use(output: Path) -> None:
                 name: sys.modules[f"{package_name}.{module}"]
                 for name, module in {
                     "model": "model",
-                    "copy": "board_copy",
                     "database": "database",
                     "repository": "repository",
                     "catalog": "catalog_cache",
@@ -850,7 +855,7 @@ def _run_first_use(output: Path) -> None:
 
         def exercise(_host: Any, wx: Any) -> None:
             snapshot, config = routed_draft(SimpleNamespace(model=api.model))
-            with api.copy.empty_board(pcbnew) as board, ExitStack() as cleanup:
+            with empty_board(pcbnew) as board, ExitStack() as cleanup:
                 path = output / "representative.kicad_pcb"
                 populate_native_board(
                     board,

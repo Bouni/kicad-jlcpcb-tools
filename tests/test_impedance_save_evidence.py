@@ -95,7 +95,12 @@ def save_api(
         """Retain lifetime and write valid immutable PNG bytes for real loading."""
 
         def __init__(
-            self, _board: object, _pcbnew: object, *, appearance: object = None
+            self,
+            _output: object,
+            _settings_dir: str,
+            *,
+            appearance: object = None,
+            guard: object = None,
         ) -> None:
             self.closed = False
 
@@ -139,7 +144,7 @@ def save_api(
             )
 
     monkeypatch.setattr(integration, "read_theme_context", appearance)
-    monkeypatch.setattr(render, "SectionRenderer", Renderer)
+    monkeypatch.setattr(render, "open_renderer", Renderer)
     monkeypatch.setattr(api.dialog, "analyze", analyze)
     monkeypatch.setattr(api.wx, "MessageBox", notice)
     monkeypatch.setattr(

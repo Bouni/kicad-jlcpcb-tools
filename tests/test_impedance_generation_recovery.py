@@ -29,7 +29,6 @@ def _compose(
     controls = _controls(state, monkeypatch, _record(_configuration(state, True)))
     window, _steps = _window(runtime)
     window.pcbnew = state.pcbnew
-    window._legacy_board = lambda _guard=None: state.board
     controls.parent = window
     window._impedance = controls
     monkeypatch.setattr(
@@ -444,7 +443,7 @@ def test_generate_configure_reuses_prepared_copper_and_one_empty_zone_decision(
     monkeypatch.setattr(runtime, "EmptyCopperZonesDialog", empty_dialog)
 
     def report_stub(
-        plan: Any, _board: Any, _pcbnew: Any, scratch: Path, **options: Any
+        plan: Any, _output: Any, _settings_dir: str, scratch: Path, **options: Any
     ) -> Any:
         """Keep report writing isolated while checking the real reuse provenance seam."""
         assert options["capture_identity"] == (
@@ -621,7 +620,7 @@ def test_enabled_verification_storage_failure_cannot_silently_drop_reports(
         return True
 
     def export(
-        _plan: Any, _board: Any, _pcbnew: Any, scratch: Path, **options: Any
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path, **options: Any
     ) -> Any:
         assert options["capture_identity"] == (
             str(Path(harness.board_path).resolve()),
@@ -739,7 +738,6 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     controls, state = _variant_controls(harness, monkeypatch)
     window, _steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window._variant_controller = harness.parent._variant_controller
     controls.parent = window
@@ -764,7 +762,7 @@ def test_generate_configure_reuses_prepared_source_for_selected_output_variant(
     assert "prepared-source" in controls._live_snapshot().context_digest
     assert harness.dialogs[0].snapshot == controls._snapshot()
     assert state.live.variant == "B"
-    assert all(renderer.board.variant == "A" for renderer in harness.renderers)
+    assert all(renderer.output.variant == "A" for renderer in harness.renderers)
     assert all(owner.closed for owner in state.owners)
     window.fabrication.fill_zone_regions.assert_called_once_with()
     assert len(pane.instances) == 1

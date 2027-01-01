@@ -12,8 +12,8 @@ import pytest
 
 from impedance.matching import analyze
 from impedance.model import Config, LayerSettings, Section, Specification
-from impedance.render import SectionRenderer
 from kicad_backend.swig.detached import empty_board
+from tests.impedance_render_support import native_renderer
 from tests.impedance_snapshot_support import snapshot_board
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
@@ -84,7 +84,7 @@ def _record(pcbnew: Any, footprint: Any) -> str:
 
 def _capture(pcbnew: Any, board: Any, row: Section, path: Path) -> bytes:
     """Use a fresh native renderer so a cache cannot conceal changed pixels."""
-    with SectionRenderer(board, pcbnew) as renderer:
+    with native_renderer(board, pcbnew) as renderer:
         return renderer.render(row, path).read_bytes()
 
 

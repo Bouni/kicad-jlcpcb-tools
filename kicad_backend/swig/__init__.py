@@ -30,15 +30,16 @@ from ..records import (
     EmptyZone,
     GerberJob,
 )
-from .board_view import SwigBoardView
+from .board_view import SwigBoardView, open_board_plotter
 from .copper import read_copper_facts
 from .dialects import select
 from .fab import count_placeholders, export_drill, export_gerbers
+from .layer_plots import SwigLayerPlotter
 from .net_classes import read_net_classes
 from .read import board_identity, read_info, read_layers, read_snapshot
 from .settings import settings_dir
 from .write import apply_edits, edits_needed
-from .zones import read_empty_zones, refill_zones
+from .zones import read_empty_zones, refill_zones, zones_filled
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ class SwigBackend:
 
     @property
     def pcbnew(self) -> Any:
-        """Supply impedance rendering with the same native board as fabrication."""
+        """Supply an impedance export with the KiCad module this backend uses."""
         return self._pcbnew
 
     def _board(self) -> Any:
@@ -168,6 +169,27 @@ class SwigBackend:
                 wants_outline,
                 check,
             )
+
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Read whether the open board's zones are filled, without copying it."""
+        with guarded(guard):
+            return zones_filled(self._board())
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> SwigLayerPlotter:
+        """Plot a copy of the open board for images, as the editor shows it."""
+        if not self._dialect.layer_plots:
+            raise Unsupported(
+                "Images of the board need KiCad 10 or newer. "
+                f"This is KiCad {self.capabilities.kicad_version}."
+            )
+        return open_board_plotter(self._board, self._pcbnew, theme, guard or unguarded)
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot layers of the open board as it is, without a copy of it."""

@@ -118,10 +118,10 @@ def snapshot_targets(snapshots: Any) -> tuple[tuple[Any, str, str], ...]:
     """
     package = snapshots.__package__
     reader = importlib.import_module(package + ".source_reader")
-    bridge = importlib.import_module(package + ".board_items")
-    copper = sys.modules[bridge.copper_layers.__module__]
-    backend = sys.modules[copper.__package__]
-    board_view = importlib.import_module(copper.__package__ + ".board_view")
+    plugin = package.rpartition("impedance")[0]
+    backend = importlib.import_module(plugin + "kicad_backend.swig")
+    copper = importlib.import_module(backend.__name__ + ".copper")
+    board_view = importlib.import_module(backend.__name__ + ".board_view")
     return (
         (reader.SourceSnapshotReader, "read", "source_snapshot.read"),
         (copper, "read_lands", "source_snapshot.lands"),

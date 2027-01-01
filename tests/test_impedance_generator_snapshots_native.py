@@ -4,6 +4,8 @@ Adapted from chmorgan's tests in #932 to this fixture: a tuning pattern over two
 tracks, an empty pattern that KiCad 10 drops on load, and a plain group.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 import re
 from typing import Any, Optional
@@ -11,9 +13,12 @@ from typing import Any, Optional
 import pytest
 
 from impedance.source_reader import SourceSnapshotReader
-from kicad_backend.swig.detached import NativeBoardOwner
 from tests.impedance_snapshot_support import read_board, snapshot_board
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from tests.native_kicad_support import (
+    loaded_board,
+    native_bindings,
+    requires_native_plotting,
+)
 from tests.native_wx_support import isolated_native
 
 pytestmark = [
@@ -30,18 +35,18 @@ _GENERATOR_UUID = "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a31"
 _SECOND_GENERATOR_UUID = "6a1f0b8e-3c55-4d2a-9b61-0f2e7c4d8a33"
 
 
+@contextmanager
 def _load_fixture(
     pcbnew: Any, path: Path, document: Optional[str] = None
-) -> NativeBoardOwner:
+) -> Iterator[Any]:
     """Load the older native board format without global project ownership."""
     if document is None:
         path.write_bytes(_FIXTURE.read_bytes())
     else:
         path.write_text(document, encoding="utf-8")
-    board = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-    assert board is not None
-    board.SetFileName(str(path))
-    return NativeBoardOwner(board, pcbnew.BOARD.__swig_destroy__)
+    with loaded_board(pcbnew, path) as board:
+        board.SetFileName(str(path))
+        yield board
 
 
 def test_native_tuning_generator_can_be_read_for_impedance(
@@ -367,10 +372,7 @@ def test_native_older_tuning_pattern_reopen_matches_native_persisted_state(
         assert path.read_bytes() == saved_bytes
         generator = group = member = None
     assert saved_bytes != _FIXTURE.read_bytes()
-    loaded = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-    assert loaded is not None
-    with NativeBoardOwner(loaded, pcbnew.BOARD.__swig_destroy__) as board:
-        loaded = None
+    with loaded_board(pcbnew, path) as board:
         generator = _generator(pcbnew, board)
         group = pcbnew.Cast_to_PCB_GROUP(generator)
         assert group.GetName() == native_name

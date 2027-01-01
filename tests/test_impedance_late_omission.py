@@ -58,7 +58,6 @@ def _generation(
     original_config = deepcopy(harness.database.record)
     window, steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     controls.parent = window
     exporter = modules.fabrication.Fabrication(window, harness.backend)
@@ -147,7 +146,7 @@ def _generation(
     monkeypatch.setattr(exporter, "zip_gerber_excellon", archive)
 
     def export(
-        _plan: Any, _board: Any, _pcbnew: Any, scratch: Path, **_options: Any
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path, **_options: Any
     ) -> Any:
         result.report_scratch.append(scratch)
         reports = _reports(scratch)

@@ -1,9 +1,7 @@
-"""Read a board's item collections as live SWIG items, for code outside the backend.
+"""Read a board's item collections as live SWIG items.
 
-Impedance review and the main window still work on live items, which the
-backend's records do not hold yet. This module is the one place that knows
-how KiCad's bindings hand those collections out, so the IPC backend replaces
-these readers in one place.
+This module is the one place that knows how KiCad's bindings hand those
+collections out.
 """
 
 from dataclasses import dataclass

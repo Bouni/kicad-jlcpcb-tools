@@ -251,9 +251,14 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
         """Retain real PNG bytes while counting native rasterization boundaries."""
 
         def __init__(
-            self, source: Any, _native: Any, *, appearance: Any = None
+            self,
+            output: Any,
+            _settings_dir: str,
+            *,
+            appearance: Any = None,
+            guard: Any = None,
         ) -> None:
-            assert source is board
+            assert output is controls[0].backend
             self.closed = False
             self.close_calls = 0
             state.renderers.append(self)
@@ -360,11 +365,11 @@ def test_dialog_harness_reuses_production_captures_and_checks_live_revision(
     monkeypatch.setattr(harness.integration, "ImpedanceControls", make_controls)
     monkeypatch.setattr(palette, "read_theme_context", read_palette)
     monkeypatch.setattr(harness.integration, "read_theme_context", read_palette)
-    monkeypatch.setattr(render, "SectionRenderer", Renderer)
+    monkeypatch.setattr(render, "open_renderer", Renderer)
     private_render = importlib.import_module(
         harness.integration.__package__ + ".render"
     )
-    monkeypatch.setattr(private_render, "SectionRenderer", Renderer)
+    monkeypatch.setattr(private_render, "open_renderer", Renderer)
 
     def check_pixels(path: Path, *_args: Any) -> dict[str, Any]:
         """Native lanes retain pixel checks; here inspect their exact input bytes."""
@@ -876,7 +881,6 @@ def test_native_capture_check_requires_requested_sixteen_pixel_padding(
         net_names=("RF",),
         width_nm=180000,
     )
-    monkeypatch.setattr(render, "board_outline_bounds", lambda _board: (0, 0, 800, 420))
     monkeypatch.setattr(
         render,
         "section_viewport",
@@ -1638,6 +1642,10 @@ def test_native_failure_cleanup_releases_dependents_and_preserves_primary_error(
 
     class Board:
         thisown = False
+        this = 1
+
+        def __swig_destroy__(self) -> None:
+            events.append("destroy")
 
         def GetProject(self) -> Any:
             return project
@@ -1671,7 +1679,6 @@ def test_native_failure_cleanup_releases_dependents_and_preserves_primary_error(
 
     native = SimpleNamespace(
         LoadBoard=lambda path: None if failure == "null_board" else Board(),
-        BOARD=SimpleNamespace(__swig_destroy__=lambda board: events.append("destroy")),
         ZONE_FILLER=Filler,
         SaveBoard=lambda path, board: True,
         GetSettingsManager=lambda: SimpleNamespace(
@@ -1797,7 +1804,7 @@ def storage_workflow_baseline(tmp_path_factory: pytest.TempPathFactory) -> Any:
     class FixtureRenderer:
         """Only the native PNG rendering boundary is substituted in this unit test."""
 
-        def __init__(self, _board: Any, _module: Any) -> None:
+        def __init__(self, _output: Any, _settings_dir: str) -> None:
             self.index = 0
 
         def render(
@@ -1834,17 +1841,23 @@ def storage_workflow_baseline(tmp_path_factory: pytest.TempPathFactory) -> Any:
     exported: list[Any] = []
 
     def nonnative_export(
-        plan: Any, board: Any, module: Any, scratch: Path
+        plan: Any, output: Any, settings_dir: str, scratch: Path, board_name: str
     ) -> service.ExportArtifacts:
         """Keep the production exporter, PNG media and HTML/XLSX construction real."""
         artifacts = original_export(
-            plan, board, module, scratch, renderer_factory=FixtureRenderer
+            plan,
+            output,
+            settings_dir,
+            scratch,
+            renderer_factory=FixtureRenderer,
+            board_name=board_name,
         )
         exported.append((plan, artifacts))
         return artifacts
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(render, "SectionRenderer", FixtureRenderer)
+        patch.setattr(render, "open_renderer", FixtureRenderer)
+        patch.setattr(api, "plotted_board", lambda board, _pcbnew: (board, "settings"))
         patch.setattr(service, "export_reports", nonnative_export)
         result = api.workflow(
             plan, SimpleNamespace(GetFileName=lambda: str(source)), object(), output
@@ -1959,7 +1972,8 @@ def test_noninteractive_spacing_fixture_requires_fresh_exact_png_evidence(
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(render, "SectionRenderer", Renderer)
+    monkeypatch.setattr(render, "open_renderer", Renderer)
+    monkeypatch.setattr(runner(), "plotted_board", lambda *_args: (object(), ""))
     if failure == "uncaptured":
         with pytest.raises(ValidationError, match="Cannot read"):
             runner().fixture_spacing_review(plan, object(), object(), tmp_path)
@@ -1976,12 +1990,12 @@ def test_noninteractive_spacing_fixture_requires_fresh_exact_png_evidence(
     if pixels_changed:
         with pytest.raises(ValidationError, match="spacing.*changed|Spacing.*changed"):
             service.export_reports(
-                reviewed, object(), object(), scratch, renderer_factory=Renderer
+                reviewed, object(), "", scratch, renderer_factory=Renderer
             )
         assert not tuple(scratch.glob("*.xlsx"))
     else:
         artifacts = service.export_reports(
-            reviewed, object(), object(), scratch, renderer_factory=Renderer
+            reviewed, object(), "", scratch, renderer_factory=Renderer
         )
         assert artifacts.workbook.is_file()
         assert 'class="spacing-review"' in artifacts.html_report.read_text(
@@ -2054,7 +2068,6 @@ def test_custom_palette_checks_the_canvas_under_translucent_copper(
         net_names=("RF",),
         width_nm=180000,
     )
-    monkeypatch.setattr(render, "board_outline_bounds", lambda _board: (0, 0, 800, 420))
     monkeypatch.setattr(
         render,
         "section_viewport",
@@ -2084,9 +2097,10 @@ def test_custom_palette_checks_the_canvas_under_translucent_copper(
         monkeypatch.setattr(
             impedance_snapshot_support, "snapshot_board", lambda *_args: snapshot
         )
+        monkeypatch.setattr(runner(), "plotted_board", lambda *_args: (object(), ""))
         monkeypatch.setattr(
             render,
-            "SectionRenderer",
+            "open_renderer",
             lambda *_args: SimpleNamespace(
                 render=synthetic_capture,
                 close=lambda: None,

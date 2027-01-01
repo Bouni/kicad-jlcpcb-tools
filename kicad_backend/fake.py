@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 from typing import Optional, Union
 from uuid import NAMESPACE_URL, uuid5
+from xml.sax.saxutils import escape
+from zlib import crc32
 
 from . import (
     BOARD_REPLACED,
@@ -229,8 +231,16 @@ def _reference(state: ComponentState, current: str) -> str:
 
 # KiCad's own names for the layers a board can have
 _KICAD_LAYER = re.compile(
-    r"[FB]\.(Cu|Mask|Paste|Silkscreen|Adhesive|Courtyard|Fab)|In[1-9]\d?\.Cu"
-    r"|Edge\.Cuts|Margin|User\.(Drawings|Comments|Eco[12]|[1-9]\d?)"
+    r"[FB]\.(Cu|Mask|Paste|Silkscreen|Adhesive|Courtyard|Fab)"
+    r"|In([1-9]|[12]\d|30)\.Cu|Edge\.Cuts|Margin"
+    r"|User\.(Drawings|Comments|Eco[12]|[1-9]|[1-3]\d|4[0-5])"
+)
+
+# and the names its board files give them, where those differ
+_BOARD_FILE_LAYER = re.compile(
+    r"[FB]\.(Cu|Mask|Paste|SilkS|Adhes|CrtYd|Fab)"
+    r"|In([1-9]|[12]\d|30)\.Cu|Edge\.Cuts|Margin"
+    r"|(Dwgs|Cmts|Eco[12])\.User|User\.([1-9]|[1-3]\d|4[0-5])"
 )
 
 
@@ -258,6 +268,74 @@ def _write_drill(shown: BoardSnapshot, directory: str) -> None:
     """Write KiCad's drill files and maps."""
     for name in ("PTH.drl", "NPTH.drl", "PTH-drl_map.pdf", "NPTH-drl_map.pdf"):
         _write(shown, directory, name, "Holes")
+
+
+def _extent(
+    shown: BoardSnapshot, copper: CopperFacts
+) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+    """Return a box around a board's edges, parts and copper.
+
+    It reaches 1 mm past the points they are at, since nothing is without a size.
+    """
+    points = [component.position_nm for component in shown.components]
+    points += [land.center_nm for land in copper.lands]
+    for track in copper.tracks:
+        points += (track.start_nm, track.end_nm, track.arc_mid_nm or track.end_nm)
+    if copper.bounds_nm:
+        points += (copper.bounds_nm[:2], copper.bounds_nm[2:])
+    if not points:
+        return None
+    xs, ys = zip(*points)
+    size = 1_000_000
+    return (min(xs) - size, min(ys) - size, max(xs) + size, max(ys) + size)
+
+
+class FakeLayerPlotter:
+    """Plot a board's layers as SVGs that hold a line of text.
+
+    The text names the layer, the theme, the variant and the footprints, and has
+    a number that changes with anything else about them or the copper.
+    ``check`` is called before each plot, as for the SWIG backend's.
+    """
+
+    def __init__(
+        self,
+        backend: "FakeBackend",
+        shown: BoardSnapshot,
+        copper: CopperFacts,
+        theme: str,
+        check: Callable[[], None],
+    ) -> None:
+        self.copper_layers = copper.copper_layers
+        self.edges_nm = copper.bounds_nm
+        self.extent_nm = _extent(shown, copper)
+        self._backend = backend
+        self._shown = shown
+        self._theme = theme
+        self._state = crc32(repr((shown.components, copper)).encode())
+        self._check = check
+        self._closed = False
+
+    def plot(self, layer: str) -> str:
+        """Return a layer's SVG; raise RuntimeError once the plotter is closed."""
+        if self._closed:
+            raise RuntimeError("The layer plotter is closed.")
+        if not _BOARD_FILE_LAYER.fullmatch(layer):
+            raise BackendError(f"KiCad has no layer named {layer}")
+        if self._backend.info().board_token != self._shown.info.board_token:
+            raise BoardChanged(BOARD_REPLACED)
+        self._check()
+        variant = self._shown.current_variant or "Default"
+        names = " ".join(c.reference for c in self._shown.components)
+        text = escape(f"{layer} of {variant} in {self._theme}: {names} {self._state}")
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1mm" height="1mm" '
+            f'viewBox="0 0 1 1"><desc>{text}</desc></svg>'
+        )
+
+    def close(self) -> None:
+        """Close the plotter; closing again does nothing."""
+        self._closed = True
 
 
 def _shown_facts(
@@ -300,12 +378,6 @@ class FakeBoardView:
         self._context_layers = dict(backend.context_layers)
         self._text_variables = dict(backend.text_variables)
 
-    @property
-    def board(self) -> BoardSnapshot:
-        """Return the board as it was; raise RuntimeError once the view is closed."""
-        self._check_open()
-        return self._shown
-
     def close(self) -> None:
         """Close the view; closing again does nothing."""
         self.closed = True
@@ -332,6 +404,29 @@ class FakeBoardView:
             copper = replace(self._copper, net_classes=self._backend.copper.net_classes)
             return _shown_facts(
                 copper, self._context_layers, unplotted_layers, wants_outline
+            )
+
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Say whether every zone had a fill, though KiCad copies no more of it."""
+        with guarded(guard):
+            self._check_source()
+            self._check_open()
+            return all(zone.is_filled for zone in self._zones)
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> FakeLayerPlotter:
+        """Plot the variant's layers, until the view is closed."""
+        with guarded(guard):
+            self._check_source()
+            self._check_open()
+            return FakeLayerPlotter(
+                self._backend, self._shown, self._copper, theme, self._check_open
             )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
@@ -503,7 +598,7 @@ class FakeBackend:
             raise Unsupported(f"KiCad {major} has no design variants")
         with guarded(guard):
             view = FakeBoardView(self, variant)
-            if variant not in {definition.name for definition in view.board.variants}:
+            if variant and variant not in {known.name for known in self.variants}:
                 raise BackendError(f"The board has no design variant {variant!r}")
             return view
 
@@ -532,6 +627,31 @@ class FakeBackend:
             self.info()
             return _shown_facts(
                 self.copper, self.context_layers, unplotted_layers, wants_outline
+            )
+
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Say whether every zone is filled, with none marked to be again."""
+        with guarded(guard):
+            self.info()
+            return all(zone.is_filled and not zone.needs_refill for zone in self.zones)
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> FakeLayerPlotter:
+        """Plot the board's layers as they are now."""
+        if not self.capabilities.layer_plots:
+            raise Unsupported(
+                "Images of the board need KiCad 10 or newer. "
+                f"This is KiCad {self.capabilities.kicad_version}."
+            )
+        with guarded(guard):
+            return FakeLayerPlotter(
+                self, self.snapshot(), self.copper, theme, lambda: None
             )
 
     def export_gerbers(self, directory: str, job: GerberJob) -> None:

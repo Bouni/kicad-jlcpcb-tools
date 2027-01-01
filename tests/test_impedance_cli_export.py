@@ -30,14 +30,13 @@ def project(
     renderer = importlib.import_module(f"{package}.render").SectionRenderer
 
     def snapshot(output: Any) -> Any:
-        board = api.board if output is api.backend else output.board
-        return replace(_snapshot(api), context_digest=board.context)
+        shown = api.board if output is api.backend else output
+        return replace(_snapshot(api), context_digest=shown.context)
 
     def view(name: str, _guard: Any = None) -> SimpleNamespace:
-        copy = SimpleNamespace(
-            GetFileName=api.board.GetFileName, context=api.board.context
+        return SimpleNamespace(
+            context=api.board.context, variant=name, close=lambda: None
         )
-        return SimpleNamespace(board=copy, variant=name, close=lambda: None)
 
     def render(self: Any, _section: Any, destination: Path, **_dimensions: int) -> Path:
         assert not self.closed
@@ -99,11 +98,10 @@ def test_relocated_review_generates_both_reports_without_ui_or_writes(
     api.database_path.parent.rename(moved / "jlcpcb")
     db = moved / "jlcpcb" / "project.db"
     fabrication = SimpleNamespace()
-    plotted = api.board
+    output, plotted = api.backend, api.board
     if variant is not None:
-        view = api.backend.board_view(variant)
-        plotted = view.board
-        fabrication.get_report_view = lambda: view
+        output = plotted = api.backend.board_view(variant)
+        fabrication.get_report_view = lambda: output
     with closing(
         api.integration.ImpedanceExport.for_project(api.backend, db, variant)
     ) as export:
@@ -112,7 +110,7 @@ def test_relocated_review_generates_both_reports_without_ui_or_writes(
         reports = export.export_reports(plan, fabrication, 2, tmp_path)
         export.verify_current(plan, 2)
         export.verify_export(plan, reports)
-        assert api.renderers[-1].board is plotted
+        assert api.renderers[-1].output is output
         assert _media(reports.workbook) == _html_images(reports.html_report) == [PNG]
         api.palette = "changed"
         with pytest.raises(api.model.ValidationError, match="appearance changed"):

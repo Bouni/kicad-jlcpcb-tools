@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import wx
 
 from .copper_zone_preview import ZonePreviewRenderer
 from .copper_zones import EmptyCopperZone
 from .impedance.dialog_preview import PreviewCanvas
+
+if TYPE_CHECKING:
+    from .kicad_backend import BoardOutput
 
 
 class EmptyCopperZonesDialog(wx.Dialog):
@@ -18,8 +21,8 @@ class EmptyCopperZonesDialog(wx.Dialog):
     def __init__(
         self,
         parent: Any,
-        board: Any,
-        pcbnew_module: Any,
+        output: BoardOutput,
+        settings_dir: str,
         regions: Sequence[EmptyCopperZone],
         *,
         for_review: bool = True,
@@ -30,7 +33,6 @@ class EmptyCopperZonesDialog(wx.Dialog):
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self._renderer: Optional[ZonePreviewRenderer] = None
-        self._renderer_error = ""
         self._regions = tuple(regions)
         self._zoom = False
         try:
@@ -112,10 +114,7 @@ class EmptyCopperZonesDialog(wx.Dialog):
             self.Bind(wx.EVT_SIZE, self._on_size)
             self._wrap_text()
             self.Layout()
-            try:
-                self._renderer = ZonePreviewRenderer(board, pcbnew_module)
-            except Exception as error:
-                self._renderer_error = str(error)
+            self._renderer = ZonePreviewRenderer(output, settings_dir)
             if self._regions:
                 self.zones_list.SetSelection(0)
             self._update_preview()
@@ -151,9 +150,7 @@ class EmptyCopperZonesDialog(wx.Dialog):
         self.detail.SetInsertionPoint(0)
         try:
             if self._renderer is None:
-                raise ValueError(
-                    self._renderer_error or "The board preview is unavailable."
-                )
+                raise ValueError("The board preview is unavailable.")
             self.preview.set_capture(self._renderer.render(region, zoom=self._zoom))
         except Exception as error:
             self._preview_failed(str(error))

@@ -479,6 +479,7 @@ def test_configure_entry_and_save_cleanup_maximum_250ms(
     parent = SimpleNamespace(
         pcbnew=SimpleNamespace(GetBoard=lambda: source),
         prepare_copper_zones=prepare_copper,
+        session=SimpleNamespace(check_board=lambda _guard=None: None),
         settings={},
     )
     controls = integration.ImpedanceControls(

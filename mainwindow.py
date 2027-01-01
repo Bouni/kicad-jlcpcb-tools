@@ -171,6 +171,7 @@ _OMIT_IMPEDANCE_REPORTS = object()
 LOADED_VERSION = plugin_version()
 
 if TYPE_CHECKING:
+    from .kicad_backend import BoardOutput
     from .library import CorrectionSnapshot
     from .schematicexport import ExportOutcome
 
@@ -1083,18 +1084,14 @@ class JLCPCBTools(wx.Frame):
 
         self.logger.debug("kicad version: %s", kicad_pcbnew.GetBuildVersion())
 
-    def _legacy_board(
-        self,
-        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
-    ) -> Any:
+    def _legacy_board(self) -> Any:
         """Return the live SWIG board, after the session checks it is still the one opened.
 
         Transitional: for code that still plots, saves, runs DRC, reads
         drawings and variants, or checks the board through SWIG. Reads of
-        footprints go through ``_read_board`` instead. ``guard`` goes to the
-        session's check, for a caller that can be closed during it.
+        footprints go through ``_read_board`` instead.
         """
-        self.session.check_board(guard)
+        self.session.check_board()
         return self.pcbnew.GetBoard()
 
     def _check_variants(self, info: BoardInfo) -> None:
@@ -3215,7 +3212,7 @@ class JLCPCBTools(wx.Frame):
         Filling writes to the board, so a board the plugin refuses gets none.
         """
         try:
-            board = self._legacy_board()
+            self.session.check_board()
             empty_pours = fill_zones(Steps(self), self.fabrication, self.settings)
             if not empty_pours:
                 return True
@@ -3227,8 +3224,8 @@ class JLCPCBTools(wx.Frame):
             )
             dialog = EmptyCopperZonesDialog(
                 self,
-                board,
-                self.pcbnew,
+                self.backend,
+                self.backend.settings_dir(),
                 empty_pours,
                 for_review=True,
             )
@@ -3446,13 +3443,13 @@ class JLCPCBTools(wx.Frame):
 
         run.plot(layer_count)
         if impedance_plan is not None and impedance_plan is not _OMIT_IMPEDANCE_REPORTS:
-            report_board = self.pcbnew.GetBoard()
+            report_output: BoardOutput = self.backend
             if controller:
                 report_view = step(
                     "Preparing controlled-impedance output board",
                     self.fabrication.get_report_view,
                 )
-                report_board = report_view.board
+                report_output = report_view
                 step(
                     "Validating controlled-impedance output variant",
                     impedance_controls.verify_output,
@@ -3469,8 +3466,8 @@ class JLCPCBTools(wx.Frame):
                     """Pass reuse options inside the existing timed callable contract."""
                     return export_impedance_reports(
                         impedance_plan,
-                        report_board,
-                        self.pcbnew,
+                        report_output,
+                        self.backend.settings_dir(),
                         Path(scratch),
                         **(
                             capture_options(impedance_plan, report_view)

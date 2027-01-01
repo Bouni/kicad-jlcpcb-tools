@@ -118,7 +118,7 @@ def test_native_outline_dimensions_and_identity_follow_selection_and_reopen(
     def exercise(frame: Any, wx: Any) -> None:
         for _ in range(2):
             dialog = native.dialog.EmptyCopperZonesDialog(
-                frame, object(), object(), _regions()
+                frame, object(), "settings", _regions()
             )
             dialog.Show()
             pump(wx)
@@ -160,7 +160,7 @@ def test_native_teardrop_label_and_refill_details(native: SimpleNamespace) -> No
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), [region]
+            frame, object(), "settings", [region]
         )
         dialog.Show()
         pump(wx)
@@ -192,7 +192,7 @@ def test_native_caption_is_complete_on_open_resize_and_reopen(
         )
         for _ in range(2):
             dialog = native.dialog.EmptyCopperZonesDialog(
-                frame, object(), object(), _regions()
+                frame, object(), "settings", _regions()
             )
             if font_points is not None:
                 for control in (dialog.caption, dialog.warning):
@@ -255,7 +255,7 @@ def test_native_selection_zoom_and_failure_clear_current_preview(
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), _regions()
+            frame, object(), "settings", _regions()
         )
         dialog.Show()
         pump(wx)
@@ -303,7 +303,7 @@ def test_native_resize_keeps_warning_and_long_location_readable(
             region.contours,
         )
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), [long_region]
+            frame, object(), "settings", [long_region]
         )
         dialog.Show()
         pump(wx)
@@ -341,20 +341,20 @@ def test_native_resize_keeps_warning_and_long_location_readable(
     run_native(exercise)
 
 
-def test_native_renderer_initialization_failure_keeps_locations(
+def test_native_renderer_failure_keeps_locations(
     native: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Missing native plotting leaves an explicit warning and accurate board XY."""
 
-    def unavailable(_board: Any, _pcbnew: Any) -> Any:
+    def unavailable(*_args: Any, **_options: Any) -> Any:
         raise RuntimeError("Native plotting unavailable")
 
-    monkeypatch.setattr(native.dialog, "ZonePreviewRenderer", unavailable)
+    monkeypatch.setattr(native.renderer, "render", unavailable)
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), _regions()
+            frame, object(), "settings", _regions()
         )
         dialog.Show()
         pump(wx)
@@ -375,7 +375,7 @@ def test_native_parent_destruction_closes_renderer(native: SimpleNamespace) -> N
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), _regions()
+            frame, object(), "settings", _regions()
         )
         dialog.Show()
         pump(wx)
@@ -392,7 +392,7 @@ def test_native_deferred_paint_failure_clears_pixels(native: SimpleNamespace) ->
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), _regions()
+            frame, object(), "settings", _regions()
         )
         dialog.Show()
         pump(wx)
@@ -419,7 +419,7 @@ def test_native_error_text_reflows_after_shrinking(native: SimpleNamespace) -> N
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), _regions()
+            frame, object(), "settings", _regions()
         )
         dialog.Show()
         pump(wx)
@@ -462,7 +462,7 @@ def test_native_modal_decisions_and_cleanup(
 
     def exercise(frame: Any, wx: Any) -> None:
         dialog = native.dialog.EmptyCopperZonesDialog(
-            frame, object(), object(), _regions()
+            frame, object(), "settings", _regions()
         )
         failures: list[BaseException] = []
 

@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from impedance import capture_cache, matching, service
+from tests.impedance_render_support import section_renderer
 from tests.test_impedance_export_capture_proof import _plan
 from tests.test_impedance_report_pipeline import _png as _fixture_png
 
@@ -205,7 +206,7 @@ def test_empty_export_identity_cannot_become_a_cwd_cache_identity(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: None,
+            renderer_factory=lambda _output, _settings_dir: None,
             capture_cache=capture_cache.OwnedCaptureCache(),
             capture_identity=(identity, None),
             source_context=lambda: plan.snapshot,
@@ -223,34 +224,21 @@ def test_cache_cannot_silently_enable_reuse_without_live_provenance(
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: None,
+            renderer_factory=lambda _output, _settings_dir: None,
             capture_cache=capture_cache.OwnedCaptureCache(),
             capture_identity=("/board.kicad_pcb", None),
         )
 
 
 def test_outline_free_renderer_capture_roundtrips_through_owned_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """The real renderer's route-derived transform remains reusable without an outline."""
-    from copy import deepcopy
-    from types import SimpleNamespace
-
-    from impedance import render
-    from tests.test_impedance_render import FakeBoard, pcbnew
-
     plan = _plan()
     assert plan.snapshot.board_bounds is None
-    monkeypatch.setattr(
-        render,
-        "copy_for_render",
-        lambda board, _pcbnew: SimpleNamespace(
-            board=deepcopy(board), close=lambda: None
-        ),
-    )
     destination = tmp_path / "section.png"
     destination.write_bytes(_png(800, 420))
-    with render.SectionRenderer(FakeBoard(), pcbnew()) as renderer:
+    with section_renderer() as renderer:
         image = service.load_rendered_capture(destination, renderer, plan.sections[0])
     assert image.viewport_nm is not None
     cache = capture_cache.OwnedCaptureCache()

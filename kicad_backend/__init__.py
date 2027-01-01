@@ -5,14 +5,13 @@ immutable records in ``records``; ``fake`` holds a board in memory for
 tests. The ``swig`` package implements the interface over KiCad's SWIG
 bindings, and writes edits inside KiCad's undo step. ``BoardLock`` says
 whether the board may still be trusted, for every reader and editor of
-it. Other code still works on SWIG objects, among them controlled
-impedance's plots, DRC and the editor's selection, until later changes move
-it behind the interface.
+it. Other code still works on SWIG objects, among them DRC and the editor's
+selection, until later changes move it behind the interface.
 """
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, Optional, Protocol
+from typing import Optional, Protocol
 
 from .records import (
     BoardInfo,
@@ -189,6 +188,48 @@ class BoardLock:
             raise
 
 
+class LayerPlotter(Protocol):
+    """Plots the layers of a board, one at a time, for images of it.
+
+    They are the layers as they were when the plotter was made, but a text
+    variable of the project that changed since may show its new value: KiCad
+    releases differ in that. A view's plotter needs the view, so it stops when
+    the view is closed. Whoever asked for a plotter closes it.
+    """
+
+    @property
+    def copper_layers(self) -> tuple[str, ...]:
+        """The board's copper layers by KiCad's own names, from top to bottom."""
+        ...
+
+    @property
+    def edges_nm(self) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+        """The box around the board's edges, x0, y0, x1, y1; None for no edges."""
+        ...
+
+    @property
+    def extent_nm(self) -> Optional[tuple[int, int, int, int]]:  # noqa: UP045
+        """The box around everything on the board, likewise; None for nothing."""
+        ...
+
+    def plot(self, layer: str) -> str:
+        """Return one layer by itself as SVG text, in the plotter's color theme.
+
+        ``layer`` is the name KiCad's board files give it. Texts are drawn as
+        strokes, references and values included, without the drawing sheet.
+        Coordinates are the board's own, in millimetres.
+
+        Raise BoardChanged once the editor has another board or none,
+        BackendError for a layer KiCad does not know or could not plot, and
+        RuntimeError once the plotter is closed, or the view it plots.
+        """
+        ...
+
+    def close(self) -> None:
+        """Release what the plotter holds; closing again does nothing."""
+        ...
+
+
 class BoardOutput(Protocol):
     """A board that fabrication files are written from.
 
@@ -239,6 +280,38 @@ class BoardOutput(Protocol):
         """
         ...
 
+    def zones_filled(
+        self,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> bool:
+        """Say whether every copper zone is filled, with none marked to be again.
+
+        KiCad does not copy the mark, so a view tells only whether its zones
+        have a fill. ``guard`` is the caller's: it is called before the board is
+        read, and after.
+        """
+        ...
+
+    def layer_plotter(
+        self,
+        theme: str,
+        guard: Optional[Callable[[], None]] = None,  # noqa: UP045
+    ) -> LayerPlotter:
+        """Plot the board's layers in KiCad's color theme of this name.
+
+        KiCad falls back to its default theme for a name it does not know. The
+        plots show the copper as last filled. Making a plotter can take seconds,
+        so ask ``zones_filled`` first where that matters.
+
+        ``guard`` is the caller's: it is called before the open board is read,
+        between the steps of that, and after the last. A plotter it refuses is
+        not made.
+
+        Raise Unsupported on a KiCad before 10, and BackendError when the
+        board cannot be copied.
+        """
+        ...
+
     def export_gerbers(self, directory: str, job: GerberJob) -> None:
         """Plot each layer of the job into ``<board>-<suffix>.gbr``.
 
@@ -266,16 +339,8 @@ class BoardView(BoardOutput, Protocol):
     """The open board as it was when the view was made, showing one design variant.
 
     The PCB editor goes on showing the variant it showed. Whoever asked for
-    the view closes it once nothing uses ``board`` any more.
+    the view closes it.
     """
-
-    @property
-    def board(self) -> Any:
-        """Return the backend's own board object; raise RuntimeError once closed.
-
-        Transitional: for impedance, which plots its images from it.
-        """
-        ...
 
     @property
     def variant(self) -> str:
@@ -466,6 +531,7 @@ __all__ = [
     "FieldRecord",
     "GerberJob",
     "GerberLayer",
+    "LayerPlotter",
     "NetClassFacts",
     "NetClassMembership",
     "NetClassSettings",

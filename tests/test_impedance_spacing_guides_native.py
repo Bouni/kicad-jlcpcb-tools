@@ -337,7 +337,10 @@ def test_native_reported_spacing_guides_approval_save_reopen_and_export(
         assert plan is not None
         output = tmp_path / "export"
         output.mkdir()
-        artifacts = service.export_reports(plan, board, provider, output)
+        backend = SwigBackend(provider)
+        artifacts = service.export_reports(
+            plan, backend, backend.settings_dir(), output
+        )
         markup = artifacts.html_report.read_text()
         check_spacing_report(
             markup,

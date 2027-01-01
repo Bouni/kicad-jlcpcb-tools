@@ -25,8 +25,9 @@ import pytest
 from impedance.board_snapshot import build_snapshot, read_source
 from impedance.matching import analyze
 from impedance.model import BoardSnapshot, Config, LayerSettings, Specification
-from impedance.render import SectionRenderer
+from impedance.render import open_renderer
 from impedance.review_tracking import layer_fingerprint, source_fingerprint
+from kicad_backend import BoardOutput
 from kicad_backend.guards import unguarded
 from kicad_backend.swig import SwigBackend
 from tests.impedance_snapshot_support import snapshot_board
@@ -170,10 +171,10 @@ def _review(
 
 
 def _plots(
-    board: Any, pcbnew: Any, layers: tuple[str, ...]
+    output: BoardOutput, settings_dir: str, layers: tuple[str, ...]
 ) -> Iterator[tuple[str, bytes]]:
     """Plot each copper layer as a review shows it, over the board's other layers."""
-    with SectionRenderer(board, pcbnew) as renderer:
+    with open_renderer(output, settings_dir) as renderer:
         for layer in layers:
             # One element to a line, so that a difference names the ones it is in.
             lines = renderer.context_svg(layer).replace("><", ">\n<") + "\n"
@@ -213,6 +214,7 @@ def test_a_poured_board_review_matches_its_expected_values(
     _track(pcbnew, board, "VCC", (20.1, 14), (20.17, 14.07), (20.1, 14.14))
     assert pcbnew.ZONE_FILLER(board).Fill(board.Zones())
     snapshot = snapshot_board(board, pcbnew)
+    backend = SwigBackend(Editor(pcbnew, board))
     check_golden(
         "impedance/four_layer",
         pcbnew,
@@ -220,7 +222,7 @@ def test_a_poured_board_review_matches_its_expected_values(
             "review.json": _review(
                 snapshot, (_specification("Default", ("F.Cu", "In1.Cu")),)
             ),
-            **dict(_plots(board, pcbnew, snapshot.layers)),
+            **dict(_plots(backend, backend.settings_dir(), snapshot.layers)),
         },
     )
 
@@ -235,6 +237,7 @@ def test_a_tuning_pattern_review_matches_its_expected_values(
     source = _ROOT / "tests/fixtures/impedance_generators/tuning_patterns.kicad_pcb"
     board = _load(pcbnew, source, tmp_path)
     snapshot = snapshot_board(board, pcbnew)
+    backend = SwigBackend(Editor(pcbnew, board))
     check_golden(
         "impedance/tuning_patterns",
         pcbnew,
@@ -243,7 +246,7 @@ def test_a_tuning_pattern_review_matches_its_expected_values(
                 snapshot,
                 (_specification("Default", ("F.Cu", "B.Cu"), ("B.Cu", "F.Cu")),),
             ),
-            **dict(_plots(board, pcbnew, snapshot.layers)),
+            **dict(_plots(backend, backend.settings_dir(), snapshot.layers)),
         },
     )
 
@@ -284,8 +287,8 @@ def test_an_output_variant_review_matches_its_expected_values(
     board = _load(pcbnew, source, tmp_path)
     _track(pcbnew, board, "USB_P", (2, 14), (22, 14))
     _track(pcbnew, board, "USB_N", (2, 14.35), (22, 14.35))
-    with closing(SwigBackend(Editor(pcbnew, board)).board_view("Lite")) as view:
-        copy = view.board
+    backend = SwigBackend(Editor(pcbnew, board))
+    with closing(backend.board_view("Lite")) as view:
         # An approval binds this digest to the variant's name as well, which
         # test_impedance_board_snapshot.py pins.
         source = read_source(view, str(board.GetFileName()), None, unguarded)
@@ -298,6 +301,6 @@ def test_an_output_variant_review_matches_its_expected_values(
                     snapshot,
                     (_specification(_PAIR_CLASS, ("F.Cu", "B.Cu"), differential=True),),
                 ),
-                **dict(_plots(copy, pcbnew, snapshot.layers)),
+                **dict(_plots(view, backend.settings_dir(), snapshot.layers)),
             },
         )

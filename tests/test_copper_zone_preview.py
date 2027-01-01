@@ -1,7 +1,7 @@
 """Locate empty-zone boundaries in native plot coordinates without live edits."""
 
 from collections.abc import Iterator
-from copy import deepcopy
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 import re
@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from .impedance_render_support import LayerSvgs
 from .native_kicad_support import (
     editor_backend,
     native_bindings,  # noqa: F401 -- pytest discovers this imported fixture.
@@ -230,28 +231,20 @@ def test_renderer_uses_kicads_layer_and_caches_native_context(
 ) -> None:
     """Renamed labels cannot choose the wrong copper plane; copies stay scoped."""
     render = __import__(preview.__package__ + ".impedance.render", fromlist=["*"])
-    board = SimpleNamespace(
-        GetEnabledLayers=lambda: SimpleNamespace(CuStack=lambda: (0, 4, 2)),
-        ComputeBoundingBox=lambda: SimpleNamespace(
-            GetX=lambda: 0,
-            GetY=lambda: 0,
-            GetWidth=lambda: 100 * NM,
-            GetHeight=lambda: 60 * NM,
-        ),
+    copper = ("F.Cu", "In1.Cu", "B.Cu")
+    technical = ("B.SilkS", "F.SilkS", "Edge.Cuts")
+    plotter = LayerSvgs(
+        dict.fromkeys(copper + technical, SVG),
+        copper_layers=copper,
+        extent_nm=(0, 0, 100 * NM, 60 * NM),
     )
-    api = SimpleNamespace(F_Cu=0, In1_Cu=4, B_Cu=2)
-    plotted, copies, closed, images, temporaries = [], [], [], [], []
+    asked, images, temporaries = [], [], []
 
-    def copy(source: Any, module: Any, *, allow_unfilled_zones: bool = False) -> Any:
-        assert allow_unfilled_zones
-        detached = deepcopy(source)
-        copies.append(detached)
-        return SimpleNamespace(board=detached, close=lambda: closed.append(True))
-
-    def plot(self: Any, name: str) -> str:
-        assert self._board_for_plot() is not board
-        plotted.append(name)
-        return SVG
+    def layer_plotter(theme: str, _guard: Any = None) -> LayerSvgs:
+        asked.append(theme)
+        if len(asked) == 1:
+            raise render.BackendError("KiCad is busy")
+        return plotter
 
     def rasterize(source: Path, output: Path, width: int, height: int) -> None:
         images.append(parse(source.read_text(encoding="utf-8")))
@@ -262,15 +255,21 @@ def test_renderer_uses_kicads_layer_and_caches_native_context(
             + bytes(9)
         )
 
-    monkeypatch.setattr(render, "copy_for_render", copy)
-    monkeypatch.setattr(render.SectionRenderer, "_plot_layer", plot)
     monkeypatch.setattr(
         render,
         "read_theme_context",
-        lambda module: render.ThemeContext("default", "#10151d"),
+        lambda _settings_dir: render.ThemeContext("default", "#10151d"),
     )
-    original = deepcopy(board.__dict__)
-    with preview.ZonePreviewRenderer(board, api, rasterizer=rasterize) as renderer:
+    output = SimpleNamespace(layer_plotter=layer_plotter)
+    with preview.ZonePreviewRenderer(
+        output, "settings", rasterizer=rasterize
+    ) as renderer:
+        without_outline = replace(region(preview, layer=layer), contours=())
+        with pytest.raises(preview.RenderError, match="outline is unavailable"):
+            renderer.render(without_outline)
+        assert not asked, "The board is copied for a zone that can be shown"
+        with pytest.raises(preview.RenderError, match="KiCad is busy"):
+            renderer.render(region(preview, layer=layer))
         first = renderer.render(region(preview, layer=layer))
         second = renderer.render(region(preview, layer=layer), zoom=True)
         with pytest.raises(preview.RenderError, match="In2.Cu is no longer enabled"):
@@ -278,10 +277,10 @@ def test_renderer_uses_kicads_layer_and_caches_native_context(
     renderer.close()
     assert (first.width, first.height) == (1000, 600)
     assert (second.width, second.height) == (1000, 600)
-    assert plotted == [layer]
-    assert len(copies) == 1 and closed == [True]
+    assert asked == ["default"] * 2, "It tries again after a failure, then never"
+    assert sorted(plotter.plotted) == sorted((layer, *technical))
+    assert plotter.closed
     assert not any(path.exists() for path in temporaries)
-    assert board.__dict__ == original
     assert len(paths(images[0])) == 3
     # No Edge.Cuts: use real PCB item extents instead of the plot's paper page.
     assert (
@@ -299,7 +298,6 @@ def test_native_unfilled_zone_renders_without_refill_or_live_board_changes(
 ) -> None:
     """Check supported native plots or explicit fallback without changing fills."""
     pcbnew, wx = native_bindings.pcbnew, native_bindings.wx
-    supports_named_nets = int(re.match(r"\d+", pcbnew.Version()).group()) >= 10
     board = pcbnew.BOARD()
     board.SetFileName(str(tmp_path / "empty-zone.kicad_pcb"))
     edge = pcbnew.PCB_SHAPE(board)
@@ -329,18 +327,17 @@ def test_native_unfilled_zone_renders_without_refill_or_live_board_changes(
         len(tuple(board.GetDrawings())),
     )
     assert not before[0]
-    with preview.ZonePreviewRenderer(board, pcbnew) as renderer:
-        if supports_named_nets:
+    if backend.capabilities.layer_plots:
+        with preview.ZonePreviewRenderer(backend, backend.settings_dir()) as renderer:
             capture = renderer.render(selected)
             zoom = renderer.render(selected, zoom=True)
-            assert (capture.width, capture.height) == (1000, 600)
-            assert capture.sha256 != zoom.sha256
-            assert wx.Image(BytesIO(capture.data), wx.BITMAP_TYPE_PNG).IsOk()
-        else:
-            # Missing snapshot APIs can fail before legacy net validation.
-            # Every unsupported runtime must explain its textual fallback.
-            with pytest.raises(preview.RenderError, match=r"\S"):
-                renderer.render(selected)
+        assert (capture.width, capture.height) == (1000, 600)
+        assert capture.sha256 != zoom.sha256
+        assert wx.Image(BytesIO(capture.data), wx.BITMAP_TYPE_PNG).IsOk()
+    else:
+        renderer = preview.ZonePreviewRenderer(backend, backend.settings_dir())
+        with pytest.raises(preview.RenderError, match="need KiCad 10 or newer"):
+            renderer.render(selected)
     (after_region,) = records.empty_copper_zones(backend.empty_zones())
     assert before == (
         zone.IsFilled(),
@@ -383,7 +380,7 @@ def test_native_asymmetric_copper_and_teardrop_align_in_pixels(
     monkeypatch.setattr(
         render,
         "read_theme_context",
-        lambda module: render.ThemeContext("_builtin_default", "#001023"),
+        lambda _settings_dir: render.ThemeContext("_builtin_default", "#001023"),
     )
     board = pcbnew.BOARD()
     board.SetFileName(str(tmp_path / "asymmetric-zone.kicad_pcb"))
@@ -423,7 +420,7 @@ def test_native_asymmetric_copper_and_teardrop_align_in_pixels(
     (selected,) = records.empty_copper_zones(backend.empty_zones())
     before = (zone.IsFilled(), zone.NeedRefill())
 
-    with preview.ZonePreviewRenderer(board, pcbnew) as renderer:
+    with preview.ZonePreviewRenderer(backend, backend.settings_dir()) as renderer:
         for zoom in (False, True):
             capture = renderer.render(selected, zoom=zoom)
             image = wx.Image(BytesIO(capture.data), wx.BITMAP_TYPE_PNG)

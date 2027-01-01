@@ -11,16 +11,17 @@ import pytest
 
 from impedance import render as renderer_module
 from impedance.matching import CAPTURE_POLICY_REVISION, analyze
-from impedance.render import RenderError, SectionRenderer
+from impedance.render import RenderError, SectionRenderer, ThemeContext
 from impedance.spacing_review import spacing_review_entries
 
+from .impedance_render_support import section_renderer
 from .test_impedance_spacing_checks import _parallel
 from .test_impedance_spacing_review_entries import _config
 
 
 def _renderer(monkeypatch: pytest.MonkeyPatch) -> tuple[SectionRenderer, list[str]]:
     """Give the real annotation code immutable native SVG and no raster cache."""
-    renderer = object.__new__(SectionRenderer)
+    renderer = section_renderer()
     source = (
         '<svg width="100mm" height="100mm" viewBox="0 0 10000 10000">'
         '<path d="M 0,0 L 1000,0" stroke="#c83434" '
@@ -36,11 +37,7 @@ def _renderer(monkeypatch: pytest.MonkeyPatch) -> tuple[SectionRenderer, list[st
         return source
 
     monkeypatch.setattr(renderer, "context_svg", context)
-    monkeypatch.setattr(
-        renderer,
-        "_theme_context",
-        lambda: type("Theme", (), {"background": "#10151d"})(),
-    )
+    monkeypatch.setattr(renderer, "_theme", ThemeContext("dark", "#10151d"))
     return renderer, calls
 
 
@@ -361,9 +358,7 @@ def test_spacing_scene_cache_revalidates_changed_source_and_background(
     assert renderer.spacing_svg(entry) != primary
     assert renderer.spacing_original_svg(entry) != original
     monkeypatch.setattr(renderer, "context_svg", lambda layer: native)
-    monkeypatch.setattr(
-        renderer, "_theme_context", lambda: SimpleNamespace(background="#FFFFFF")
-    )
+    monkeypatch.setattr(renderer, "_theme", ThemeContext("light", "#FFFFFF"))
     assert renderer.spacing_svg(entry) != primary
     assert renderer.spacing_original_svg(entry) != original
 

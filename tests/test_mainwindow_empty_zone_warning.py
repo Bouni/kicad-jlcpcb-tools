@@ -171,9 +171,7 @@ def _review_window(
     fill_zones: Optional[bool] = None,  # noqa: UP045
 ) -> tuple[SimpleNamespace, list[str]]:
     """Build the window with its real board check, over its pcbnew's board."""
-    window, steps = _make_window(mainwindow, empty_pours, fill_zones)
-    window._legacy_board = MethodType(mainwindow.JLCPCBTools._legacy_board, window)
-    return window, steps
+    return _make_window(mainwindow, empty_pours, fill_zones)
 
 
 def test_no_empty_zones_generates_without_a_pane(
@@ -275,14 +273,13 @@ def test_review_fills_no_zones_on_a_board_the_plugin_refuses(
     lock = mainwindow.BoardLock()
     lock.trip("The PCB was saved under another name.")
     window.session = SimpleNamespace(
-        check_board=lambda _guard: lock.check(), generating=False
+        check_board=lambda _guard=None: lock.check(), generating=False
     )
 
     with pytest.raises(mainwindow.BoardChanged, match="saved under another name"):
         window.prepare_copper_zones()
 
     window.fabrication.fill_zone_regions.assert_not_called()
-    window.pcbnew.GetBoard.assert_not_called()
     assert steps == []
     window.reset_gauge.assert_called_once_with()
 
@@ -396,7 +393,7 @@ def test_review_empty_zone_warning_is_explicit_and_fails_closed(
     assert window.prepare_copper_zones() is (result == wx.ID_YES)
 
     args = mainwindow.EmptyCopperZonesDialog.call_args.args
-    assert args[:3] == (window, window.pcbnew.GetBoard.return_value, window.pcbnew)
+    assert args[:3] == (window, window.backend, "settings")
     assert args[3] is window.fabrication.fill_zone_regions.return_value
     assert [region.label for region in args[3]] == ["GND on F.Cu", "VCC on In1.Cu"]
     assert mainwindow.EmptyCopperZonesDialog.call_args.kwargs == {"for_review": True}

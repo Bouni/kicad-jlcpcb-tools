@@ -37,30 +37,12 @@ _PLAIN_TYPES = {
     "FootprintRecord",
     "str",
 }
-# Whatever its name, one annotated with this has a live board.
-_LIVE_TYPE = "BoardView"
-# What gives live objects: pcbnew itself, the window's accessors for code still
-# to move, and the backend's board view, which fabrication hands to impedance and
-# whose board is KiCad's until impedance plots through the view itself.
-_LIVE_ACCESSORS = (
-    "GetBoard",
-    "_legacy_board",
-    "_legacy_footprints",
-    "get_report_view",
-    "board_view",
-)
+# What gives live objects: pcbnew itself, and the window's accessors for code still
+# to move.
+_LIVE_ACCESSORS = ("GetBoard", "_legacy_board", "_legacy_footprints")
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
-    # Impedance slice 3: layer plots and the empty-zone preview.
-    "copper_zone_dialog.py",
-    "copper_zone_preview.py",
-    "impedance/board_copy.py",
-    "impedance/board_items.py",
-    "impedance/render.py",
-    "impedance/service.py",
-    # Impedance slice 4: what impedance takes from the window, and the variant's
-    # board, which fabrication hands it.
-    "fabrication.py",
+    # Impedance slice 4: what impedance takes from the window.
     "impedance/integration.py",
     # PR 5: DRC, saving, selection, schematic and project lookups.
     "kicad_drc.py",
@@ -77,9 +59,7 @@ def _holds_live(name: str, annotation: Optional[ast.expr]) -> bool:  # noqa: UP0
     text = ast.unparse(annotation) if annotation else ""
     types = {word.rpartition(".")[2] for word in re.findall(r"[\w.]+", text)}
     plain = bool(types) and types <= {*_PLAIN_TYPES, "Optional", "None"}
-    return (
-        "pcbnew" in name or _LIVE_TYPE in types or (name in _LIVE_OBJECTS and not plain)
-    )
+    return "pcbnew" in name or (name in _LIVE_OBJECTS and not plain)
 
 
 def _handoff(node: ast.AST, importers: set[str]) -> str:
@@ -172,11 +152,6 @@ def test_no_new_module_is_handed_pcbnew_or_a_live_object() -> None:
         ("board = window._legacy_board()", ["line 1: _legacy_board"]),
         ('getattr(window, "_legacy_board", None)', ["line 1: _legacy_board"]),
         ("window._legacy_footprints(keys)", ["line 1: _legacy_footprints"]),
-        ("fabrication.get_report_view()", ["line 1: get_report_view"]),
-        ("backend.board_view(name)", ["line 1: board_view"]),
-        ("def f(view: BoardView): ...", ["line 1: view"]),
-        ('class A:\n    view: Optional["BoardView"]', ["line 2: view"]),
-        ("def f(make: Callable[[str], BoardView]): ...", ["line 1: make"]),
         ("def f(board): ...", ["line 1: board"]),
         ("def f(board: Any): ...", ["line 1: board"]),
         ("def f(board: object): ...", ["line 1: board"]),

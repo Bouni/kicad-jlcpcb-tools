@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import replace
 import importlib
 from pathlib import Path
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from zipfile import ZipFile
@@ -60,14 +60,13 @@ def _variant_controls(
     harness.parent._variant_controller = SimpleNamespace(
         session=session, generation_started=MagicMock(), refresh=MagicMock()
     )
-    harness.parent._legacy_board = lambda _guard: live
     factory = module()
     model_snapshot = _snapshot(harness)
 
     def snapshot(output: Any) -> Any:
         variant = getattr(output, "variant", None)
         state.sources.append(variant)
-        current = live if variant is None else output.board
+        current = live if variant is None else output.drawn
         records = read_context_records(current, factory, (), frozenset())
         return replace(
             model_snapshot,
@@ -78,7 +77,7 @@ def _variant_controls(
 
     class Owner:
         def __init__(self, name: str, _guard: Any = None) -> None:
-            self.board = board(name)
+            self.drawn = board(name)
             self.variant = name
             self.closed = False
             self.close_calls = 0
@@ -89,7 +88,7 @@ def _variant_controls(
             assert all(
                 renderer.closed
                 for renderer in harness.renderers
-                if renderer.board is self.board
+                if renderer.output is self
             )
             self.closed = True
 
@@ -133,7 +132,7 @@ def test_configure_approves_output_a_with_editor_b_and_reopens_current(
     controls.on_configure(None)
     assert not harness.errors
     assert harness.database.saves
-    assert harness.renderers[0].board.variant == "A"
+    assert harness.renderers[0].output.variant == "A"
     assert len(state.owners) == 1, (
         "Unchanged preview checks reuse the owned output board"
     )
@@ -166,7 +165,6 @@ def test_variant_review_rejects_invalid_live_board_before_copying(
     """The window's board lifetime check must precede any output review copy."""
     controls, state = _variant_controls(harness, monkeypatch)
     parent = harness.parent
-    parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
     parent._variant_mode = True
     lock = runtime.BoardLock(runtime.board_identity(state.live))
     parent.session = runtime.PluginSession(
@@ -238,7 +236,7 @@ def test_saved_approval_rejects_selection_change_even_without_variant_text(
 
     def without_text(name: str, _guard: Any) -> Any:
         owner = original_factory(name)
-        owner.board.drawings = ()
+        owner.drawn.drawings = ()
         return owner
 
     harness.backend.board_view = without_text
@@ -269,7 +267,7 @@ def test_review_cache_releases_renderer_before_replacing_variant_board(
         assert first_owner.closed
         assert harness.renderers[0].closed
         dialog.guarded_preview(section, current)
-        assert harness.renderers[-1].board.variant == "B"
+        assert harness.renderers[-1].output.variant == "B"
 
     harness.modal_action = change_and_refresh
     controls.on_configure(None)
@@ -298,7 +296,6 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     source_text = deepcopy(state.live.drawings[0].__dict__)
     window, _steps = _window(runtime)
     window.pcbnew = harness.pcbnew
-    window._legacy_board = lambda _guard=None: state.live
     window._impedance = controls
     window._variant_controller = harness.parent._variant_controller
     controls.parent = window
@@ -320,8 +317,8 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
     counter = [0]
 
     class Renderer:
-        def __init__(self, board: Any, _pcbnew: Any) -> None:
-            assert board.variant == "A"
+        def __init__(self, output: Any, _settings_dir: str) -> None:
+            assert output.variant == "A"
             self.closed = False
 
         def render(self, _section: Any, destination: Path, **_size: Any) -> Path:
@@ -340,7 +337,7 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
             self.closed = True
 
     def export(
-        plan: Any, board: Any, pcbnew: Any, scratch: Path, **options: Any
+        plan: Any, output: Any, settings_dir: str, scratch: Path, **options: Any
     ) -> Any:
         """Exercise the real live-provenance/cache seam with the native output fake."""
         assert options["capture_identity"] == (
@@ -351,7 +348,12 @@ def test_selected_variant_generate_publishes_current_reports_or_preserves_prior_
         # These scenarios inject changes at the cold renderer boundary. Warm
         # review/export reuse has separate coverage and must not bypass this one.
         options["capture_cache"] = type(options["capture_cache"])()
-        return service.export_reports(plan, board, pcbnew, scratch, Renderer, **options)
+        reports = service.export_reports(
+            plan, output, settings_dir, scratch, Renderer, **options
+        )
+        report = reports.html_report.read_text(encoding="utf-8")
+        assert Path(harness.board_path).name in report
+        return reports
 
     def zip_files(entries: Any = ()) -> None:
         archive.build_archive(

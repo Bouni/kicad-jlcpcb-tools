@@ -19,6 +19,7 @@ import pytest
 from impedance.spacing_checks import compare_pair_spacing, measure_pair_spacing
 from kicad_backend import BackendError
 from tests.impedance_performance_fixtures import populate_native_terminal_pair
+from tests.impedance_render_support import native_renderer
 from tests.impedance_snapshot_support import snapshot_board
 from tests.native_kicad_support import native_bindings, requires_native_plotting
 from tests.native_wx_support import isolated_native
@@ -726,7 +727,6 @@ def test_native_spacing_closeup_preserves_manufacturing_png_and_reads_actual_gap
         return
     from impedance.matching import analyze
     from impedance.model import Config, LayerSettings, Specification
-    from impedance.render import SectionRenderer
     from impedance.service import load_spacing_capture
     from impedance.spacing_review import spacing_review_entries
     from scripts.native_impedance_workflow import check_spacing_guide_pixels
@@ -761,7 +761,7 @@ def test_native_spacing_closeup_preserves_manufacturing_png_and_reads_actual_gap
     sections = analyze(config, snapshot).sections
     entries = spacing_review_entries(config, snapshot, sections)
     assert len(entries) == 1
-    with SectionRenderer(board, pcbnew) as renderer:
+    with native_renderer(board, pcbnew) as renderer:
         manufacturing = renderer.render(
             sections[0], tmp_path / "original.png"
         ).read_bytes()

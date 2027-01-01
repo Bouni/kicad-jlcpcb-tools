@@ -10,7 +10,6 @@ from zipfile import ZipFile
 
 import pytest
 
-from impedance.board_copy import NativeBoardOwner
 from impedance.model import Config, LayerSettings, Specification
 from impedance.palette import read_theme_context
 from impedance.service import ExportPlan
@@ -32,7 +31,11 @@ from scripts.native_impedance_workflow import (
     wait_until,
     workbook_preview_indexes,
 )
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from tests.native_kicad_support import (
+    loaded_board,
+    native_bindings,
+    requires_native_plotting,
+)
 from tests.test_cli_native import _contents, _generate
 from tests.test_impedance_golden_native import _child_process, _track
 
@@ -48,8 +51,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _route_pair(pcbnew: Any, path: Path) -> None:
     """Give the golden variant board a 0.30 mm gap against a 0.20 mm target."""
     source = ROOT / "tests/golden/variants/variants.kicad_pcb"
-    board = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(source), None)
-    with NativeBoardOwner(board, pcbnew.BOARD.__swig_destroy__):
+    with loaded_board(pcbnew, source) as board:
         board.SetFileName(str(path))
         _track(pcbnew, board, "USB_P", (2, 14), (22, 14))
         _track(pcbnew, board, "USB_N", (2, 14.55), (22, 14.55))

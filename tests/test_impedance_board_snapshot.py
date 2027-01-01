@@ -21,7 +21,6 @@ __all__ = ["harness"]
 def controls(harness: SimpleNamespace) -> Any:
     """Return the window's controls over a board with a variant besides Default."""
     harness.backend.variants = (VariantDefinition("Lite", "Lite"),)
-    harness.parent._legacy_board = lambda _guard: harness.board
     return harness.integration.ImpedanceControls(
         harness.parent, harness.toolbar, harness.backend
     )

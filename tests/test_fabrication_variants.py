@@ -1090,7 +1090,6 @@ def _view(**changes: bool) -> MagicMock:
     """Stand for the backend's view of a board that has, or has not, changed since."""
     view = MagicMock(
         spec=[
-            "board",
             "board_changed",
             "close",
             "export_drill",
@@ -1417,7 +1416,7 @@ def test_native_serialization_and_production_plot_clone_preserve_rendering(
             (),
             session.validate_generation,
         )
-        clone = exporter.get_report_view().board
+        clone = exporter.get_report_view()._copy()
         assert str(clone.GetCurrentVariant()) == "A"
         assert str(board.GetCurrentVariant()) == "B"
         assert _svg_content(

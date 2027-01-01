@@ -33,12 +33,11 @@ def reader_api(
     harness.board.version = "initial"
     harness.board.this = 101
 
-    def guarded_board(_guard: Callable[[], None]) -> Any:
-        """Represent the parent's allocation and unreliable-board checks."""
+    def check_board(_guard: Callable[[], None]) -> None:
+        """Represent the window's check that the open board is still its own."""
         state.guards.append(harness.board)
         if state.guard_error is not None:
             raise state.guard_error
-        return harness.board
 
     def read(output: Any) -> Any:
         """Read the board, and for a view also the open board's net classes."""
@@ -53,7 +52,7 @@ def reader_api(
             state.action()
         return result
 
-    harness.parent._legacy_board = guarded_board
+    harness.parent.session.check_board = check_board
     serve_snapshots(monkeypatch, harness.integration, read)
     controls = harness.integration.ImpedanceControls(
         harness.parent, harness.toolbar, harness.backend
@@ -176,7 +175,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
     snapshot = captures.snapshot()
     section = native.matching.analyze(_configuration(native), snapshot).sections[0]
     render = importlib.import_module(f"{native.integration.__package__}.render")
-    original = render.SectionRenderer
+    original = render.open_renderer
     after_close: list[int] = []
     # The window says what to do about it, so its refusal is the one shown.
     refusal = "The PCB was replaced. Reopen JLCPCB Tools."
@@ -199,7 +198,7 @@ def test_renderer_constructor_cannot_outlive_real_source_controls(
             )
         return candidate
 
-    monkeypatch.setattr(render, "SectionRenderer", construct)
+    monkeypatch.setattr(render, "open_renderer", construct)
     try:
         with pytest.raises(
             (native.model.ValidationError, api.changed),
@@ -250,7 +249,7 @@ def test_a_board_replaced_at_any_identity_read_is_not_previewed(
             except (native.model.ValidationError, reader_api.changed):
                 refused.append(replace_at)
             else:
-                assert captures.renderer.board is native.board
+                assert captures.renderer.open_board is native.board
         finally:
             captures.close()
 
@@ -338,8 +337,11 @@ def test_output_owner_close_invalidates_reader_before_native_release(
 
     api.controls.backend.board_view = Owner
     output = api.native.integration.OutputBoardSession(api.controls, invalidate)
+    with pytest.raises(ValueError, match="review board is not ready"):
+        _ = output.output
     output.snapshot()
     view = output.view
+    assert output.output is view
     assert api.controls._output_source_reader._snapshot is not None
     steps.clear()
     output.close()
@@ -542,7 +544,7 @@ def test_an_output_view_reads_no_text_from_a_project_kicad_freed(
 
     clone.SetProject.side_effect = close
     monkeypatch.setattr(board_view, "_board_content", lambda *_args: "content")
-    monkeypatch.setattr(board_view, "_parse_board", lambda *_args: clone)
+    monkeypatch.setattr(board_view, "parse_board", lambda *_args: clone)
 
     with pytest.raises(BoardChanged):
         output.snapshot()
@@ -557,7 +559,6 @@ def _through_the_window(api: SimpleNamespace, runtime: Any) -> Any:
     """Have the window's own board check answer impedance; return its session."""
     parent = api.native.parent
     api.native.pcbnew.GetMajorMinorVersion = lambda: "10.0"
-    parent._legacy_board = MethodType(runtime.JLCPCBTools._legacy_board, parent)
     parent.session = runtime.PluginSession(
         runtime.SwigBackend(api.native.pcbnew),
         parent,
@@ -662,16 +663,16 @@ def test_an_output_closed_during_its_read_is_not_read_again(
     if boundary == "read":
         api.state.action = _once(close_or_replace)
     else:
-        window_check = api.native.parent._legacy_board
+        session = api.native.parent.session
+        window_check = session.check_board
         # The second check is the one after the read.
         closing = _on_call(2, close_or_replace)
 
-        def close_from_window_check(guard: Callable[[], None]) -> Any:
-            live = window_check(guard)
+        def close_from_window_check(guard: Callable[[], None]) -> None:
+            window_check(guard)
             closing()
-            return live
 
-        monkeypatch.setattr(api.native.parent, "_legacy_board", close_from_window_check)
+        monkeypatch.setattr(session, "check_board", close_from_window_check)
     try:
         with pytest.raises(api.changed, match="owner changed"):
             api.controls.snapshot_output(view)

@@ -22,14 +22,11 @@ def test_a_view_is_there_until_it_is_closed(
     before = backend.snapshot()
     view = backend.board_view(variant)
 
-    assert view.board is not None
     assert view.variant == variant
     assert not view.closed
     view.close()
     view.close()
     assert view.closed
-    with pytest.raises(RuntimeError, match="view is closed"):
-        _ = view.board
     with pytest.raises(RuntimeError, match="view is closed"):
         view.text_variables_changed()
     assert before.current_variant == "Pro"

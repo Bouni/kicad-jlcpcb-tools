@@ -729,7 +729,7 @@ def test_export_pipeline_loads_each_capture_once_and_shares_canonical_rows(
         object(),
         object(),
         tmp_path,
-        renderer_factory=lambda _board, _pcbnew: renderer,
+        renderer_factory=lambda _output, _settings_dir: renderer,
         writer=write_xlsx,
     )
     assert renderer.closed

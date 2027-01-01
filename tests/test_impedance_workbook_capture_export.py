@@ -94,7 +94,7 @@ def test_export_uses_current_workbook_capture_baseline_and_preserves_view_histor
             object(),
             object(),
             tmp_path,
-            renderer_factory=lambda _board, _pcbnew: renderer,
+            renderer_factory=lambda _output, _settings_dir: renderer,
             writer=write_workbook,
         )
 

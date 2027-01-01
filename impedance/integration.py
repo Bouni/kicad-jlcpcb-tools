@@ -123,11 +123,11 @@ class OutputBoardSession:
                 view.close()
 
     @property
-    def board(self) -> Any:
-        """Return the still-owned selected output board for preview rendering."""
+    def output(self) -> "BoardView":
+        """Return the still-owned view of the output variant, to plot previews from."""
         if self.view is None:
             raise ValidationError("The output-variant review board is not ready.")
-        return self.view.board
+        return self.view
 
     def snapshot(self) -> BoardSnapshot:
         """Reuse a copy only after freshly checking live geometry and output selection."""
@@ -291,7 +291,7 @@ class CaptureSession:
 
     def _ensure_renderer(self) -> None:
         """Share native layer plots while keeping diagnostic image evidence separate."""
-        from .render import SectionRenderer
+        from .render import open_renderer
 
         if self.renderer is None:
             expected = self.revision
@@ -336,28 +336,20 @@ class CaptureSession:
                 except SourceSnapshotChanged as error:
                     raise _CaptureSuperseded(str(error)) from error
 
-            pcbnew = self.controls.parent.pcbnew
             guarded_live = getattr(self.controls, "_guard_live_board", None)
             candidate = None
             try:
-                live = identity = None
+                identity = None
                 if callable(guarded_live):
-                    # The window refuses first, with its own message. The board is
-                    # read again after its identity, so the check below also sees
-                    # one that was replaced in between.
+                    # The window refuses first, with its own message.
                     guarded_live(check_owner)
                     identity = self.controls._live_board_token(check_owner)
-                    live = guarded_live(check_owner)
-                board = (
-                    (live if live is not None else pcbnew.GetBoard())
-                    if output is None
-                    else output.board
-                )
-                check_owner()
-                candidate = SectionRenderer(
-                    board,
-                    pcbnew,
-                    appearance=self.revision[1] if self.revision else None,
+                backend = self.controls.backend
+                candidate = open_renderer(
+                    backend if output is None else output.output,
+                    backend.settings_dir(),
+                    appearance=expected[1],
+                    guard=check_owner,
                 )
                 check_owner()
                 if callable(guarded_live):
@@ -1052,18 +1044,16 @@ class ImpedanceExport:
             )
         return self.backend.info(guard)
 
-    def _guard_live_board(self, guard: Callable[[], None]) -> Any:
-        """Check board identity and lifetime on either side of a native read."""
+    def _guard_live_board(self, guard: Callable[[], None]) -> None:
+        """Refuse an open board that is not the one these settings are for."""
         with guarded(guard) as check:
             self.check_board(check)
-            return self._read_live_board(check)
+            self._check_live_board(check)
 
-    def _read_live_board(self, guard: Callable[[], None]) -> Any:
+    def _check_live_board(self, guard: Callable[[], None]) -> None:
         """Admit only the saved board already in use by fabrication."""
         self.backend.lock.check()
         self.backend.lock.admit(self._live_board_token(guard))
-        guard()
-        return self._pcbnew.GetBoard()
 
     def _live_board_token(self, guard: Callable[[], None]) -> str:
         """Identify the open board, refusing a close or reentry while KiCad answers."""
@@ -1140,6 +1130,7 @@ class ImpedanceExport:
         if self.snapshot_output(view) != plan.snapshot:
             raise ValidationError("The report output changed before capture reuse.")
         return {
+            "board_name": Path(self.board_path).name,
             "capture_cache": self._owned_capture_cache,
             "capture_identity": (
                 str(Path(self.board_path).resolve()),
@@ -1189,15 +1180,14 @@ class ImpedanceExport:
         self._forget_reports()
         view = None
         if self._selected_output_variant() is None:
-            board = self._guard_live_board(self._live_source_reader.lifetime_guard())
+            self._guard_live_board(self._live_source_reader.lifetime_guard())
         else:
             view = fabrication.get_report_view()
             self.verify_output(plan, view, layer_count)
-            board = view.board
         reports = (render or export_reports)(
             plan,
-            board,
-            self._pcbnew,
+            self.backend if view is None else view,
+            self.backend.settings_dir(),
             scratch,
             **self.export_capture_options(plan, view),
         )
@@ -1347,12 +1337,9 @@ class ImpedanceControls(ImpedanceExport):
         self.status.SetLabel(label)
         self.status.SetToolTip("")
 
-    def _read_live_board(self, guard: Callable[[], None]) -> Any:
-        """Apply the window's board-lifetime guard before reading the live PCB."""
-        get_board = getattr(self.parent, "_legacy_board", None)
-        return (
-            get_board(guard) if callable(get_board) else self.parent.pcbnew.GetBoard()
-        )
+    def _check_live_board(self, guard: Callable[[], None]) -> None:
+        """Let the window refuse a board that is not the one it was opened for."""
+        self.parent.session.check_board(guard)
 
     def _selected_output_variant(self) -> Optional[str]:
         """Distinguish ordinary boards from an explicit Default variant output."""

@@ -1,5 +1,6 @@
 """Check the reader against snapshots built from separate reads of real boards."""
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
 from typing import Any
@@ -7,9 +8,13 @@ from typing import Any
 import pytest
 
 from impedance.source_reader import SourceSnapshotReader
-from kicad_backend.swig.detached import NativeBoardOwner, empty_board
+from kicad_backend.swig.detached import empty_board
 from tests.impedance_snapshot_support import read_board, snapshot_board
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from tests.native_kicad_support import (
+    loaded_board,
+    native_bindings,
+    requires_native_plotting,
+)
 from tests.native_wx_support import isolated_native
 
 pytestmark = [
@@ -431,10 +436,10 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
         return
     pcbnew = request.getfixturevalue("native_bindings").pcbnew
     path = tmp_path / "restore.kicad_pcb"
-    owner = empty_board(pcbnew)
+    boards = ExitStack()
     reader = SourceSnapshotReader()
     reopened = None
-    board = owner.board
+    board = boards.enter_context(empty_board(pcbnew))
     track = None
     acquire = lambda _guard=None: read_board(board, pcbnew)
     try:
@@ -466,12 +471,8 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
         persisted = snapshot_board(board, pcbnew)
         reader.close()
         track = board = None
-        owner.close()
-        assert owner.closed
-        loaded = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-        owner = NativeBoardOwner(loaded, pcbnew.BOARD.__swig_destroy__)
-        board = owner.board
-        loaded = None
+        boards.close()
+        board = boards.enter_context(loaded_board(pcbnew, path))
         reopened = SourceSnapshotReader()
         reference = snapshot_board(board, pcbnew)
         fresh = reopened.read(acquire)
@@ -483,4 +484,4 @@ def test_native_edit_restore_and_board_reload_preserve_snapshot_values(
         if reopened is not None:
             reopened.close()
         track = board = None
-        owner.close()
+        boards.close()

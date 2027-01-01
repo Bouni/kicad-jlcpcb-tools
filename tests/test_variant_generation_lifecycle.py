@@ -637,11 +637,11 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         return shown
 
     serve_snapshots(monkeypatch, integration, read_snapshot)
-    rendered_boards = []
+    rendered = []
     scratch_paths = []
 
     def export(
-        _plan: Any, board: Any, _pcbnew: Any, scratch: Path, **options: Any
+        _plan: Any, output: Any, _settings_dir: str, scratch: Path, **options: Any
     ) -> Any:
         """Write real report members while observing the selected native boundary."""
         assert options["capture_cache"] is controls._owned_capture_cache
@@ -652,7 +652,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
         assert options["source_context"]() == _plan.snapshot
         appearance = options["appearance_context"]()
         assert appearance == "current-theme"
-        rendered_boards.append(board)
+        rendered.append(output)
         scratch_paths.append(scratch)
         reports = replace(_reports(scratch), appearance=appearance)
         assert options["source_context"]() == _plan.snapshot
@@ -665,7 +665,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
     assert all(not path.exists() for path in scratch_paths)
     if change_at is None:
         generation.wx.MessageBox.assert_not_called()
-        assert rendered_boards == [report_view.board]
+        assert rendered == [report_view]
         generation.assert_generated_outputs()
         with ZipFile(generation.paths["gerber_zip"]) as archive:
             assert archive.read("Required_impedance_control.xlsx") == b"workbook"
@@ -684,7 +684,7 @@ def test_impedance_reports_use_reviewed_output_variant_before_publication(
             "publication": "Validating controlled-impedance captures before publication",
         }[change_at]
         assert boundary in message
-        assert rendered_boards == ([] if change_at == "render" else [report_view.board])
+        assert rendered == ([] if change_at == "render" else [report_view])
         generation.assert_previous_outputs()
         assert generation.store.get_generation_count() == 1
         assert generation.hooks == ["pre"]

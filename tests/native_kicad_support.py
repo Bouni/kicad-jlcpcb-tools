@@ -1,6 +1,7 @@
 """Share compatible native bindings and one owned wx application per test."""
 
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,8 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Optional
 
 import pytest
+
+from kicad_backend.swig.detached import own, release
 
 from .native_wx_support import create_native_app
 from .wx_harness import load_siblings
@@ -175,6 +178,21 @@ def _native_board(
     text.SetTextThickness(pcbnew.FromMM(0.15))
     board.Add(text)
     return board
+
+
+@contextmanager
+def loaded_board(pcbnew: ModuleType, path: Path) -> Iterator[Any]:
+    """Load a board into no editor and no project, and release it afterwards.
+
+    pcbnew.LoadBoard() makes the board's project the only one KiCad has open.
+    """
+    board = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
+    assert board is not None, f"KiCad could not load {path.name}"
+    own(board)
+    try:
+        yield board
+    finally:
+        release(board)
 
 
 class Editor:

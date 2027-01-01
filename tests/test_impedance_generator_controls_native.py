@@ -16,8 +16,11 @@ from typing import Any
 import pytest
 
 from kicad_backend.swig import SwigBackend
-from kicad_backend.swig.detached import NativeBoardOwner
-from tests.native_kicad_support import native_bindings, requires_native_plotting
+from tests.native_kicad_support import (
+    loaded_board,
+    native_bindings,
+    requires_native_plotting,
+)
 from tests.native_wx_support import isolated_native, pump, run_native
 
 pytestmark = [
@@ -62,23 +65,16 @@ def _api(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
 
 
-def _load(pcbnew: Any, path: Path) -> NativeBoardOwner:
-    """Keep loaded board ownership independent of pcbnew's global editor."""
-    board = pcbnew.PCB_IO_KICAD_SEXPR().LoadBoard(str(path), None)
-    assert board is not None
-    board.SetFileName(str(path))
-    return NativeBoardOwner(board, pcbnew.BOARD.__swig_destroy__)
-
-
 @contextmanager
 def _fixture_board(pcbnew: Any, path: Path, board_format: str) -> Iterator[Any]:
     """Exercise both the supplied older board format and a native saved revision."""
     path.write_bytes(_FIXTURE.read_bytes())
     if board_format == "current":
-        with _load(pcbnew, path) as board:
+        with loaded_board(pcbnew, path) as board:
             pcbnew.PCB_IO_MGR.Save(pcbnew.PCB_IO_MGR.KICAD_SEXP, str(path), board)
         assert path.read_bytes() != _FIXTURE.read_bytes()
-    with _load(pcbnew, path) as board:
+    with loaded_board(pcbnew, path) as board:
+        board.SetFileName(str(path))
         assert len(board.Generators()) == 1
         assert len(board.GetTracks()) == 4
         yield board
@@ -142,6 +138,7 @@ def _controls(api: SimpleNamespace, frame: Any, provider: Any, dbfile: Path) -> 
     """Construct the production toolbar owner and attach real persisted storage."""
     frame.pcbnew = provider
     frame.settings = {}
+    frame.session = SimpleNamespace(check_board=lambda _guard=None: None)
 
     def prepare_copper_zones() -> bool:
         """Confirm the fixture has no zones requiring preparation."""

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from tests.impedance_snapshot_support import snapshot_board
-from tests.test_impedance_board_copy import Board
+from tests.swig_copy_doubles import Board
 
 _GENERATOR_T = 21
 
@@ -87,10 +87,12 @@ def _kicad() -> SimpleNamespace:
 
 
 class _Board(Board):
-    """A board whose enabled layers answer both Seq() and CuStack()."""
+    """A board that lists its generators as KiCad's bindings do."""
 
-    def GetEnabledLayers(self) -> Any:
-        return SimpleNamespace(Seq=lambda: self.layers, CuStack=lambda: self.layers)
+    generators: tuple[_Pointer, ...] = ()
+
+    def Generators(self) -> tuple[_Pointer, ...]:
+        return self.generators
 
 
 def _board(*, empty_patterns: int = 0) -> tuple[Board, _BoardItem]:
@@ -108,7 +110,7 @@ def _board(*, empty_patterns: int = 0) -> tuple[Board, _BoardItem]:
     board.items["GetDrawings"] = [
         _BoardItem('(gr_line (start 0 0) (end 1 0) (layer "Edge.Cuts"))')
     ]
-    board.items["Generators"] = [_Pointer() for _ in range(1 + empty_patterns)]
+    board.generators = tuple(_Pointer() for _ in range(1 + empty_patterns))
     board.GetNetClasses = lambda: {}
     board.GetDesignSettings = lambda: SimpleNamespace(
         GetTrackWidth=lambda: 200_000, GetViasDimensionsList=lambda: ()

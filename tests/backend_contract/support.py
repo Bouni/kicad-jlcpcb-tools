@@ -171,7 +171,8 @@ class Board:
     ``BOARD.Add`` adds a footprint. ``set_aux_origin(x, y)`` moves the drill
     and place file origin (nm). ``set_layers(count, names)`` gives the board
     that many copper layers and names layers, by KiCad's names. ``add_zone``
-    adds a zone that has not been filled. ``add_track`` and ``add_via`` add
+    adds a zone that has not been filled, and ``mark_zones()`` marks all of them
+    to be filled again, as KiCad does after an edit. ``add_track`` and ``add_via`` add
     copper, a via with a land on each copper layer, ``add_text(text, layer)`` a
     text, and ``add_net_class(name)`` a net class no net has.
 
@@ -193,6 +194,7 @@ class Board:
     set_aux_origin: Callable[[int, int], None]
     set_layers: Callable[[int, dict[str, str]], None]
     add_zone: Callable[[ZoneSpec], None]
+    mark_zones: Callable[[], None]
     add_track: Callable[[TrackSpec], None]
     add_via: Callable[[ViaSpec], None]
     add_text: Callable[[str, str], None]
@@ -322,6 +324,9 @@ def fake_board(
         if spec.size < ZONE_MIN_WIDTH:
             backend.unfillable.add(zone.uuid)
 
+    def mark_zones() -> None:
+        backend.zones = tuple(replace(z, needs_refill=True) for z in backend.zones)
+
     def add_track(spec: TrackSpec) -> None:
         track = modules.records.CopperTrack(
             f"track-{len(backend.copper.tracks)}",
@@ -377,6 +382,7 @@ def fake_board(
         set_aux_origin,
         set_layers,
         add_zone,
+        mark_zones,
         add_track,
         add_via,
         add_text,

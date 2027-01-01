@@ -84,7 +84,9 @@ def test_changed_completed_capture_never_replaces_archive_or_counts_generation(
     window._impedance.verify_report_captures.side_effect = ValueError(reason)
     scratch_paths = []
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         scratch_paths.append(scratch)
         return _reports(scratch)
 
@@ -191,7 +193,9 @@ def test_validation_failure_reports_its_own_stage_and_preserves_failure_safety(
         assert exception is not None
         caught_errors.append(exception)
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         """Complete image/workbook staging before the second enabled guard."""
         scratch_paths.append(scratch)
         return _reports(scratch)
@@ -287,7 +291,9 @@ def test_zone_fill_precedes_impedance_preflight_so_approval_can_match(
     window.fabrication.fill_zone_regions.side_effect = fill_zones
     window._impedance.preflight.side_effect = preflight
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         return _reports(scratch)
 
     monkeypatch.setattr(runtime, "export_impedance_reports", export)
@@ -341,7 +347,9 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
         window.fabrication.generate_geber.assert_not_called()
         return show(dialog)
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         return _reports(scratch)
 
     monkeypatch.setattr(pane, "ShowModal", show_findings)
@@ -417,7 +425,9 @@ def test_stale_review_continues_after_configure_restores_approval(
     error = _stale_review_error(runtime)
     window._impedance.preflight.side_effect = [error, plan]
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         return _reports(scratch)
 
     monkeypatch.setattr(runtime, "export_impedance_reports", export)
@@ -460,8 +470,11 @@ def test_enabled_embeds_workbook_before_scratch_cleanup(
     window, steps = _window(runtime, plan)
     paths = []
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         """Stand in for the separately tested renderer and workbook backend."""
+        assert output is window.backend, "The open board's, without variants"
         (scratch / "snippet.png").write_bytes(b"image")
         reports = _reports(scratch)
         paths.extend((reports.workbook, reports.html_report))
@@ -503,7 +516,9 @@ def test_failure_stops_publication_and_restores_controls(
     window, _steps = _window(runtime, object())
     scratch_paths = []
 
-    def export(_plan: Any, _board: Any, _pcbnew: Any, scratch: Path) -> ExportArtifacts:
+    def export(
+        _plan: Any, _output: Any, _settings_dir: str, scratch: Path
+    ) -> ExportArtifacts:
         """Leave partial files to exercise real temporary-directory cleanup."""
         scratch_paths.append(scratch)
         reports = _reports(scratch)

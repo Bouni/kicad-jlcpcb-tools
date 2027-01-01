@@ -24,7 +24,11 @@ def _write(path: Path, value: Any) -> None:
 
 def _select(directory: Path, name: str) -> None:
     """Model Preferences OK persisting a different active theme."""
-    _write(directory / "pcbnew.json", {"appearance": {"color_theme": name}})
+    preferences = {
+        "appearance": {"color_theme": name},
+        "export_svg": {"color_theme": "the last SVG export's"},
+    }
+    _write(directory / "pcbnew.json", preferences)
 
 
 def _assert_theme(actual: ThemeContext, name: str, background: str) -> None:

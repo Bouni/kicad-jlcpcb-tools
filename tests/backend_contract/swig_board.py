@@ -347,6 +347,10 @@ def swig_board(
             outline.Append(x, y)
         board.Add(zone)
 
+    def mark_zones() -> None:
+        for zone in board.Zones():
+            zone.SetNeedRefill(True)
+
     def add_copper(item: Any, net_name: str, width: float) -> None:
         net = board.FindNet(net_name)
         if net is None:
@@ -390,6 +394,7 @@ def swig_board(
         set_aux_origin,
         set_layers,
         add_zone,
+        mark_zones,
         add_track,
         add_via,
         add_text,
