@@ -13,13 +13,19 @@ from .part_preferences_test_support import Footprint
 mainwindow = support.mainwindow
 make_window = support.make_window
 
-REF, BOM, POS, LCSC = 0, 6, 7, 3
+REF, BOM, POS, LCSC, JLC, ROT = 0, 6, 7, 3, 14, 9
 
 
 def _columns(window: Any, *references: str) -> None:
     """Give the list its columns, and one row for each reference."""
     model = window.partlist_data_model
-    model.columns = {"REF_COL": REF, "BOM_COL": BOM, "POS_COL": POS}
+    model.columns = {
+        "REF_COL": REF,
+        "BOM_COL": BOM,
+        "POS_COL": POS,
+        "ROT_COL": ROT,
+        "JLC_COL": JLC,
+    }
     model.data = [[reference] for reference in references]
 
 
@@ -104,20 +110,81 @@ def test_the_lists_own_selection_change_is_not_followed(
     assert window._follow_selection.called is not own
 
 
+def _double_click(window: Any, column: int, *, on_macos: bool = False) -> Any:
+    """Double-click a cell of the row R1 in a list whose columns the user has moved.
+
+    On macOS the event only has the place where the column stands.
+    """
+    columns = [
+        SimpleNamespace(GetModelColumn=lambda model=model: model)
+        for model in (JLC, REF, LCSC, ROT, POS, BOM)
+    ]
+    window.footprint_list.GetColumns.return_value = columns
+    window.footprint_list.GetColumnPosition.side_effect = columns.index
+    (clicked,) = [each for each in columns if each.GetModelColumn() == column]
+    event = SimpleNamespace(
+        GetColumn=lambda: columns.index(clicked) if on_macos else column,
+        GetDataViewColumn=lambda: None if on_macos else clicked,
+        GetItem=lambda: "R1",
+        Skip=MagicMock(),
+    )
+    window.select_part = MagicMock()
+    window.show_footprint_details = MagicMock()
+    window.OnRowActivated(event)
+    return event
+
+
+@pytest.mark.parametrize("on_macos", [False, True])
 @pytest.mark.parametrize("column, opens", [(BOM, False), (POS, False), (LCSC, True)])
 def test_double_clicking_a_checkbox_does_not_open_the_part_selector(
-    make_window: Callable[..., Any], column: int, opens: bool
+    make_window: Callable[..., Any], column: int, opens: bool, on_macos: bool
 ) -> None:
     """The event goes on, so the list can take the second click."""
     window = make_window()
     _columns(window)
-    window.select_part = MagicMock()
-    event = SimpleNamespace(GetColumn=lambda: column, Skip=MagicMock())
 
-    window.OnRowActivated(event)
+    event = _double_click(window, column, on_macos=on_macos)
 
     assert window.select_part.called is opens
     assert event.Skip.called is not opens
+
+
+def test_a_row_activated_without_a_column_gets_a_part(
+    make_window: Callable[..., Any],
+) -> None:
+    """A key activates it so, and there is no cell to answer."""
+    window = make_window()
+    _columns(window)
+    window.footprint_list.GetColumns.return_value = []
+    window.select_part = MagicMock()
+    event = SimpleNamespace(GetColumn=lambda: -1, GetDataViewColumn=lambda: None)
+
+    window.OnRowActivated(event)
+
+    window.select_part.assert_called_once_with()
+
+
+@pytest.mark.parametrize("on_macos", [False, True])
+@pytest.mark.parametrize("column", [JLC, ROT])
+@pytest.mark.parametrize("sign_help", ["Turned 90°.", ""])
+def test_double_clicking_a_sign_or_a_rotation_opens_what_is_behind_it(
+    make_window: Callable[..., Any], sign_help: str, column: int, on_macos: bool
+) -> None:
+    """A row without a sign has no details, so it gets a part like any other cell.
+
+    No row has one without the check, whose rotations are correction rules then.
+    """
+    window = make_window()
+    _columns(window)
+    window.partlist_data_model.get_sign_help = lambda _item: sign_help
+    window.partlist_data_model.get_key = lambda item: f"key of {item}"
+
+    _double_click(window, column, on_macos=on_macos)
+
+    assert window.show_footprint_details.called is bool(sign_help)
+    assert window.select_part.called is not bool(sign_help)
+    if sign_help:
+        window.show_footprint_details.assert_called_once_with("key of R1")
 
 
 @pytest.mark.parametrize(

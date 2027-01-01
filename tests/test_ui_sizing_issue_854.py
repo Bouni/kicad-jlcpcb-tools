@@ -99,6 +99,7 @@ class _TopLevelWindow:
         self.IsMaximized = MagicMock(return_value=False)
         self.IsIconized = MagicMock(return_value=False)
         self.IsFullScreen = MagicMock(return_value=False)
+        self.GetParent = MagicMock(return_value=None)
         self.FromDIP = lambda value: value
         self.ToDIP = lambda value: value
         for name in ("SetAcceleratorTable", "SetSizeHints", "Centre", "Destroy"):

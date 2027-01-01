@@ -278,6 +278,7 @@ def hover(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         7,
         lambda item: getattr(item, "help_text", state.help_text),
         row_help,
+        {5: lambda item: f"about this cell of {item.name}"},
     )
 
     def poll(seconds: float = 0.1) -> None:
@@ -354,6 +355,28 @@ def test_type_help_is_based_on_model_column_including_blank_type(
     assert not hover.state.standard_shown
     hover.poll(0.7)
     assert len(hover.visible()) == 1
+
+
+def test_a_column_with_help_of_its_own_shows_it_in_place_of_the_rows(
+    hover: SimpleNamespace,
+) -> None:
+    """The help follows the pointer between such a cell and the rest of the row."""
+    hover.control.row = SimpleNamespace(
+        IsOk=lambda: True, name="Q1", help_text="Standard assembly required"
+    )
+    shown = []
+    for column in (5, 2, 5):
+        hover.control.column = SimpleNamespace(
+            GetModelColumn=lambda column=column: column
+        )
+        hover.poll()
+        shown.append(hover.state.help_shown)
+    assert shown == [
+        "about this cell of Q1",
+        "Standard assembly required",
+        "about this cell of Q1",
+    ]
+    assert hover.visible() == []
 
 
 def test_empty_table_never_displays_type_or_standard_help(

@@ -311,6 +311,7 @@ def mainwindow_stubs(
         "derive_params": {"params_for_part": lambda _details: "params"},
         "enrichment.providers": {"LCSCAssemblyMetadataProvider": object},
         "fabrication": {"Fabrication": object},
+        "footprint_details_dialog": {"FootprintDetailsDialog": object},
         "generation_review_dialog": {"GenerationReviewDialog": object},
         "helpers": {
             "PLUGIN_PATH": str(ROOT),
@@ -406,6 +407,8 @@ def attach_session(window: Any, backend: Any = None) -> Any:
     )
     # The list's one column whose title follows a setting.
     window.correction_column = MagicMock()
+    window.jlc_column = MagicMock()
+    window._footprint_details = None
     return window
 
 

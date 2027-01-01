@@ -47,6 +47,11 @@ class BoardPart:
         """The pads' ``verdicts.verdict_key``: their geometry plus the pin functions."""
         return verdict_key(self.pads)
 
+    @property
+    def kept_under(self) -> tuple[str, str]:
+        """What the project keeps the part's verdict and the user's own turn under."""
+        return self.lcsc, self.footprint_hash
+
 
 def lcsc_value(component: ComponentRecord) -> str:
     """Return the LCSC part number the footprint's own fields assign, or "" for none.
@@ -79,6 +84,14 @@ def _to_local(
         x_nm - anchor_x, y_nm - anchor_y, component.orientation_deg
     )
     return round(local_x) / NM_PER_MM, round(local_y) / NM_PER_MM
+
+
+def local_point(
+    point_nm: tuple[int, int], component: ComponentRecord
+) -> tuple[float, float]:
+    """Return a board point in the frame of ``footprint_pads``, in mm."""
+    x, y = _to_local(*point_nm, component)
+    return x, -y if component.side == "bottom" else y
 
 
 def is_soldered(pad: Any) -> bool:

@@ -27,7 +27,12 @@ from .partselector_columns import (
     SORTABLE_COLUMN_INDEX_TO_DB,
 )
 from .value_normalize import sign_spellings
-from .window_layout import get_column_widths, restore_column_widths, to_dip
+from .window_layout import (
+    get_column_widths,
+    restore_column_widths,
+    restore_size,
+    to_dip,
+)
 
 if TYPE_CHECKING:
     from .mainwindow import JLCPCBTools
@@ -704,7 +709,9 @@ class PartSelectorDialog(wx.Dialog):
 
         self.SetSizer(layout)
         settings = self.parent.settings.get("partselector", {})
-        self._normal_size = self._restore_size(settings.get("size"))
+        self._normal_size = restore_size(
+            self, settings.get("size"), (1400, 800), (1100, 600)
+        )
         self.Layout()
         self.Centre(wx.BOTH)
         restore_column_widths(
@@ -724,44 +731,6 @@ class PartSelectorDialog(wx.Dialog):
         self.window = getattr(parent, "window", parent)
         self.scale_factor = getattr(parent, "scale_factor", 1.0)
         self.project_path = getattr(parent, "project_path", "")
-
-    def _restore_size(self, size: object) -> list[int]:
-        """Restore bounded normal geometry without passing untrusted sizes to wx."""
-        default = [1400, 800]
-        available = HighResWxSize(self, wx.Size(*default))
-        display = wx.Display.GetFromWindow(self.parent)
-        if display == wx.NOT_FOUND and wx.Display.GetCount():
-            display = 0
-        if display != wx.NOT_FOUND:
-            work_area = wx.Display(display).GetClientArea().GetSize()
-            if all(value > 0 for value in work_area):
-                available = work_area
-            else:
-                size = default
-        else:
-            size = default
-        if not (
-            isinstance(size, list)
-            and len(size) == 2
-            and all(type(value) is int and value > 0 for value in size)
-        ):
-            size = default
-        maximum = [max(1, value) for value in to_dip(self, available)]
-        minimum = [min(value, limit) for value, limit in zip((1100, 600), maximum)]
-        size = [
-            min(max(value, floor), limit)
-            for value, floor, limit in zip(size, minimum, maximum)
-        ]
-        pixel_sizes = []
-        for logical_size in (minimum, size):
-            pixels = HighResWxSize(self, wx.Size(*logical_size))
-            # Fractional DPI conversion can round past the available work area.
-            pixel_sizes.append(
-                wx.Size(min(pixels[0], available[0]), min(pixels[1], available[1]))
-            )
-        self.SetSizeHints(pixel_sizes[0], wx.DefaultSize)
-        self.SetSize(pixel_sizes[1])
-        return size
 
     def _remember_normal_size(self) -> None:
         """Cache geometry only while the window is in its normal state."""

@@ -437,10 +437,8 @@ def test_the_package_origin_can_only_be_chosen_with_the_footprint_check() -> Non
 
 def test_the_footprint_check_ships_turned_off() -> None:
     """A new installation places parts by the correction rules until the user chooses."""
-    assert shipped_defaults()["jlcfootprint"] == {
-        "enabled": False,
-        "exact_origin": False,
-    }
+    shipped = shipped_defaults()["jlcfootprint"]
+    assert (shipped["enabled"], shipped["exact_origin"]) == (False, False)
 
 
 def test_the_footprint_check_is_off_in_older_settings() -> None:

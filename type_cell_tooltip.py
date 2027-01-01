@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import logging
 import time
+from typing import Optional
 
 import wx
 import wx.dataview as dv
@@ -21,11 +22,14 @@ class TypeCellTooltip:
         type_column: int,
         get_row_help: Callable[[dv.DataViewItem], str],
         set_row_help: Callable[[str], None],
+        column_help: Optional[Mapping[int, Callable[[dv.DataViewItem], str]]] = None,
     ) -> None:
         self.control = control
         self.type_column = type_column
         self.get_row_help = get_row_help
         self.set_row_help = set_row_help
+        # The columns with help of their own, in place of the row's.
+        self.column_help = column_help or {}
         self._popup = None
         self._pointer = None
         self._hover_started = None
@@ -104,7 +108,10 @@ class TypeCellTooltip:
             return
         if column is None or column.GetModelColumn() != self.type_column:
             self._clear_type_help()
-            self.set_row_help(self.get_row_help(item))
+            get_help = self.get_row_help
+            if column is not None:
+                get_help = self.column_help.get(column.GetModelColumn(), get_help)
+            self.set_row_help(get_help(item))
             return
 
         # Library type and assembly eligibility describe separate things.

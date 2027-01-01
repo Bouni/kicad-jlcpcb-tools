@@ -102,6 +102,8 @@ from .events import (
 )
 from .fabrication import Fabrication
 from .fabrication_archive import ArchiveEntry
+from .footprint_details_dialog import FootprintDetailsDialog
+from .footprint_menu import append_footprint_menu
 from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
@@ -127,6 +129,8 @@ from .impedance.integration import (
 from .impedance.model import ValidationError as ImpedanceValidationError
 from .impedance.service import export_reports as export_impedance_reports
 from .inclusion_checkboxes import InclusionCheckboxes
+from .jlcfootprint.detail import PartDetail
+from .jlcfootprint.presentation import Sign
 from .kicad_backend import (
     BOARD_REPLACED_REASON,
     BoardChanged,
@@ -161,7 +165,7 @@ from .window_layout import get_column_widths, restore_column_widths
 FOOTPRINT_COLUMN_KEYS = {
     index: key
     for key, index in PartListDataModel.columns.items()
-    if key not in {"TRAILING_SPACER_COL", "STANDARD_ONLY_COL", "ENRICH_COL"}
+    if key not in {"TRAILING_SPACER_COL", "STANDARD_ONLY_COL", "ENRICH_COL", "JLC_COL"}
 }
 
 SCHEMATIC_PRE_WRITE_BACKUP_ZIP = "schematics-before-plugin-attributes.zip"
@@ -413,6 +417,7 @@ class JLCPCBTools(wx.Frame):
         # "Select Part" while one is open re-targets it instead of opening a
         # second window.
         self._part_selector = None
+        self._footprint_details: Optional[FootprintDetailsDialog] = None
         self._why_standard_dialog = None
         self.bom_estimator_decision = None
         self.assembly_lookup = AssemblyMetadataLookup(
@@ -745,6 +750,16 @@ class JLCPCBTools(wx.Frame):
         type = self.footprint_list.AppendTextColumn(
             "Type", 4, width=100, mode=dv.DATAVIEW_CELL_INERT, align=wx.ALIGN_CENTER
         )
+        # Shown only while the footprint check is on.
+        self.jlc_column = self.footprint_list.AppendTextColumn(
+            "JLC",
+            PartListDataModel.columns["JLC_COL"],
+            width=HighResWxSize(self.window, wx.Size(36, -1)).GetWidth(),
+            mode=dv.DATAVIEW_CELL_INERT,
+            align=wx.ALIGN_CENTER,
+            flags=0,
+        )
+        self.jlc_column.SetHidden(True)
         self.footprint_list.AppendTextColumn(
             "Std",
             PartListDataModel.columns["STANDARD_ONLY_COL"],
@@ -805,6 +820,7 @@ class JLCPCBTools(wx.Frame):
         pos.SetSortable(False)
         dnp.SetSortable(True)
         self.correction_column.SetSortable(True)
+        self.jlc_column.SetSortable(True)
         side.SetSortable(True)
         params.SetSortable(True)
         trailing_spacer.SetSortable(False)
@@ -959,11 +975,13 @@ class JLCPCBTools(wx.Frame):
             self._set_inclusion,
             lambda: self._follow_selection(expand=False),
         )
+        jlc_column = PartListDataModel.columns["JLC_COL"]
         self._type_cell_tooltip = TypeCellTooltip(
             self.footprint_list,
             PartListDataModel.columns["TYPE_COL"],
             self.partlist_data_model.get_assembly_tooltip,
             self._set_assembly_tooltip,
+            {jlc_column: self.partlist_data_model.get_sign_help},
         )
         self.bom_estimator_controller = BomEstimatorController(
             read_parts=self.read_assembly_parts,
@@ -1038,15 +1056,52 @@ class JLCPCBTools(wx.Frame):
         footprints = self.session.footprints
         if not (footprints.running or footprints.problem):
             return
-        text = self._correction_text(self.library.read_correction_data().corrections)
+        cells = self._correction_cells(self.library.read_correction_data().corrections)
         # The board as last read: asking KiCad for it here could find another
         # one open, which locks the window, with nothing done by the user.
         wanted = set(keys)
         for component in self.session.board.components:
             if component.key in wanted:
                 self.partlist_data_model.set_correction(
-                    component.key, text(part_facts(component))
+                    component.key, *cells(part_facts(component))
                 )
+        if self._footprint_details is not None:
+            self._footprint_details.refresh()
+
+    def show_footprint_details(self, key: str) -> None:
+        """Show how a listed part lies on JLC's footprint, until the user closes it."""
+        footprints = self.session.footprints
+
+        def read() -> Optional[PartDetail]:
+            corrections = self.library.read_correction_data().corrections
+            return footprints.detail(key, corrections)
+
+        detail = read()
+        if detail is None:
+            self.logger.warning(
+                "There are no details of that part to show: rest the mouse on its "
+                "sign to read why."
+            )
+            return
+        with FootprintDetailsDialog(
+            self, footprints, read, detail, self._show_footprint_action, self.settings
+        ) as dialog:
+            self._footprint_details = dialog
+            try:
+                dialog.ShowModal()
+            finally:
+                self._footprint_details = None
+            dialog.remember_size()
+        try:
+            self.save_settings()
+        except OSError:
+            self.logger.exception("Unable to save window layout")
+
+    def _show_footprint_action(self, messages: Iterable[Message]) -> None:
+        """Log what an action of the footprint check says, and list the board it read."""
+        self._log_messages(messages)
+        with self._reading_once(self.session.board):
+            self._refresh_footprints_preserving_selection()
 
     def _log_messages(self, messages: Iterable[Message]) -> None:
         """Log the lines an operation returned, at their own level."""
@@ -2501,44 +2556,49 @@ class JLCPCBTools(wx.Frame):
         if not references:
             return
         board = self.session.held_board()
-        correction_text = self._correction_texts(board)
+        cells = self._current_correction_cells(board)
         for reference in references:
             for component in board.by_reference(reference):
                 self.partlist_data_model.set_correction(
-                    component.key, correction_text(part_facts(component))
+                    component.key, *cells(part_facts(component))
                 )
 
-    def _correction_texts(
+    def _current_correction_cells(
         self, board: BoardSnapshot
-    ) -> Callable[[dict[str, Any]], str]:
-        """Return what gives the Correction cell of a part on this board.
+    ) -> Callable[[dict[str, Any]], tuple[str, Sign]]:
+        """Return what gives the Correction and JLC cells of a part on this board.
 
-        The column is called Rotation while the footprint check is on.
+        While the footprint check is on, the first is called Rotation. The
+        second is only there then.
         """
         checked = self.session.footprints.refresh(board)
         self.correction_column.SetTitle("Rotation" if checked else "Correction")
+        self.jlc_column.SetHidden(not checked)
         snapshot = self.library.read_correction_data()
         self.update_correction_status(snapshot)
-        return self._correction_text(snapshot.corrections)
+        return self._correction_cells(snapshot.corrections)
 
-    def _correction_text(
+    def _correction_cells(
         self, corrections: Optional[Sequence[Correction]]
-    ) -> Callable[[dict[str, Any]], str]:
-        """Return what gives the text of a part's Correction cell under these rules.
+    ) -> Callable[[dict[str, Any]], tuple[str, Sign]]:
+        """Return what gives a part's Correction and JLC cells under these rules.
 
-        It is the turn the footprint check gives the part, or else its rule.
+        They are the turn the footprint check gives the part, or else its rule,
+        and the check's sign.
         """
         footprints = self.session.footprints
 
-        def text(part: dict[str, Any]) -> str:
-            turn = footprints.text(part["key"])
-            if turn is not None:
-                return turn
-            if corrections is None:
-                return "Unresolved"
-            return self.get_correction(part, corrections)
+        def cells(part: dict[str, Any]) -> tuple[str, Sign]:
+            text = footprints.text(part["key"])
+            if text is None:
+                text = (
+                    "Unresolved"
+                    if corrections is None
+                    else self.get_correction(part, corrections)
+                )
+            return text, footprints.sign(part, corrections)
 
-        return text
+        return cells
 
     def update_correction_status(self, snapshot: CorrectionSnapshot) -> None:
         """Show aggregate readiness; detailed repair diagnostics stay in the manager."""
@@ -2606,8 +2666,9 @@ class JLCPCBTools(wx.Frame):
         """Read a complete project view, allowing the caller to recover storage errors."""
         board = self._read_board()
         parts = self.store.rows(board)
-        correction_text = self._correction_texts(board)
+        correction_cells = self._current_correction_cells(board)
         entries = []
+        signs = {}
         for part in parts:
             # Warm all live assignments before view filters, for every stock consumer.
             details = self._catalog_get_part_details(part["lcsc"], refresh_rows=False)
@@ -2618,6 +2679,8 @@ class JLCPCBTools(wx.Frame):
             if self.hide_pos_parts and part["exclude_from_pos"]:
                 continue
             enrichment_status = self._get_enrichment_status_label(part)
+            correction, sign = correction_cells(part)
+            signs[part["key"]] = sign
             row = [
                 part["reference"],
                 part["value"],
@@ -2628,7 +2691,7 @@ class JLCPCBTools(wx.Frame):
                 part["exclude_from_bom"],
                 part["exclude_from_pos"],
                 int(part["is_dnp"]),
-                correction_text(part),
+                correction,
                 # The model shows layer "0" as TOP and any other as BOT. B.Cu
                 # is 2 from KiCad 9 on (31 before), but only the zero matters.
                 "0" if part["side"] == "top" else "2",
@@ -2637,7 +2700,7 @@ class JLCPCBTools(wx.Frame):
                 "",  # bom price label
             ]
             entries.append((row, part, enrichment_status == "Pending"))
-        self.partlist_data_model.ReplaceAll(entries)
+        self.partlist_data_model.ReplaceAll(entries, signs)
         wx.PostEvent(self, BomDataChangedEvent(source="populate_footprint_list"))
         self._note_repeated_field_names()
 
@@ -3124,14 +3187,45 @@ class JLCPCBTools(wx.Frame):
         self.settings.update(saved)
 
     def OnRowActivated(self, event: Any) -> None:
-        """Assign a part to a double-clicked row, unless its checkboxes were clicked."""
+        """Assign a part to a double-clicked row, unless a cell has its own answer.
+
+        The checkboxes take the click themselves. The footprint check's sign and
+        the rotation it gave open what is behind them; without the check no row
+        has a sign.
+        """
         columns = self.partlist_data_model.columns
-        if event.GetColumn() in (columns["BOM_COL"], columns["POS_COL"]):
+        column = self._activated_column(event)
+        if column in (columns["BOM_COL"], columns["POS_COL"]):
             # Windows makes the second click a click on the checkbox only when
             # nothing handles the double-click.
             event.Skip()
-            return
-        self.select_part()
+        elif column in (
+            columns["JLC_COL"],
+            columns["ROT_COL"],
+        ) and self.partlist_data_model.get_sign_help(event.GetItem()):
+            self.show_footprint_details(
+                self.partlist_data_model.get_key(event.GetItem())
+            )
+        else:
+            self.select_part()
+
+    def _activated_column(self, event: Any) -> Optional[int]:
+        """Return the model's column of a double-clicked cell, None for a key.
+
+        macOS only says at which place the column stands, and the user can move it.
+        """
+        column = event.GetDataViewColumn()
+        if column is None:
+            place = event.GetColumn()
+            column = next(
+                (
+                    each
+                    for each in self.footprint_list.GetColumns()
+                    if self.footprint_list.GetColumnPosition(each) == place
+                ),
+                None,
+            )
+        return None if column is None else column.GetModelColumn()
 
     def OnListKey(self, event: Any) -> None:
         """Assign a part on Enter; Space is the key that changes a checkbox.
@@ -4242,8 +4336,27 @@ class JLCPCBTools(wx.Frame):
             wx.EVT_MENU, self.save_selected_part_preferences, save_part_preferences
         )
 
+        if self.session.footprints.wanted:
+            append_footprint_menu(
+                right_click_menu,
+                self,
+                self.session.footprints,
+                self._selected_with_lcsc(),
+                self.show_footprint_details,
+                self._show_footprint_action,
+            )
+
         self.footprint_list.PopupMenu(right_click_menu)
         right_click_menu.Destroy()  # destroy to avoid memory leak
+
+    def _selected_with_lcsc(self) -> list[str]:
+        """Return the keys of the selected parts that have an LCSC number."""
+        model = self.partlist_data_model
+        return [
+            model.get_key(item)
+            for item in self.footprint_list.GetSelections()
+            if model.get_lcsc(item)
+        ]
 
     def init_logger(self):
         """Initialize logger to log into textbox."""

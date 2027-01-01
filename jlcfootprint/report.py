@@ -7,7 +7,7 @@ works on them as one group.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 from typing import Any, NamedTuple, Optional
@@ -38,9 +38,27 @@ class Rule(NamedTuple):
     offset: tuple[float, float] = (0.0, 0.0)
     source: str = "fpt"
 
+    @classmethod
+    def of(cls, match: Any) -> Optional[Rule]:
+        """Return what the ``CorrectionMatch`` of a part does to it, None for no match."""
+        if match is None:
+            return None
+        rule = match.correction
+        return cls(rule.rotation, rule.offset, match.source)
+
+    @property
+    def matched_by(self) -> str:
+        """Say what the rule was matched by."""
+        return _MATCHED_BY[self.source]
+
+    @property
+    def shift(self) -> str:
+        """Say how far the rule moves the part, to follow what it does otherwise."""
+        return ", moved {:g}/{:g} mm".format(*self.offset) if any(self.offset) else ""
+
     @property
     def text(self) -> str:
-        """Say what the rule does to the part."""
+        """Say what the rule did to the part."""
         done = []
         if self.turn:
             done.append(f"turned it {self.turn}°")
@@ -161,9 +179,7 @@ class CplPlacement:
         """Say what happens to a part the check gives no turn."""
         if self.rule is None:
             return "it keeps KiCad's angle, as no correction rule matches it"
-        return (
-            f"your correction rule for {_MATCHED_BY[self.rule.source]} {self.rule.text}"
-        )
+        return f"your correction rule for {self.rule.matched_by} {self.rule.text}"
 
 
 def turn_matters(checked: CheckedPart) -> bool:
@@ -198,6 +214,13 @@ def grouped(
         # A panel repeats every reference once per board.
         names[reference] = None
     return {placement: tuple(names) for placement, names in groups.values()}
+
+
+def some_of(references: Sequence[str]) -> str:
+    """Return the references as text, the first six of a long list and how many follow."""
+    if len(references) <= 6:
+        return ", ".join(references)
+    return f"{', '.join(references[:6])} and {len(references) - 6} more"
 
 
 def summary_lines(groups: Mapping[CplPlacement, tuple[str, ...]]) -> list[str]:

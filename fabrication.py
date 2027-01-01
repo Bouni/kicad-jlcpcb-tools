@@ -755,10 +755,7 @@ class Fabrication:
                     component, board.aux_origin_nm, turn, origin, identity
                 )
             rows.append(row)
-            rule = match and Rule(
-                match.correction.rotation, match.correction.offset, match.source
-            )
-            placement = CplPlacement.of(part, origin is not None, rule)
+            placement = CplPlacement.of(part, origin is not None, Rule.of(match))
             placements.append((component.reference, placement))
         return tuple(rows), tuple(placements)
 

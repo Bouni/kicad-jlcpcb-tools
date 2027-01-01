@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from jlcfootprint.presentation import BLANK
 from tests import swig_doubles
 from tests.correction_test_support import seed_raw
 from tests.part_preferences_test_support import Board, Footprint
@@ -135,7 +136,7 @@ def test_assigning_a_part_refreshes_its_correction_cell(
 
     assert part.field.GetText() == "C12345"
     window.partlist_data_model.set_correction.assert_called_once_with(
-        part.uuid, PART_RULE
+        part.uuid, PART_RULE, BLANK
     )
     window.partlist_data_model.ReplaceAll.assert_not_called()
 
@@ -151,7 +152,7 @@ def test_removing_a_part_number_refreshes_its_correction_cell(
 
     assert part.field.GetText() == ""
     window.partlist_data_model.set_correction.assert_called_once_with(
-        part.uuid, FAMILY_RULE
+        part.uuid, FAMILY_RULE, BLANK
     )
 
 
@@ -180,7 +181,7 @@ def test_pasting_a_part_number_refreshes_its_correction_cell(
 
     assert part.field.GetText() == "C12345"
     window.partlist_data_model.set_correction.assert_called_once_with(
-        part.uuid, PART_RULE
+        part.uuid, PART_RULE, BLANK
     )
 
 
@@ -196,7 +197,7 @@ def test_an_applied_part_preference_refreshes_its_correction_cell(
 
     assert part.field.GetText() == "C12345"
     window.partlist_data_model.set_correction.assert_called_once_with(
-        part.uuid, PART_RULE
+        part.uuid, PART_RULE, BLANK
     )
 
 
@@ -213,6 +214,6 @@ def test_refresh_shows_unresolved_and_the_status_when_storage_needs_repair(
     )
 
     window.partlist_data_model.set_correction.assert_called_once_with(
-        part.uuid, "Unresolved"
+        part.uuid, "Unresolved", BLANK
     )
     assert window.correction_status.IsShown()

@@ -79,9 +79,22 @@ def named_pads(pads: list[Pad]) -> list[Pad]:
     return [pad for pad in pads if pad.number]
 
 
+# Where between two microns a length rounds up, as a fraction of a micron.  Turning
+# a footprint off a multiple of 90 degrees moves KiCad's own footprint-relative pad
+# positions by a nanometre, and by a few more after many turns.  Footprints put pads
+# on half microns (a SOT-23's 0.9375 mm), so a boundary there would change the hash
+# with the turn.  No pad centre in KiCad's footprint libraries lies within 0.02 um of
+# this one: it is midway between the 0.25 um and 0.3 um that they do use.
+ROUNDS_UP_AT = 0.275
+
+
 def _quantised(value: float) -> float:
-    """Round to 0.001 mm and normalise -0.0 to 0.0 so equal geometry hashes equally."""
-    return round(float(value), 3) + 0.0
+    """Return ``value`` (mm) in whole microns, the same for +0.0 and -0.0.
+
+    The size is rounded and the sign put back, so a mirrored pad rounds as its twin.
+    """
+    microns = math.floor(abs(float(value)) * 1000.0 + 1.0 - ROUNDS_UP_AT)
+    return math.copysign(microns / 1000.0, value) + 0.0
 
 
 def pad_hash(pads: Sequence[Pad]) -> str:
@@ -94,11 +107,11 @@ def pad_hash(pads: Sequence[Pad]) -> str:
     the hash.  Other shape changes do not, because the fit judges every other pad
     by its box alone; a custom pad's primitives are not covered.  Pin functions do not:
     the hash identifies the copper, and a part's polarity is worked out from its
-    pin functions each time rather than stored under the hash.  Order independent,
-    0.001 mm quantised, stable across processes and Python versions (blake2b,
-    8-byte digest).  It is meant as a persistent key, so anything stored under it
-    is found again only while the hash stays the same: changing what it covers
-    orphans every stored result.
+    pin functions each time rather than stored under the hash.  Order independent, in
+    whole microns (rounded at :data:`ROUNDS_UP_AT`), stable across processes and
+    Python versions (blake2b, 8-byte digest).  It is meant as a persistent key, so
+    anything stored under it is found again only while the hash stays the same:
+    changing what it covers orphans every stored result.
     """
     rows = []
     for pad in pads:
@@ -210,14 +223,15 @@ def pad_pitch(pads: list[Pad]) -> Optional[float]:
     between its two nearest terminals, in millimetres, on a KiCad footprint or a
     JLC drawing alike.  None when fewer than two distinct numbers carry a
     position, so a one-pad drawing reports nothing rather than zero.  Pads sharing
-    a number (a DPAK's tab and its stub) are one terminal and never set the pitch.
+    a number (a DPAK's tab and its stub) are one terminal and never set the pitch,
+    and neither do pads drawn on the same spot (a USB-C receptacle's A1 and B12).
     """
     named = named_pads(pads)
     distances = [
         math.hypot(one.x - other.x, one.y - other.y)
         for index, one in enumerate(named)
         for other in named[index + 1 :]
-        if one.number != other.number
+        if one.number != other.number and (one.x, one.y) != (other.x, other.y)
     ]
     return min(distances) if distances else None
 

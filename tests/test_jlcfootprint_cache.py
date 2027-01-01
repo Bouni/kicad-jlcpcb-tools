@@ -10,7 +10,7 @@ import time
 import pytest
 
 from jlcfootprint.boardfile import footprint_pads, parse_kicad_pcb
-from jlcfootprint.cache import NONE_RETRY_S, SCHEMA_VERSION, Cache
+from jlcfootprint.cache import NONE_RETRY_S, SCHEMA_VERSION, Cache, clear_file
 from jlcfootprint.easyeda_parse import (
     ComponentRecord,
     FootprintRecord,
@@ -224,15 +224,53 @@ def test_a_footprint_with_only_unreadable_pads_is_kept(cache, on_its_own):
     assert (kept.status, kept.pads, kept.skipped_pads) == ("ok", [], 3)
 
 
-def test_forget_and_clear(cache):
-    """Forgetting a part keeps its footprint; clearing drops everything."""
-    cache.store(recorded("C2132"), now=1)
-    cache.forget("C2132")
-    assert cache.part("C2132") is None
-    assert cache.counts() == {"parts": 0, "packages": 1}
+def test_clear(cache):
+    """Clearing drops every part and every footprint."""
     cache.store(recorded("C2132"), now=1)
     cache.clear()
     assert cache.counts() == {"parts": 0, "packages": 0}
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        sqlite3.DatabaseError("file is not a database"),
+        sqlite3.OperationalError("unsupported file format"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+    ],
+)
+def test_a_damaged_file_is_deleted_when_cleared(cache, monkeypatch, problem):
+    """SQLite and Python report damage in several ways."""
+
+    def clear(_cache):
+        raise problem
+
+    monkeypatch.setattr(Cache, "clear", clear)
+    clear_file(cache.path)
+    assert not Path(cache.path).exists()
+
+
+def test_a_part_that_names_another_symbol_needs_it(cache):
+    """The pins it had are the old one's."""
+    cache.store(recorded("C2286"), now=1)
+    assert cache.needs("C2286") == set()
+    cache.store_lookup("C2286", "another", recorded("C2286").puuid, now=2)
+    assert cache.needs("C2286") == {"symbol"}
+
+
+def test_a_symbol_that_never_came_is_not_kept_once_none_is_named(cache):
+    """Nothing would ask for it any more, and the part would wait for it for good."""
+    cache.store_lookup("C1", "sym-1", "fp-1", now=1)
+    cache.store_lookup("C1", "", "fp-1", now=2)
+    assert cache.needs("C1") == {"footprint"}
+
+
+def test_a_lookup_that_names_another_footprint_asks_for_the_symbol_again(cache):
+    """EasyEDA can have redrawn the symbol with it, and keeps the symbol's uuid then."""
+    cache.store(recorded("C2286"), now=1)
+    uuid = cache.part("C2286").record.symbol_uuid
+    cache.store_lookup("C2286", uuid, "another", now=2)
+    assert cache.needs("C2286", now=2) == {"footprint", "symbol"}
 
 
 def test_needs_follows_a_live_row_through_its_pieces(cache):
@@ -271,7 +309,7 @@ def test_needs_follows_a_live_row_through_its_pieces(cache):
     assert part.record.symbol_pins == symbol.pins
     assert part.record.symbol_shapes == symbol.shapes
     assert part.record.package_name == record.package_name
-    assert part.fetched_at == 12
+    assert (part.fetched_at, part.footprint_fetched_at) == (12, 11)
     assert not cache.store_symbol("C9", symbol, now=12)
     # A part whose lookup named no symbol is complete once its footprint is in.
     cache.store_lookup("C2", "", "fp-1", now=10)

@@ -631,7 +631,7 @@ def test_main_type_hover_uses_existing_column_and_live_assembly_metadata(
     window = _open_main(monkeypatch, {})
 
     install.assert_called_once()
-    control, column, get_row_help, set_row_help = install.call_args.args
+    control, column, get_row_help, set_row_help, column_help = install.call_args.args
     assert control is window.footprint_list
     assert column == _column_by_title(control, "Type").GetModelColumn()
     assert _column_by_title(control, "Type").sortable
@@ -644,6 +644,9 @@ def test_main_type_hover_uses_existing_column_and_live_assembly_metadata(
         window.partlist_data_model.get_assembly_tooltip.return_value = value
         assert get_row_help(item) == value
     window.partlist_data_model.get_assembly_tooltip.assert_called_with(item)
+
+    jlc = _column_by_title(control, "JLC").GetModelColumn()
+    assert column_help == {jlc: window.partlist_data_model.get_sign_help}
 
     displayed = {"text": None}
     body = window._footprint_list_main_window
@@ -712,6 +715,7 @@ def test_main_empty_refresh_clears_type_help_before_resetting_rows(
             _type_column: int,
             _get_row_help: Callable[[Any], str],
             set_row_help: Callable[[str], None],
+            _column_help: dict[int, Callable[[Any], str]],
         ) -> None:
             self.pending = False
             self.visible = False

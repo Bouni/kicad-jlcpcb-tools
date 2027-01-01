@@ -13,7 +13,7 @@ stored drawing are read against it; it is (0, 0) for Pro text.
 No row expires on a timer; ``needs`` decides what is fetched again.  A ``none``
 row (EasyEDA has nothing for the part) is looked up again after 30 days, an
 ``error`` row (a failed fetch) the next time the part is checked, and an ``ok``
-row never, until ``forget`` or ``clear`` drops it.  A row is filled in steps: the
+row only when the user asks for it.  A row is filled in steps: the
 batch lookup writes the uuids, the footprint and the symbol documents follow, and
 ``needs`` says which piece is still missing.
 
@@ -27,6 +27,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 import json
+import os
 import sqlite3
 import time
 from typing import Any, Optional
@@ -98,6 +99,8 @@ class CachedPart:
 
     record: ComponentRecord
     fetched_at: int
+    # Part numbers share footprints, so this one can be older than the part.
+    footprint_fetched_at: Optional[int] = None  # None without a footprint
 
 
 def compress(shapes: list[str]) -> Optional[bytes]:
@@ -257,7 +260,11 @@ class Cache:
                 float(package["origin_x"]),
                 float(package["origin_y"]),
             )
-        return CachedPart(record=record, fetched_at=int(row["fetched_at"]))
+        return CachedPart(
+            record=record,
+            fetched_at=int(row["fetched_at"]),
+            footprint_fetched_at=package and int(package["fetched_at"]),
+        )
 
     def has_package(self, puuid: str) -> bool:
         """Return True when a footprint with this uuid is stored."""
@@ -334,8 +341,12 @@ class Cache:
         *,
         package_name: str = "",
     ) -> None:
-        """Store what the batch lookup knows about a part: its uuids and package name, no drawings yet.
+        """Store what the batch lookup knows about a part: its uuids and package name.
 
+        A symbol the row already has stays unless the lookup names another symbol or
+        another footprint, so a part looked up again can be judged before its drawings
+        are fetched again.  EasyEDA can have redrawn the symbol for the new footprint
+        under the uuid it had, and the old pins may not fit its pads.
         A part with no symbol uuid gets an empty pin list, so ``needs`` never asks
         for a symbol that does not exist.  The package name stands in for the
         footprint document's own, should that document carry none, as
@@ -354,7 +365,13 @@ class Cache:
             "fetched_at": fetched_at,
         }
         with closing(self.connect()) as con, con:
-            _upsert(con, "lcsc_map", _LCSC_COLUMNS, row)
+            known = con.execute(
+                "SELECT symbol_uuid, symbol_pins_json, symbol_blob FROM lcsc_map"
+                " WHERE lcsc = ? AND symbol_pins_json IS NOT NULL"
+                " AND puuid IS ? AND ? IN (symbol_uuid, '')",
+                (lcsc, puuid or None, symbol_uuid),
+            ).fetchone()
+            _upsert(con, "lcsc_map", _LCSC_COLUMNS, {**row, **dict(known or {})})
 
     def store_lookup_miss(self, lcsc: str, now: Optional[float] = None) -> None:
         """Store that EasyEDA has nothing for a part: a ``none`` row retried after 30 days."""
@@ -462,13 +479,22 @@ class Cache:
             "fetched_at": fetched_at,
         }
 
-    def forget(self, lcsc: str) -> None:
-        """Drop a part's row so it is looked up again when next checked; its footprint row stays."""
-        with closing(self.connect()) as con, con:
-            con.execute("DELETE FROM lcsc_map WHERE lcsc = ?", (lcsc,))
-
     def clear(self) -> None:
         """Drop every cached part and footprint."""
         with closing(self.connect()) as con, con:
             con.execute("DELETE FROM lcsc_map")
             con.execute("DELETE FROM package")
+
+
+def clear_file(path: str) -> None:
+    """Drop everything in a cache file, or the file itself if it is damaged.
+
+    Raise what opening it raises when it can't be opened or another KiCad has it.
+    """
+    try:
+        Cache(path).clear()
+    except (sqlite3.Error, UnicodeError) as error:
+        # Damage comes as nearly any error, by what of the file it is in.
+        if "locked" in str(error) or "unable to open" in str(error):
+            raise
+        os.remove(path)

@@ -47,7 +47,8 @@ MAX_CONSECUTIVE_FAILURES = 3
 LOOKUP = "lookup"
 BREAKER_MESSAGE = (
     "{failures} requests to EasyEDA failed in a row, so the {pending} part lookup(s) and "
-    "drawing(s) still queued are dropped. Generate asks again."
+    "drawing(s) still queued are dropped. Generate asks again, and so does 'Re-fetch "
+    "data' in the right-click menu."
 )
 
 
