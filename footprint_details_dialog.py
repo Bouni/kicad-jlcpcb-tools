@@ -273,6 +273,7 @@ class FootprintDetailsDialog(wx.Dialog):
             box.Bind(wx.EVT_CHECKBOX, switch)
             self.layer_boxes[layer] = box
             row.Add(box, 0, wx.RIGHT, 2 * BORDER)
+        self.layer_boxes[YOURS].SetToolTip("Rounded and cut corners are drawn square.")
         return row
 
     def _rotation_box(self) -> Any:

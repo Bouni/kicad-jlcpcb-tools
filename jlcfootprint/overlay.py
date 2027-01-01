@@ -85,15 +85,19 @@ def _turned(pads: Iterable[Pad], turn: int, origin: Point) -> list[Pad]:
 def _outline(pad: Pad) -> list[Point]:
     """Return the points around a pad, turned as it is: its corners unless it is round."""
     right, down = pad.width / 2, pad.height / 2
-    is_round = pad.shape.lower() in ROUND_SHAPES
-    radius = min(right, down) if is_round else 0.0
+    shape = pad.shape.lower()
+    is_round = shape in ROUND_SHAPES
+    # How far the rounding of each corner reaches: an oval has half circles for ends.
+    wide = tall = min(right, down) if is_round else 0.0
+    if shape == "ellipse":
+        wide, tall = right, down
     points = []
     for quarter, (across, along) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1)), 2):
         for step in range(ROUNDING + 1 if is_round else 1):
             angle = math.radians(90 * (quarter + step / ROUNDING))
             x, y = rotate(
-                across * (right - radius) + radius * math.cos(angle),
-                along * (down - radius) + radius * math.sin(angle),
+                across * (right - wide) + wide * math.cos(angle),
+                along * (down - tall) + tall * math.sin(angle),
                 -pad.rotation,
             )
             points.append((pad.x + x, pad.y + y))

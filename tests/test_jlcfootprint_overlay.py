@@ -326,7 +326,7 @@ def test_a_pad_of_any_angle_keeps_its_shape(details: Callable[..., Any]) -> None
     assert x2 - x1 == pytest.approx(y1 - y2), "the long side rises to the right"
 
 
-@pytest.mark.parametrize("shape", ["circle", "oval", "ELLIPSE", "OVAL"])
+@pytest.mark.parametrize("shape", ["circle", "oval", "OVAL"])
 @pytest.mark.parametrize("size", [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0)])
 def test_a_round_pad_is_drawn_without_corners(
     details: Callable[..., Any], shape: str, size: tuple[float, float]
@@ -348,6 +348,24 @@ def test_a_round_pad_is_drawn_without_corners(
         assert math.hypot(*off) == pytest.approx(radius)
     for axis in (0, 1):
         assert max(drawn.at[axis::2]) == pytest.approx(max(square.at[axis::2]))
+
+
+@pytest.mark.parametrize("size", [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0)])
+def test_an_ellipse_is_drawn_as_one(
+    details: Callable[..., Any], size: tuple[float, float]
+) -> None:
+    """It has less copper than an oval of its size."""
+    part = two_pads("R1", "C1", "Lib:Round", 3.0, size)
+    square = _pads(details(part), YOURS)[0]
+    pads = tuple(pad._replace(shape="ELLIPSE") for pad in part.pads)
+    drawn = _pads(details(replace(part, pads=pads)), YOURS)[0]
+    half = [max(square.at[axis::2]) - _centre(square)[axis] for axis in (0, 1)]
+    for point in _in_pairs(drawn.at):
+        across, along = (
+            (at - middle) / reach
+            for at, middle, reach in zip(point, _centre(square), half)
+        )
+        assert math.hypot(across, along) == pytest.approx(1)
 
 
 @pytest.mark.parametrize("known", [True, False])
