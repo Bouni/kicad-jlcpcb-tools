@@ -364,6 +364,7 @@ def test_the_right_click_menu_fetches_the_selected_parts_again(
     _menu, parent, footprints, selected, show, log = append.call_args.args
     assert (parent, footprints) == (window, window.session.footprints)
     assert show == window.show_footprint_details
+    assert log == window._show_footprint_action
     assert selected == ["Q1"]
     log(footprints.refetch(selected).messages)
     checked.hand_over()
@@ -371,6 +372,31 @@ def test_the_right_click_menu_fetches_the_selected_parts_again(
     checked.answer()
     checked.hand_over()
     assert checked.cells["Q1"] == "180°"
+
+
+def test_what_an_action_finds_on_the_board_shows_in_the_list(
+    checked: CheckedList, mainwindow: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A right-click need not activate the window, which reads the board when it does."""
+    window = checked.window
+    monkeypatch.setattr(_Details, "opened", [])
+    monkeypatch.setattr(
+        _Details, "while_open", staticmethod(lambda: None), raising=False
+    )
+    monkeypatch.setattr(mainwindow, "FootprintDetailsDialog", _Details)
+    checked.set_enabled(True)
+    checked.answer()
+    checked.hand_over()
+    window.show_footprint_details("Q1")
+    (dialog,) = _Details.opened
+    footprints = window.session.footprints
+    now = [_transistor("Q1", lcsc=""), _transistor("Q3")]
+    window.pcbnew.GetBoard().footprints = {each.reference: each for each in now}
+    reads = MagicMock(side_effect=window.session.backend.snapshot)
+    monkeypatch.setattr(window.session.backend, "snapshot", reads)
+    dialog.log(footprints.recheck().messages)
+    assert checked.cells == {"Q1": "rule", "Q3": "180°"}
+    reads.assert_called_once_with()
 
 
 class _Details:

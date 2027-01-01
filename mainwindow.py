@@ -1084,7 +1084,7 @@ class JLCPCBTools(wx.Frame):
             )
             return
         with FootprintDetailsDialog(
-            self, footprints, read, detail, self._log_messages, self.settings
+            self, footprints, read, detail, self._show_footprint_action, self.settings
         ) as dialog:
             self._footprint_details = dialog
             try:
@@ -1096,6 +1096,12 @@ class JLCPCBTools(wx.Frame):
             self.save_settings()
         except OSError:
             self.logger.exception("Unable to save window layout")
+
+    def _show_footprint_action(self, messages: Iterable[Message]) -> None:
+        """Log what an action of the footprint check says, and list the board it read."""
+        self._log_messages(messages)
+        with self._reading_once(self.session.board):
+            self._refresh_footprints_preserving_selection()
 
     def _log_messages(self, messages: Iterable[Message]) -> None:
         """Log the lines an operation returned, at their own level."""
@@ -4337,7 +4343,7 @@ class JLCPCBTools(wx.Frame):
                 self.session.footprints,
                 self._selected_with_lcsc(),
                 self.show_footprint_details,
-                self._log_messages,
+                self._show_footprint_action,
             )
 
         self.footprint_list.PopupMenu(right_click_menu)
