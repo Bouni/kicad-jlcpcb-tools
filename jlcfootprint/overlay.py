@@ -29,6 +29,10 @@ JLC_UNTURNED = "jlc_unturned"
 LAYERS = (YOURS, JLC, JLC_UNTURNED)
 SHOWN_AT_FIRST = (YOURS, JLC)
 
+# The pads with round ends, as KiCad and EasyEDA name them.
+ROUND_SHAPES = frozenset({"circle", "oval", "ellipse"})
+ROUNDING = 8  # the straight lines that a quarter of a circle is drawn with
+
 MARGIN = 0.15  # around all the pads, as a part of their size
 GRIDS_MM = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0)
 MOST_LINES = 200  # on the canvas's longer side; a denser grid is left out
@@ -47,7 +51,7 @@ JLC_ORIGIN_WIDTH = 4.0
 class Shape(NamedTuple):
     """One shape on the canvas.
 
-    ``at`` is the four corners of a ``pad``, the centre and the radius of a
+    ``at`` is the points around a ``pad``, the centre and the radius of a
     ``circle``, or both ends of a ``line``: x and y by turns.  ``role`` says what it
     stands for: ``pad``, ``grid``, ``pin1``, ``plus`` or ``origin``.  ``width`` is that
     of its lines.
@@ -78,14 +82,22 @@ def _turned(pads: Iterable[Pad], turn: int, origin: Point) -> list[Pad]:
     return turned
 
 
-def _corners(pad: Pad) -> list[Point]:
-    """Return the corners of a pad, turned as it is."""
+def _outline(pad: Pad) -> list[Point]:
+    """Return the points around a pad, turned as it is: its corners unless it is round."""
     right, down = pad.width / 2, pad.height / 2
-    corners = []
-    for across, along in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-        x, y = rotate(across * right, along * down, -pad.rotation)
-        corners.append((pad.x + x, pad.y + y))
-    return corners
+    is_round = pad.shape.lower() in ROUND_SHAPES
+    radius = min(right, down) if is_round else 0.0
+    points = []
+    for quarter, (across, along) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1)), 2):
+        for step in range(ROUNDING + 1 if is_round else 1):
+            angle = math.radians(90 * (quarter + step / ROUNDING))
+            x, y = rotate(
+                across * (right - radius) + radius * math.cos(angle),
+                along * (down - radius) + radius * math.sin(angle),
+                -pad.rotation,
+            )
+            points.append((pad.x + x, pad.y + y))
+    return points
 
 
 def _around(points: Collection[Point]) -> tuple[Point, Point]:
@@ -123,10 +135,10 @@ def overlay(
     origins = {YOURS: KICAD_ORIGIN}
     if theirs and detail.is_origin_sure:
         origins[JLC] = origin
-    corners = [
-        corner for each in pads.values() for pad in each for corner in _corners(pad)
+    points = [
+        point for each in pads.values() for pad in each for point in _outline(pad)
     ]
-    middle, extent = _around([*corners, *origins.values()])
+    middle, extent = _around([*points, *origins.values()])
     scale = min(size[0] / extent[0], size[1] / extent[1])
 
     def at(x: float, y: float) -> Point:
@@ -141,8 +153,8 @@ def overlay(
     shown = {layer: each for layer, each in pads.items() if layer in layers}
     for layer, each in shown.items():
         for pad in each:
-            corners = [axis for corner in _corners(pad) for axis in at(*corner)]
-            shapes.append(Shape("pad", "pad", layer, tuple(corners)))
+            points = [axis for point in _outline(pad) for axis in at(*point)]
+            shapes.append(Shape("pad", "pad", layer, tuple(points)))
     positive = {
         YOURS: _your_positive(detail),
         JLC: _jlc_positive(detail),

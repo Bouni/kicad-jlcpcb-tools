@@ -41,7 +41,8 @@ def details(tmp_path: Path) -> Callable[..., Any]:
 
 def _centre(shape: Shape) -> tuple[float, float]:
     """Return the middle of a pad."""
-    return sum(shape.at[::2]) / 4, sum(shape.at[1::2]) / 4
+    across, down = shape.at[::2], shape.at[1::2]
+    return (min(across) + max(across)) / 2, (min(down) + max(down)) / 2
 
 
 def _in_pairs(at: tuple[float, ...]) -> list[tuple[float, float]]:
@@ -309,6 +310,30 @@ def test_a_pad_of_any_angle_keeps_its_shape(details: Callable[..., Any]) -> None
     assert [pad.at for pad in top] == [pytest.approx(pad.at) for pad in bottom]
     (x1, y1), (x2, y2), _, _ = _in_pairs(top[0].at)
     assert x2 - x1 == pytest.approx(y1 - y2), "the long side rises to the right"
+
+
+@pytest.mark.parametrize("shape", ["circle", "oval", "ELLIPSE", "OVAL"])
+@pytest.mark.parametrize("size", [(1.0, 1.0), (2.0, 1.0), (1.0, 2.0)])
+def test_a_round_pad_is_drawn_without_corners(
+    details: Callable[..., Any], shape: str, size: tuple[float, float]
+) -> None:
+    """Or two pads would seem to meet by corners that neither has."""
+    part = two_pads("R1", "C1", "Lib:Round", 3.0, size)
+    square = _pads(details(part), YOURS)[0]
+    pads = tuple(pad._replace(shape=shape) for pad in part.pads)
+    drawn = _pads(details(replace(part, pads=pads)), YOURS)[0]
+    assert _centre(drawn) == pytest.approx(_centre(square))
+    half = [max(square.at[axis::2]) - _centre(square)[axis] for axis in (0, 1)]
+    radius = min(half)
+    for point in _in_pairs(drawn.at):
+        # Each point is a radius away from the line between the middles of the ends.
+        off = [
+            max(abs(at - middle) - (reach - radius), 0.0)
+            for at, middle, reach in zip(point, _centre(square), half)
+        ]
+        assert math.hypot(*off) == pytest.approx(radius)
+    for axis in (0, 1):
+        assert max(drawn.at[axis::2]) == pytest.approx(max(square.at[axis::2]))
 
 
 @pytest.mark.parametrize("known", [True, False])
