@@ -518,7 +518,9 @@ class FakeBackend:
     context record. ``context_layers`` names the layers a record's thing lies
     on; one it does not name is never left out.
 
-    ``selected`` holds the keys of the footprints selected in the editor.
+    ``selected`` holds the keys of the footprints selected in the editor,
+    ``saves`` how often the board was saved, and ``drc_report`` what the
+    design rule check writes.
     """
 
     def __init__(
@@ -548,6 +550,8 @@ class FakeBackend:
         self.board_layers = board_layers()
         self.order_number_placeholders = 0
         self.selected: tuple[str, ...] = ()
+        self.saves = 0
+        self.drc_report = "** Found 0 DRC violations **\n"
         self.zones: tuple[EmptyZone, ...] = ()
         self.unfillable: set[str] = set()
         self.gerber_jobs: list[GerberJob] = []
@@ -705,6 +709,16 @@ class FakeBackend:
         """Return the zones without copper on a layer."""
         self.info()
         return tuple(zone for zone in self.zones if zone.empty_layers)
+
+    def save(self) -> None:
+        """Count a save; no file is written."""
+        self.info()
+        self.saves += 1
+
+    def run_drc(self, report_path: str) -> None:
+        """Write the report the test gave."""
+        self.info()
+        Path(report_path).write_text(self.drc_report, encoding="utf-8")
 
     def count_order_number_placeholders(self) -> int:
         """Return the number of silkscreen placeholders the test supplied."""

@@ -447,6 +447,22 @@ class BoardBackend(BoardOutput, Protocol):
         """
         ...
 
+    def save(self) -> None:
+        """Save the open board to its file, with its project.
+
+        Raise BoardChanged when no board is open, and BackendError when KiCad
+        did not save it.
+        """
+        ...
+
+    def run_drc(self, report_path: str) -> None:
+        """Run KiCad's design rule check on the open board, and write its report.
+
+        It is KiCad's own text report, in millimetres. Raise BoardChanged when
+        no board is open, and BackendError when KiCad could not run the check.
+        """
+        ...
+
     def count_order_number_placeholders(self) -> int:
         """Count silkscreen order text, barcode squares and serial rectangles."""
         ...

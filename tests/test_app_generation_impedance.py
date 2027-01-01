@@ -104,7 +104,6 @@ def _open(project: SimpleNamespace, impedance: Any, variants: Any = None) -> Any
         project.fabrication,
         variants,
         impedance=impedance,
-        count_placeholders=lambda: 1,
         run_drc=list,
     )
 

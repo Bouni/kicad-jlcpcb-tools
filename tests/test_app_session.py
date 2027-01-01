@@ -5,6 +5,7 @@ from dataclasses import replace
 import sqlite3
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -52,6 +53,17 @@ def test_another_board_is_refused_and_the_held_snapshot_kept(
         with pytest.raises(app.api.BoardChanged) as raised:
             session.check_board()
         assert str(raised.value) == app.api.BOARD_REPLACED
+
+
+def test_another_boards_placeholders_are_not_counted(app: SimpleNamespace) -> None:
+    """Their number decides how this board is ordered."""
+    session = app.session(app.fake.component("R1"))
+    session.backend.count_order_number_placeholders = MagicMock()
+    session.backend.board = app.fake.board_info(token="another-board")
+
+    with pytest.raises(app.api.BoardChanged):
+        session.count_order_number_placeholders()
+    session.backend.count_order_number_placeholders.assert_not_called()
 
 
 def test_a_closed_board_is_refused_until_the_plugin_is_reopened(

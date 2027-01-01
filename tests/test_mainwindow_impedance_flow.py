@@ -312,7 +312,8 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
     def drc_findings() -> list[Any]:
         assert observed == ["fill", "preflight"]
         observed.append("drc")
-        return runtime.drc_findings(1, ["Clearance violation"])
+        report = runtime.needs_review.__globals__["drc_findings"]
+        return report(1, ["Clearance violation"])
 
     pane = review_pane(runtime.wx.ID_OK if generate_anyway else runtime.wx.ID_CANCEL)
     show = pane.ShowModal
@@ -328,7 +329,7 @@ def test_impedance_preflight_precedes_one_aggregated_findings_decision(
     monkeypatch.setattr(runtime, "GenerationReviewDialog", pane)
     window.fabrication.fill_zone_regions.side_effect = fill_zones
     window._impedance.preflight.side_effect = preflight
-    window.drc_review_findings.side_effect = drc_findings
+    window.session.drc_findings.side_effect = drc_findings
 
     runtime.JLCPCBTools.generate_fabrication_data(window)
 
@@ -512,7 +513,7 @@ def test_failure_stops_publication_and_restores_controls(
             "Checking controlled-impedance configuration\n\ninvalid setup"
         )
         window.fabrication.fill_zone_regions.assert_called_once()
-        window.drc_review_findings.assert_not_called()
+        window.session.drc_findings.assert_not_called()
         window.run_generate_hook.assert_not_called()
         window._impedance.on_configure.assert_not_called()
     if failure != "zip":

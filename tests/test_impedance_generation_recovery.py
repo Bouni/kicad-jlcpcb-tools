@@ -50,7 +50,6 @@ def _run(window: Any) -> Any:
     return window.session.open_generation(
         window.fabrication,
         impedance=window._impedance,
-        count_placeholders=lambda: 0,
         run_drc=list,
     )
 
@@ -427,7 +426,7 @@ def test_known_prepared_source_read_failure_stops_generation_after_retained_rese
     window.fabrication.generate_excellon.assert_not_called()
     window.fabrication.zip_gerber_excellon.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
-    window.drc_review_findings.assert_not_called()
+    window.session.drc_findings.assert_not_called()
     window.logger.exception.assert_not_called()
 
 

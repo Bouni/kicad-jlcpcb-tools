@@ -230,7 +230,6 @@ def generate_board(args: Namespace, settings: dict[str, Any]) -> None:
             fabrication,
             variants,
             impedance=impedance,
-            count_placeholders=backend.count_order_number_placeholders,
             run_drc=lambda: run_checks(
                 backend, args.board, schematic, drc=settings["gerber"]["force_drc"]
             ),

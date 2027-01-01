@@ -43,7 +43,6 @@ _LIVE_ACCESSORS = ("GetBoard", "_legacy_board")
 # The modules still handling them, under the step of #884 that moves each one.
 _HOLDERS = {
     # PR 5: DRC, saving, selection, schematic and project lookups.
-    "kicad_drc.py",
     "mainwindow.py",
     "schematic_safety.py",
     "schematicexport.py",

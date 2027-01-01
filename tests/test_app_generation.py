@@ -51,7 +51,6 @@ def project(
         app=app,
         module=module,
         catalog=app.Catalog({"C100": dict(RESISTOR)}),
-        placeholders=1,
         drc=[],
         hooks=[],
         hook_options=[],
@@ -70,6 +69,7 @@ def project(
     session._read_board, session._held_board = session.read_board, session.held_board
     made.session = session
     made.backend = session.backend
+    made.backend.order_number_placeholders = 1
     made.fabrication = app.load("fabrication").Fabrication(session, session.backend)
     made.steps = session.notices.steps
 
@@ -84,11 +84,10 @@ def project(
 
 
 def _open(project: SimpleNamespace, variants: Any = None) -> Any:
-    """Open a run whose DRC and placeholder count are the project's."""
+    """Open a run whose DRC is the project's."""
     return project.session.open_generation(
         project.fabrication,
         variants,
-        count_placeholders=lambda: project.placeholders,
         run_drc=lambda: list(project.drc),
     )
 
@@ -211,7 +210,7 @@ def test_findings_of_every_check_are_returned_together(
 ) -> None:
     """One decision covers them all, in the order the checks ran."""
     project.session.settings["general"]["order_number"] = True
-    project.placeholders = 0
+    project.backend.order_number_placeholders = 0
     project.catalog.parts["C100"]["description"] = "100kΩ ±1%"
     project.backend.zones = (
         project.app.api.EmptyZone(
@@ -314,7 +313,7 @@ def test_a_board_the_pre_hook_changed_is_not_plotted(
 def test_hooks_are_told_about_the_run(project: SimpleNamespace, tmp_path: Path) -> None:
     """The count they get is the last generation's, then this one's."""
     project.session.store.increment_generation_count()
-    project.placeholders = 3
+    project.backend.order_number_placeholders = 3
 
     _generate(project)
 

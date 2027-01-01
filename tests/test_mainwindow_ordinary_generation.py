@@ -26,8 +26,8 @@ def prepare_output(context: SimpleNamespace) -> Any:
     window = context.window
     # Decide at the real review, not at the recovery tests' deliberate stop.
     del window.review_generation_findings
-    window.drc_review_findings = MagicMock(return_value=[])
-    window.count_order_number_placeholders = MagicMock(return_value=0)
+    window.session.drc_findings = MagicMock(return_value=[])
+    window.session.count_order_number_placeholders = MagicMock(return_value=0)
     answer_hooks(context.module, window)
     window.fabrication.generate_geber = MagicMock()
     window.fabrication.generate_excellon = MagicMock()
@@ -131,7 +131,8 @@ def test_pre_hook_native_assignment_change_stops_export_then_retry_is_fresh(
 
 def drc_error(context: SimpleNamespace) -> list[Any]:
     """Return a red DRC finding, as a forced DRC with one error produces."""
-    return context.module.drc_findings(1, ["[clearance]: Clearance violation"])
+    report = context.module.needs_review.__globals__["drc_findings"]
+    return report(1, ["[clearance]: Clearance violation"])
 
 
 @pytest.mark.parametrize("stop", ["review-cancel", "hook-cancel", "hook-error"])
@@ -144,7 +145,7 @@ def test_generation_stop_releases_snapshot_before_later_native_assignment(
     context = generation_window("healthy")
     window = prepare_output(context)
     if stop == "review-cancel":
-        window.drc_review_findings.return_value = drc_error(context)
+        window.session.drc_findings.return_value = drc_error(context)
         pane = review_pane(context.module.wx.ID_CANCEL)
         monkeypatch.setattr(context.module, "GenerationReviewDialog", pane)
     elif stop == "hook-cancel":
@@ -163,7 +164,7 @@ def test_generation_stop_releases_snapshot_before_later_native_assignment(
 
     context.message_box.reset_mock()
     window.pcbnew.GetBoard().FindFootprintByReference("R1").SetField("LCSC", "C200")
-    window.drc_review_findings.return_value = []
+    window.session.drc_findings.return_value = []
     window.run_generate_hook = MagicMock(return_value=True)
     window.generate_fabrication_data()
 
@@ -210,7 +211,7 @@ def test_generate_anyway_writes_what_a_clean_board_writes(
     clean = [Path(path).read_bytes() for path in paths]
     pane = review_pane(context.module.wx.ID_OK)
     monkeypatch.setattr(context.module, "GenerationReviewDialog", pane)
-    window.drc_review_findings.return_value = drc_error(context)
+    window.session.drc_findings.return_value = drc_error(context)
 
     window.generate_fabrication_data()
 

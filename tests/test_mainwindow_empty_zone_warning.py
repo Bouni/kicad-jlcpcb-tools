@@ -111,9 +111,7 @@ def _make_window(
         fabrication=fabrication,
         pcbnew=SimpleNamespace(GetBoard=MagicMock(return_value=object())),
         logger=MagicMock(),
-        drc_review_findings=MagicMock(return_value=[]),
         layer_selection=MagicMock(),
-        count_order_number_placeholders=MagicMock(return_value=0),
         library=SimpleNamespace(
             read_correction_data=MagicMock(
                 return_value=SimpleNamespace(corrections=())
@@ -191,7 +189,7 @@ def test_no_empty_zones_generates_without_a_pane(
     assert pane.instances == []
     wx.MessageDialog.assert_not_called()
     window.logger.warning.assert_not_called()
-    window.drc_review_findings.assert_called_once_with()
+    window.session.drc_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_called_once_with(None)
     window.generate_button.Enable.assert_any_call(False)
     window.generate_button.Enable.assert_any_call(True)
@@ -256,7 +254,7 @@ def test_generate_anyway_logs_all_zones_and_uses_refill_aware_wording(
     assert all(pour in warnings for pour in empty_pours)
     assert "user chose Generate anyway" in warnings
     wx.MessageDialog.assert_not_called()
-    window.drc_review_findings.assert_called_once_with()
+    window.session.drc_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_called_once_with(None)
 
 
@@ -300,9 +298,9 @@ def test_anything_but_generate_anyway_stops_export(
     mainwindow.JLCPCBTools.generate_fabrication_data(window)
 
     # Every check runs before the one decision, DRC included.
-    window.drc_review_findings.assert_called_once_with()
+    window.session.drc_findings.assert_called_once_with()
     window.fabrication.generate_geber.assert_not_called()
-    window.count_order_number_placeholders.assert_not_called()
+    window.session.count_order_number_placeholders.assert_not_called()
     window.run_generate_hook.assert_not_called()
     window.store.increment_generation_count.assert_not_called()
     warnings = _warning_text(window.logger)
@@ -367,7 +365,7 @@ def test_review_preparation_reuses_fill_without_generating_outputs(
     ]
     wx.MessageDialog.assert_not_called()
     mainwindow.EmptyCopperZonesDialog.assert_not_called()
-    window.drc_review_findings.assert_not_called()
+    window.session.drc_findings.assert_not_called()
     window.run_generate_hook.assert_not_called()
     for name in (
         "generate_geber",

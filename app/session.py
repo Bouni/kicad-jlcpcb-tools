@@ -248,8 +248,7 @@ class PluginSession:
         variants: Optional["VariantSession"] = None,  # noqa: UP045
         *,
         impedance: Optional["ImpedanceReview"] = None,  # noqa: UP045
-        count_placeholders: Callable[[], int],
-        run_drc: Callable[[], "list[Finding]"],
+        run_drc: Optional[Callable[[], "list[Finding]"]] = None,  # noqa: UP045
     ) -> "Generation":
         """Open one run of Generate; see ``Generation`` for its steps."""
         from .generation import Generation
@@ -259,9 +258,19 @@ class PluginSession:
             fabrication,
             variants,
             impedance=impedance,
-            count_placeholders=count_placeholders,
-            run_drc=run_drc,
+            run_drc=run_drc or self.drc_findings,
         )
+
+    def drc_findings(self) -> "list[Finding]":
+        """Save and check the board if the settings force it; see ``forced_drc``."""
+        from .drc import forced_drc
+
+        return forced_drc(self)
+
+    def count_order_number_placeholders(self) -> int:
+        """Count the board's order and serial number placeholders."""
+        self.check_board()
+        return self.backend.count_order_number_placeholders()
 
     def write(
         self,

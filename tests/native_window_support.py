@@ -364,7 +364,6 @@ def begin_generation(ui: Any) -> Any:
     run = ui.dialog.session.open_generation(
         ui.dialog.fabrication,
         ui.controller.session,
-        count_placeholders=lambda: 0,
         run_drc=list,
     )
     try:

@@ -165,10 +165,8 @@ class Generation:
 
     ``variants`` is the variant matrix's session, None on a board without
     variants. ``impedance`` is the board's controlled-impedance review; a run
-    without it makes no reports. ``count_placeholders`` and ``run_drc`` are the
-    two checks that still read KiCad's own board, so the view makes them: the
-    first counts the order-number placeholders on the silkscreen, the second
-    returns what the design rule check found.
+    without it makes no reports. ``run_drc`` returns what the design rule check
+    found.
     """
 
     def __init__(
@@ -178,7 +176,6 @@ class Generation:
         variants: Optional[VariantSession],
         *,
         impedance: Optional[ImpedanceReview] = None,
-        count_placeholders: Callable[[], int],
         run_drc: Callable[[], list[Finding]],
     ) -> None:
         self.steps = Steps(session.notifier)
@@ -189,7 +186,6 @@ class Generation:
         self._fabrication = fabrication
         self._variants = variants
         self._impedance = impedance
-        self._count_placeholders = count_placeholders
         self._run_drc = run_drc
         self._begun = False
         self._skip_footprints = False
@@ -294,7 +290,8 @@ class Generation:
         )
         if self._session.settings.get("general", {}).get("order_number"):
             self._placeholders = self.steps.run(
-                "Checking order/serial placeholders", self._count_placeholders
+                "Checking order/serial placeholders",
+                self._session.count_order_number_placeholders,
             )
             self.findings += placeholder_findings(self._placeholders)
         self.findings += empty_zone_findings(
@@ -438,7 +435,8 @@ class Generation:
             # Only the hooks need it here, but a count that fails is still
             # reported as this step.
             self._placeholders = self.steps.run(
-                "Counting order/serial placeholders", self._count_placeholders
+                "Counting order/serial placeholders",
+                self._session.count_order_number_placeholders,
             )
         self._generation_count = self._parts_store().get_generation_count()
         self._pre_hook = self._run_hook("pre")

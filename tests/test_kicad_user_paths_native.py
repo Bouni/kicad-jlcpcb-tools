@@ -579,19 +579,36 @@ def test_forced_drc_counts_the_errors_in_this_kicads_report(
     project = tmp_path / "project"
     project.mkdir()
     board = build_board(pcbnew, project)
-    with load_siblings("_user_paths_drc_test", ("kicad_drc",), {}) as modules:
-        counter = modules["kicad_drc"].DRCViolationCounter(
-            pcbnew_module=pcbnew, working_dir=str(tmp_path)
-        )
+    with load_siblings(
+        "_user_paths_drc_test", ("kicad_backend.swig", "kicad_drc"), {}
+    ) as modules:
+        backend = modules["kicad_backend.swig"].SwigBackend(pcbnew)
+        error_violations = modules["kicad_drc"].error_violations
         for path, errors in ((board, 0), (_violating_copy(pcbnew, board), 1)):
             # The plugin's DRC runs on the board the editor has open.
             opened = _open_for_drc(pcbnew, path)
             assert opened.GetFileName() == str(path)
             monkeypatch.setattr(pcbnew, "GetBoard", lambda opened=opened: opened)
-            count, messages = counter.get_error_violations(str(path))
+            count, messages = error_violations(backend.run_drc, str(tmp_path))
             assert count == errors
             codes = [text.partition(":")[0] for text in messages]
             assert codes == ["[clearance]"] * errors
+
+
+@pytest.mark.native_kicad
+def test_a_save_writes_what_the_editor_holds(
+    plugin: SimpleNamespace, user_board: Path
+) -> None:
+    """The board's file gets an edit that only the open board had."""
+    board = plugin.pcbnew.LoadBoard(str(user_board))
+    (footprint, *_others) = board.GetFootprints()
+    footprint.SetValue("saved by the plugin")
+    assert "saved by the plugin" not in user_board.read_text(encoding="utf-8")
+    session, _notices = plugin_session(plugin, board)
+
+    session.backend.save()
+
+    assert "saved by the plugin" in user_board.read_text(encoding="utf-8")
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "user_paths"

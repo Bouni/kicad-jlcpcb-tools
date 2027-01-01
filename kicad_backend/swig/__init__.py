@@ -195,6 +195,26 @@ class SwigBackend:
         """Write the open board's drill files and their maps."""
         export_drill(self._board(), self._pcbnew, directory)
 
+    def save(self) -> None:
+        """Save the open board to its file, with its project."""
+        board = self._board()
+        file_name = str(board.GetFileName())
+        if not board.Save(file_name):
+            raise BackendError(f"KiCad did not save {file_name}")
+
+    def run_drc(self, report_path: str) -> None:
+        """Run KiCad's design rule check on the open board, and write its report."""
+        pcbnew = self._pcbnew
+        # KiCad 9.0.1 renamed the unit.
+        name = (
+            "EDA_UNITS_MM"
+            if hasattr(pcbnew, "EDA_UNITS_MM")
+            else "EDA_UNITS_MILLIMETRES"
+        )
+        units = getattr(pcbnew, name)
+        if not pcbnew.WriteDRCReport(self._board(), report_path, units, False):
+            raise BackendError("WriteDRCReport returned failure")
+
     def count_order_number_placeholders(self) -> int:
         """Count order and serial number placeholders on either silkscreen."""
         return count_placeholders(self._board(), self._pcbnew)

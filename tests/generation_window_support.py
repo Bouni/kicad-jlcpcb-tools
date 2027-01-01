@@ -39,11 +39,13 @@ class GenerationWindow(SimpleNamespace):
 
 
 def stand_in_session(mainwindow: ModuleType, **parts: Any) -> SimpleNamespace:
-    """Return a session whose one real operation is Generate."""
+    """Return a session whose one real operation is Generate, its checks doubles."""
     session = SimpleNamespace(
         check_board=lambda _guard=None: None,
         generating=False,
         footprints=SimpleNamespace(wanted=False),
+        count_order_number_placeholders=MagicMock(return_value=0),
+        drc_findings=MagicMock(return_value=[]),
         backend=SimpleNamespace(
             info=lambda _guard=None: SimpleNamespace(file_name="board.kicad_pcb"),
             settings_dir=lambda: "settings",

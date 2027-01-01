@@ -104,8 +104,6 @@ from .footprint_wait import WaitResult, wait_for_footprints
 from .generate_hooks import HookRunResult, format_hook_error
 from .generation_review import (
     Finding,
-    drc_failed_finding,
-    drc_findings,
     log_findings,
     needs_review,
 )
@@ -133,7 +131,6 @@ from .kicad_backend import (
 )
 from .kicad_backend.swig import SwigBackend
 from .kicad_backend.swig.read import board_identity
-from .kicad_drc import DRCViolationCounter
 from .lcsc import Lcsc, LcscDict, extract_lcsc
 from .lcsc_entry_dialog import LcscEntryDialog
 from .library import CorrectionState, Library, LibraryState
@@ -3141,11 +3138,6 @@ class JLCPCBTools(wx.Frame):
         self._part_selector.Show()
         self._part_selector.Raise()
 
-    def count_order_number_placeholders(self) -> int:
-        """Count order and serial number placeholders on the checked board."""
-        self.session.check_board()
-        return self.backend.count_order_number_placeholders()
-
     def _continue_after_hook(self, hook: HookRunResult) -> bool:
         """Ask whether to generate although the pre-generate hook failed."""
         dialog = wx.MessageDialog(
@@ -3288,8 +3280,6 @@ class JLCPCBTools(wx.Frame):
             self.fabrication,
             controller.session if controller else None,
             impedance=getattr(self, "_impedance", None),
-            count_placeholders=self.count_order_number_placeholders,
-            run_drc=self.drc_review_findings,
         )
         self._generating = True
         self.generate_button.Enable(False)
@@ -3409,53 +3399,6 @@ class JLCPCBTools(wx.Frame):
             "Generate anyway" if generate else "Cancel",
         )
         return generate
-
-    def save_board_for_drc(self) -> None:
-        """Save the current board so DRC checks operate on latest board state."""
-        board = self._legacy_board()
-        board_filename = board.GetFileName()
-        if not board_filename:
-            raise RuntimeError("Board must be saved before running DRC checks")
-
-        if hasattr(board, "Save"):
-            try:
-                saved = board.Save(board_filename)
-            except TypeError:
-                saved = board.Save()
-        elif hasattr(self.pcbnew, "SaveBoard"):
-            saved = self.pcbnew.SaveBoard(board_filename, board)
-        else:
-            raise RuntimeError("Unable to save board using current KiCad API")
-
-        # A save that returns nothing is taken as done; only False is a refusal.
-        if saved is False:
-            raise RuntimeError(f"KiCad did not save {board_filename}")
-
-    def drc_review_findings(self) -> list[Finding]:
-        """Run the forced DRC; return its errors, or why it couldn't run, as findings."""
-        if not self.settings.get("gerber", {}).get("force_drc", False):
-            return []
-
-        board_filename = self._legacy_board().GetFileName()
-        if not board_filename:
-            return [drc_failed_finding("the board must be saved first")]
-
-        try:
-            self.save_board_for_drc()
-        except Exception as exc:
-            return [drc_failed_finding(f"saving the board failed: {exc}")]
-
-        try:
-            drc_counter = DRCViolationCounter(
-                pcbnew_module=self.pcbnew,
-                working_dir=self.project_path,
-            )
-            self.flush_generation_ui()
-            count, messages = drc_counter.get_error_violations(board_filename)
-        except Exception as exc:
-            self.logger.exception("Unexpected error while running forced DRC")
-            return [drc_failed_finding(str(exc))]
-        return drc_findings(count, messages)
 
     def copy_part_lcsc(self, *_: object) -> None:
         """Copy the selected assignment value to the clipboard."""
